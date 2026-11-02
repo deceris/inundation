@@ -24,6 +24,7 @@
 - [`22-active-set/`](implementation/22-active-set/)
 - [`23-deterministic-accumulation/`](implementation/23-deterministic-accumulation/)
 - [`24-solver-accuracy-fixes/`](implementation/24-solver-accuracy-fixes/)
+- [`25-minimum-cell-size/`](implementation/25-minimum-cell-size/)
 - [`26-momentum-snapshots/`](implementation/26-momentum-snapshots/)
 - [`27-fast-mesh-build/`](implementation/27-fast-mesh-build/)
 - [`28-coordinate-origin/`](implementation/28-coordinate-origin/)
