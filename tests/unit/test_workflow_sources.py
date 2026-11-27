@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import numpy as np
+import pytest
 
 from inundation.mesh.geometry import build_geometry
 from inundation.workflow import (
@@ -74,3 +75,32 @@ def test_tiny_radius_source_preserves_discharge() -> None:
 
     np.testing.assert_allclose(source_rate, [12.0, 0.0])
     assert float(source_rate.sum()) == 12.0
+
+
+def test_rain_gives_every_cell_its_area_times_the_rate() -> None:
+    verts = np.asarray(
+        [[0.0, 0.0], [1.0, 0.0], [3.0, 0.0], [0.0, 1.0], [1.0, 1.0], [3.0, 1.0]],
+        dtype=np.float32,
+    )
+    faces = np.asarray([[0, 1, 4, 3], [1, 2, 5, 4]], dtype=np.int32)
+    geom = build_geometry(verts, faces, zb_from_file=np.zeros(len(faces), dtype=np.float32))
+    phase = SimulationPhase(3600.0, [], rain_m_per_s=2.5e-5)
+
+    rate = _build_phase_source_rate(geom, phase, np.ones(geom.N, dtype=bool))
+
+    np.testing.assert_allclose(rate, [2.5e-5, 5.0e-5], rtol=1e-6)
+
+
+def test_rain_adds_to_a_point_source_and_skips_invalid_cells() -> None:
+    verts, faces = _two_cell_mesh()
+    geom = build_geometry(verts, faces, zb_from_file=np.zeros(len(faces), dtype=np.float32))
+    phase = SimulationPhase(60.0, [PointSource(2.0, (0.5, 0.5), 0.1)], rain_m_per_s=1e-3)
+
+    rate = _build_phase_source_rate(geom, phase, np.array([True, False]))
+
+    np.testing.assert_allclose(rate, [2.0 + 1e-3, 0.0], rtol=1e-6)
+
+
+def test_negative_rain_is_refused() -> None:
+    with pytest.raises(ValueError, match="rain_m_per_s"):
+        SimulationPhase(60.0, [], rain_m_per_s=-1.0)

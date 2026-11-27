@@ -130,6 +130,12 @@ class SimulationPhase:
     boundaries: Mapping[str, BoundaryCondition] = field(
         default_factory=dict[str, BoundaryCondition]
     )
+    # Rain on every cell [m/s of depth], on top of the sources. 90 mm/h is 2.5e-5.
+    rain_m_per_s: float = 0.0
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.rain_m_per_s) or self.rain_m_per_s < 0.0:
+            raise ValueError("rain_m_per_s must be finite and not negative")
 
 
 @dataclass(frozen=True)
@@ -630,6 +636,8 @@ def _build_phase_source_rate(
         if area_sum <= 0.0:
             continue
         src[mask] += np.float32(source.discharge_m3s) * (cell_area / area_sum)
+    if phase.rain_m_per_s > 0.0:
+        src += (geom.area * valid_cell * phase.rain_m_per_s).astype(np.float32)
     return src
 
 
@@ -930,9 +938,14 @@ class SWEWorkflow:
             else h_final.astype(np.float64)
         )
         volume_final_m3 = float((h_precise * area.astype(np.float64)).sum())
+        rained_area_m2 = float(area[valid_cell].astype(np.float64).sum())
         volume_injected_m3 = float(
             sum(
-                phase.duration_s * sum(source.discharge_m3s for source in phase.sources)
+                phase.duration_s
+                * (
+                    sum(source.discharge_m3s for source in phase.sources)
+                    + phase.rain_m_per_s * rained_area_m2
+                )
                 for phase in phases
             )
         )
