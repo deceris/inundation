@@ -205,11 +205,14 @@ def _match_half_edges(
 def _edge_lengths_and_normals(
     pa: NDArray[np.float64],
     pb: NDArray[np.float64],
-    centroid: NDArray[np.float64],
-    cell_l: NDArray[np.int32],
-    cell_r: NDArray[np.int32],
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
-    """Edge length and unit normal, pointing from the left to the right cell."""
+    """Edge length and unit normal, pointing out of the left cell.
+
+    ``pa`` to ``pb`` is a side of the left cell's ring, which runs counter-clockwise,
+    so the side's right-hand normal leaves the cell. The line between the two
+    centroids says the same for convex cells only: a concave cell's centroid can lie
+    beyond one of its own sides, and a normal turned by it pulls water into that side.
+    """
     dx = pb[:, 0] - pa[:, 0]
     dy = pb[:, 1] - pa[:, 1]
     length = np.sqrt(dx * dx + dy * dy)
@@ -219,23 +222,35 @@ def _edge_lengths_and_normals(
     point = length < EDGE_LENGTH_EPSILON
     nx[point] = 0.0
     ny[point] = 0.0
-
-    interior = np.flatnonzero(cell_r != -1)
-    c_l = centroid[cell_l[interior]]
-    between = centroid[cell_r[interior]] - c_l
-    inx, iny = nx[interior], ny[interior]
-    dot = between[:, 0] * inx + between[:, 1] * iny
-    flip = dot < 0
-    # Coincident centroids: fall back on the edge midpoint.
-    tied = np.flatnonzero(dot == 0.0)
-    if tied.size:
-        mid = 0.5 * (pa[interior[tied]] + pb[interior[tied]])
-        off = (mid[:, 0] - c_l[tied, 0]) * inx[tied] + (mid[:, 1] - c_l[tied, 1]) * iny[tied]
-        flip[tied] = off < 0
-    flipped = interior[flip]
-    nx[flipped] = -nx[flipped]
-    ny[flipped] = -ny[flipped]
     return length.astype(np.float32), nx.astype(np.float32), ny.astype(np.float32)
+
+
+RING_CLOSURE_TOLERANCE = 1e-4
+"""How far a cell's edge normals, times their lengths, may sum from zero, as a share of
+its perimeter. Float32 normals of a closed ring stay well under it; an edge credited to
+the wrong cell leaves its whole length."""
+
+
+def _open_rings(
+    n_cells: int,
+    edge_cell_l: NDArray[np.int32],
+    edge_cell_r: NDArray[np.int32],
+    edge_len: NDArray[np.float32],
+    edge_nx: NDArray[np.float32],
+    edge_ny: NDArray[np.float32],
+) -> NDArray[np.intp]:
+    """Cells whose outward normals do not close: they hold a wrong edge, or miss one."""
+    interior = np.flatnonzero(edge_cell_r != -1)
+    length = edge_len.astype(np.float64)
+    perimeter = np.bincount(edge_cell_l, length, n_cells)
+    perimeter += np.bincount(edge_cell_r[interior], length[interior], n_cells)
+    gap = np.zeros(n_cells)
+    for normal in (edge_nx, edge_ny):
+        push = normal.astype(np.float64) * length
+        total = np.bincount(edge_cell_l, push, n_cells)
+        total -= np.bincount(edge_cell_r[interior], push[interior], n_cells)
+        gap += total * total
+    return np.flatnonzero(np.sqrt(gap) > RING_CLOSURE_TOLERANCE * perimeter)
 
 
 def edge_bed_steps(
@@ -426,20 +441,10 @@ def build_geometry(
     edge_len, edge_nx, edge_ny = _edge_lengths_and_normals(
         verts[faces[first]],
         verts[faces[next_slot[first]]],
-        centroid,
-        edge_cellL,
-        edge_cellR,
     )
     del first, second, next_slot, slot_cell, slot_side
 
-    # Sanity: all interior normals point from L toward R  (>= 0 tolerates
-    # degenerate cells with coincident centroids)
     _log(f"per-edge length/normal done in {time.perf_counter() - _t_stage:.1f}s")
-    imask = edge_cellR != -1
-    dL = centroid[edge_cellR[imask]] - centroid[edge_cellL[imask]]
-    dots = dL[:, 0] * edge_nx[imask] + dL[:, 1] * edge_ny[imask]
-    if not (dots >= 0).all():
-        raise ValueError("Some interior edge normals point the wrong way!")
     edge_dzL, edge_dzR = edge_bed_steps(zb, edge_cellL, edge_cellR)
 
     # ── CSR adjacency (primary representation) ────────────────────────────────
@@ -630,12 +635,15 @@ def hilbert_reorder(
     cell_nbr_idx_new = np.where(old_nbrs == -1, -1, inv_perm[old_nbrs])
     del edge_slots, old_nbrs
 
-    # Verify normal orientation. The normals were oriented with float64
-    # centroids, so a sub-spacing step between the float32 ones proves nothing.
-    imask = edge_cellR_new != -1
-    dL2 = centroid[edge_cellR_new[imask]] - centroid[edge_cellL_new[imask]]
-    dots2 = dL2[:, 0] * geom.edge_nx[imask] + dL2[:, 1] * geom.edge_ny[imask]
-    if not (dots2 >= -2.0 * np.spacing(centroid.max())).all():
+    # Verify the renumbered cells still hold the edges whose normals close them. A cell
+    # that lost a side to an edge three cells share is open before and after alike.
+    was_open = _open_rings(
+        N, geom.edge_cellL, geom.edge_cellR, geom.edge_len, geom.edge_nx, geom.edge_ny
+    )
+    is_open = _open_rings(
+        N, edge_cellL_new, edge_cellR_new, geom.edge_len, geom.edge_nx, geom.edge_ny
+    )
+    if not np.array_equal(np.sort(inv_perm[was_open]), is_open):
         raise ValueError("Normal orientation broken after Hilbert reordering!")
     _log(f"CSR rebuild + orientation check done in {time.perf_counter() - _t_stage:.1f}s")
 
