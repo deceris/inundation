@@ -31,4 +31,4 @@
 - [`29-open-boundaries/`](implementation/29-open-boundaries/)
 - [`31-swashes/`](implementation/31-swashes/)
 - [`32-backend-pruning/`](implementation/32-backend-pruning/)
-- [`31-muscl/`](implementation/31-muscl/)
+- [`34-muscl/`](implementation/34-muscl/)

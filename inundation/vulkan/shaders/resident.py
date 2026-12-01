@@ -185,7 +185,7 @@ _FLUX_CFL_GATHER = """\
 
 
 # Linear reconstruction (``muscl`` on the solver), see
-# ``docs/implementation/31-muscl/plan.md``. Binding 30 holds each cell's limited
+# ``docs/implementation/34-muscl/plan.md``. Binding 30 holds each cell's limited
 # gradients of level, x velocity and y velocity for this stage, 31 the offset from each
 # side's centroid to the edge midpoint, 32 each cell's bed gradient, which never changes.
 # Below MUSCL_DEPTHS dry tolerances a cell has no gradient, so fronts stay first order.

@@ -315,4 +315,4 @@ time. It stays opt-in: two `open_boundary` gates fail with it because boundaries
 order, and a new default needs a new baseline. A face more
 than 25 % from its cell's depth keeps the cell's state, because the unlimited scheme
 created 29 % of the volume on a steep bed. Evidence:
-[`31-muscl/`](../implementation/31-muscl/results.md).
+[`34-muscl/`](../implementation/34-muscl/results.md).

@@ -1,7 +1,7 @@
 # pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportOptionalMemberAccess=false, reportUnknownArgumentType=false
 """Linear reconstruction (needs Vulkan): order, rest, positivity and repeat runs.
 
-See ``docs/implementation/31-muscl/plan.md``. The first-order kernels are the same ones
+See ``docs/implementation/34-muscl/plan.md``. The first-order kernels are the same ones
 as before, so what these pin is the option itself.
 """
 
