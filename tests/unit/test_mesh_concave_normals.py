@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from inundation.mesh.geometry import build_geometry, hilbert_reorder
+from inundation.mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
 
 # An L of two arms, and a thin triangle against the inner wall of its upright arm. The
 # L's centroid is at x = 1.1, east of that wall at x = 1; the triangle's is at x = 1.02.
@@ -23,7 +23,7 @@ FACES = np.array(L_SHAPE + TRIANGLE, dtype=np.int32)
 OFFSETS = np.array([0, len(L_SHAPE), len(L_SHAPE) + len(TRIANGLE)], dtype=np.int32)
 
 
-def _shared_wall_normal_out_of_the_l(geom, l_cell: int) -> tuple[float, float]:
+def _shared_wall_normal_out_of_the_l(geom: MeshGeometry, l_cell: int) -> tuple[float, float]:
     shared = np.flatnonzero(geom.edge_cellR != -1)
     assert shared.size == 1
     edge = int(shared[0])
