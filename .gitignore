@@ -43,3 +43,6 @@ pnpm-debug.log*
 
 # Small meshes the tests read.
 !tests/unit/assets/**/*.parquet
+
+# Laboratory levels read from a figure of the Environment Agency's report: kept local.
+benchmark_assets/Test6 dataset 2010/digitised/

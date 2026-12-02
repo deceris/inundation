@@ -79,6 +79,21 @@ SUITES: tuple[SuiteSpec, ...] = (
         gif_args=("--gif", "--gif-2d"),
     ),
     SuiteSpec(
+        name="disconnected_water_body",
+        module="inundation.bench.disconnected_water_body",
+        title="EA Test 1 — disconnected water body",
+        description=(
+            "Purpose: a level boundary that fills and drains, and a water body cut off from it.\n"
+            "Setup: published 700 m × 100 m sloping floodplain with one depression at 10 m "
+            "resolution; still water at 9.7 m.\n"
+            "Forcing and runtime: the published water level on one side (raised to 10.35 m, "
+            "held, lowered back), 20 h run.\n"
+            "Validation: peak level, final level against the terrain's sill, a level pond, "
+            "the balance through the boundary, and determinism."
+        ),
+        gif_args=("--gif",),
+    ),
+    SuiteSpec(
         name="floodplain_depressions",
         module="inundation.bench.floodplain_depressions",
         title="EA Test 2 — floodplain depressions",
@@ -120,6 +135,39 @@ SUITES: tuple[SuiteSpec, ...] = (
             "the published hydrograph, 5 h run.\n"
             "Reference and validation: at 2 h, compare with an axisymmetric radial reference for "
             "arrival time, depth, speed, isotropy, volume conservation, and determinism."
+        ),
+        gif_args=("--gif",),
+    ),
+    SuiteSpec(
+        name="valley_flooding",
+        module="inundation.bench.valley_flooding",
+        title="EA Test 5 — valley flooding",
+        description=(
+            "Purpose: a dam-failure wave down a real valley: travel times, peak levels and "
+            "speeds, and the water settling at the bottom.\n"
+            "Setup: published valley terrain, 19 km² modelled at 50 m resolution, dry bed, "
+            "closed boundaries.\n"
+            "Forcing and runtime: published inflow, 3 000 m³/s at its peak and 9.45 million m³ "
+            "in all, 30 h run.\n"
+            "Validation: arrival at the bottom of the valley and peak speeds against the ranges "
+            "the report states for the full shallow-water packages, volume conservation, the "
+            "lower pond at rest, and determinism."
+        ),
+        gif_args=("--gif",),
+    ),
+    SuiteSpec(
+        name="dambreak_building",
+        module="inundation.bench.dambreak_building",
+        title="EA Tests 6A and 6B — dam break past a building",
+        description=(
+            "Purpose: shocks, a hydraulic jump and the wake behind a building.\n"
+            "Setup: published flume of the Soares-Frazão and Zech experiment, 99 m × 3.6 m "
+            "with a 1 m dam opening and one building; 6A at laboratory size on a 0.1 m grid, "
+            "6B twenty times larger on a 2 m grid; first and second order.\n"
+            "Forcing and runtime: still water at 0.4 m above the dam and 0.02 m below "
+            "(8 m and 0.4 m in 6B), closed walls, 2 min and 30 min.\n"
+            "Validation: level above the dam against the report's Figure 4.25, arrival and "
+            "peak behind the building, volume conservation, and determinism."
         ),
         gif_args=("--gif",),
     ),
@@ -319,6 +367,11 @@ _COLUMN_DESCRIPTIONS = {
     "threshold": "Acceptance limit or target for the gate.",
     "passed": "Whether this reported check passed.",
     "case": "Benchmark scenario or sub-case.",
+    "quantity": "What is compared between first-order and second-order runs.",
+    "reference": "The value or range the quantity is compared with, and its source.",
+    "first_order": "Result of the first-order run.",
+    "second_order": "Result of the second-order (MUSCL) run.",
+    "closer": "Which order lies nearer the reference, or inside its range.",
     "backend": "Solver backend used for the run.",
     "repeats": "Number of timed solver repeats used for the performance summary.",
     "median_wall_s": "Median elapsed wall-clock time across timed repeats, in seconds.",
@@ -467,6 +520,10 @@ def _suite_section(result: SuiteResult) -> str:
         if correctness:
             parts.append("<h3>Correctness</h3>")
             parts.append(_rows_table(correctness))
+        comparison = _as_rows(result.summary.get("comparison"))
+        if comparison:
+            parts.append("<h3>First order against second order</h3>")
+            parts.append(_rows_table(comparison))
         performance = _as_rows(result.summary.get("performance"))
         if performance:
             parts.append("<h3>Performance</h3>")

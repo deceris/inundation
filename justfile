@@ -81,6 +81,18 @@ benchmark-radial-dambreak *args:
 benchmark-depressions *args:
     {{docker_prefix}} uv run python -m inundation.bench.floodplain_depressions {{args}}
 
+# EA Test 1 disconnected-water-body benchmark.
+benchmark-water-body *args:
+    {{docker_prefix}} uv run python -m inundation.bench.disconnected_water_body {{args}}
+
+# EA Test 5 valley-flooding benchmark.
+benchmark-valley *args:
+    {{docker_prefix}} uv run python -m inundation.bench.valley_flooding {{args}}
+
+# EA Tests 6A and 6B dam-break-past-a-building benchmark.
+benchmark-dambreak-building *args:
+    {{docker_prefix}} uv run python -m inundation.bench.dambreak_building {{args}}
+
 # EA Test 3 momentum-obstruction benchmark.
 benchmark-obstruction *args:
     {{docker_prefix}} uv run python -m inundation.bench.momentum_obstruction {{args}}

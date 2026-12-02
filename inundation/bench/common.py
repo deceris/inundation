@@ -31,7 +31,7 @@ from ..workflow import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from pathlib import Path
 
     from matplotlib.axes import Axes
@@ -1513,3 +1513,58 @@ def sloping_obstruction_bed(
     padded: NDArray[np.float64] = np.pad(dense_z, radius, mode="edge")
     smoothed: NDArray[np.float64] = np.convolve(padded, kernel, mode="valid")
     return np.interp(cx64, dense_x, smoothed).astype(np.float32)
+
+
+# ── First order against second order, for the suites that run both ───────────
+
+FIRST_ORDER = "first order"
+SECOND_ORDER = "second order"
+
+
+def closer_to_target(first: float, second: float, target: float, *, tie: float) -> str:
+    """Which of two results lies nearer ``target``; a difference under ``tie`` is a tie."""
+    a, b = abs(first - target), abs(second - target)
+    if abs(a - b) < tie:
+        return "no difference"
+    return FIRST_ORDER if a < b else SECOND_ORDER
+
+
+def closer_to_range(first: float, second: float, low: float, high: float) -> str:
+    """Which of two results lies inside ``[low, high]``; nearer its edge when neither does."""
+    in_first, in_second = low <= first <= high, low <= second <= high
+    if in_first and in_second:
+        return "both inside"
+    if in_first != in_second:
+        return FIRST_ORDER if in_first else SECOND_ORDER
+    a = min(abs(first - low), abs(first - high))
+    b = min(abs(second - low), abs(second - high))
+    return f"neither inside; {FIRST_ORDER if a < b else SECOND_ORDER} nearer"
+
+
+def comparison_row(
+    quantity: str, reference: str, first: float, second: float, closer: str
+) -> dict[str, Any]:
+    return {
+        "quantity": quantity,
+        "reference": reference,
+        "first_order": first,
+        "second_order": second,
+        "closer": closer,
+    }
+
+
+def comparison_verdict(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The count of quantities each order is closer on, as one more row."""
+    first = sum(1 for row in rows if row["closer"] == FIRST_ORDER)
+    second = sum(1 for row in rows if row["closer"] == SECOND_ORDER)
+    if first == second:
+        word = "neither"
+    else:
+        word = FIRST_ORDER if first > second else SECOND_ORDER
+    return {
+        "quantity": "closer on more quantities",
+        "reference": f"{first} to {second} of {len(rows)}",
+        "first_order": first,
+        "second_order": second,
+        "closer": word,
+    }

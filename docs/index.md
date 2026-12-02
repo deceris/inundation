@@ -35,3 +35,6 @@
 - [`35-culvert-links/`](implementation/35-culvert-links/)
 - [`36-infiltration/`](implementation/36-infiltration/)
 - [`37-decaying-infiltration/`](implementation/37-decaying-infiltration/)
+- [`38-disconnected-water-body/`](implementation/38-disconnected-water-body/)
+- [`39-valley-flooding/`](implementation/39-valley-flooding/)
+- [`40-dambreak-building/`](implementation/40-dambreak-building/)
