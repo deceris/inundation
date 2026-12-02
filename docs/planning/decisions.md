@@ -339,3 +339,16 @@ leaves a cell dry. A cell with a `building_id` is set to zero. The column is rea
 the mesh in every `prepare()` and not stored in the geometry cache, whose key already
 hashes the mesh file. `use_infiltration = False` runs without it. Design and results:
 [`36-infiltration/`](../implementation/36-infiltration/results.md).
+
+## Infiltration can decay: Horton's curve written on the depth a cell has taken
+
+A cell's rate falls from `infiltration_mm_h` toward `infiltration_final_mm_h` as
+`exp(-taken / scale)`, with `taken` the depth that cell has infiltrated and the scale from
+`infiltration_scale_mm`. The curve is written on the water taken and not on time, so a
+cell that is still dry keeps its full rate until water reaches it, and no clock has to
+start anywhere. It replaces the capped total that the constant-rate entry above named as
+the next step: on Wuppertal-Cronenberg a constant 15 mm/h matched the city's total while
+the soil map's saturated rate is about 6 mm/h, which a decaying rate can hold together
+and a cap cannot. A mesh without the two columns runs as before, bit for bit. Green-Ampt
+stays out: the soil map gives no suction head or moisture deficit. Design and results:
+[`37-decaying-infiltration/`](../implementation/37-decaying-infiltration/results.md).

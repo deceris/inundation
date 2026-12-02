@@ -261,8 +261,11 @@ cell with a `building_id` never infiltrates. `use_infiltration = False` runs
 without it. The result reports the volume the ground took
 (`infiltrated_m3`, `infiltrated_snapshots_m3`, `infiltrated_depth_m`), and a
 run's balance is injected = stored + left through open edges + infiltrated.
-Infiltration runs on `gpu_resident_batch` only. See
-[`docs/implementation/36-infiltration/`](docs/implementation/36-infiltration/plan.md).
+With `infiltration_final_mm_h` and `infiltration_scale_mm` beside it the rate decays:
+it falls from the rate toward the final rate as the cell takes water, over the scale in
+millimetres. Infiltration runs on `gpu_resident_batch` only. See
+[`docs/implementation/36-infiltration/`](docs/implementation/36-infiltration/plan.md) and
+[`37-decaying-infiltration/`](docs/implementation/37-decaying-infiltration/plan.md).
 
 `dt_max` is the maximum numerical timestep, not the snapshot interval.
 `output_interval_s` controls depth snapshot timing. `cfl_interval` controls how

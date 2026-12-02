@@ -259,10 +259,17 @@ def _reference(workflow: SWEWorkflow, steps: int) -> tuple[State, NDArray[np.flo
     s = State(*(np.asarray(a, dtype=np.float64) for a in (solver._h0, solver._hu0, solver._hv0)))
     n = np.full(geom.N, MANNING, dtype=np.float64)
     rate = workflow.infiltration_rate.astype(np.float64)
+    final = inv_scale = None
+    if workflow.infiltration_final is not None:
+        final = workflow.infiltration_final.astype(np.float64)
+        scale = workflow.infiltration_scale_m.astype(np.float64)
+        inv_scale = np.divide(1.0, scale, out=np.zeros_like(scale), where=scale > 0.0)
     total = np.zeros(geom.N)
     for _ in range(steps):
         s = heun_step(geom, s, n, DT, g=GRAVITY_G, dry_tol=DRY_TOL_DEFAULT)
-        s, taken = infiltration_step(rate, s, DT, dry_tol=DRY_TOL_DEFAULT)
+        s, taken = infiltration_step(
+            rate, s, DT, dry_tol=DRY_TOL_DEFAULT, final=final, inv_scale=inv_scale, taken=total
+        )
         total += taken
         if workflow.links.n:
             s, _ = link_step(workflow.links, geom.area, s, DT, g=GRAVITY_G, dry_tol=DRY_TOL_DEFAULT)
@@ -377,3 +384,155 @@ def test_repeat_runs_with_infiltration_are_bit_identical(tmp_path: Path) -> None
     # The same solver again: a run that does not resume starts its tally at zero.
     assert _bits(first, 32) == bits
     assert first.solver.download_infiltrated().tobytes() == tally
+
+
+# ── A rate that decays (docs/implementation/37-decaying-infiltration/plan.md) ─
+
+
+def _decay_mesh(
+    tmp_path: Path,
+    basins: list[Basin],
+    rates: NDArray[np.float64] | list[float],
+    final: NDArray[np.float64] | list[float],
+    scale_mm: NDArray[np.float64] | list[float],
+    name: str = "mesh.parquet",
+) -> Mesh:
+    columns = {
+        "infiltration_mm_h": pa.array(np.asarray(rates, dtype=np.float64)),
+        "infiltration_final_mm_h": pa.array(np.asarray(final, dtype=np.float64)),
+        "infiltration_scale_mm": pa.array(np.asarray(scale_mm, dtype=np.float64)),
+    }
+    return write_mesh(tmp_path / name, basins, columns=columns)
+
+
+def _closed_form(
+    f0: NDArray[np.float64], fc: NDArray[np.float64], scale: NDArray[np.float64], t: float
+) -> NDArray[np.float64]:
+    """Depth taken by a cell kept wet for ``t``: rates in m/s, scale in m."""
+    return scale * np.log((f0 * np.exp(fc * t / scale) - (f0 - fc)) / fc)
+
+
+def _taken_from(
+    start: float, f0: float, fc: float, scale: float, supply: float, seconds: float
+) -> float:
+    """Depth a dry cell takes under ``supply`` for ``seconds``, having taken ``start``."""
+    taken, dt = start, 1e-4
+    for _ in range(round(seconds / dt)):
+        taken += min(supply, fc + (f0 - fc) * np.exp(-taken / scale)) * dt
+    return taken - start
+
+
+def test_a_basin_kept_wet_follows_the_closed_form(tmp_path: Path) -> None:
+    # Rates near 0.2 m/s and scales near 0.2 m: the rate falls by a third in half a
+    # second, and by a thousandth in one step.
+    rng = np.random.default_rng(11)
+    f0 = rng.uniform(0.15, 0.25, 16)
+    fc = f0 * rng.uniform(0.1, 0.5, 16)
+    scale = rng.uniform(0.15, 0.25, 16)
+    mesh = _decay_mesh(tmp_path, [FLAT], f0 * 3.6e6, fc * 3.6e6, scale * 1e3)
+    workflow = _workflow(mesh, np.full(16, 1.0, dtype=np.float32))
+    steps = 512
+    after = _steps(workflow, steps)
+    solver: Any = workflow.solver
+    taken = solver.download_infiltrated()
+    perm = workflow.perm
+    expected = _closed_form(f0[perm], fc[perm], scale[perm], steps * DT)
+    np.testing.assert_allclose(taken, expected, rtol=2e-3)
+    # It is not the constant rate, and not the final rate either.
+    assert (taken < 0.97 * f0[perm] * steps * DT).all()
+    assert (taken > 1.1 * fc[perm] * steps * DT).all()
+    assert (after.h > 0.5).all()
+    assert _volume(workflow, after.h) + _volume(workflow, taken) == pytest.approx(64.0, rel=1e-6)
+
+
+def test_a_cell_wetted_again_resumes_where_its_soil_stands(tmp_path: Path) -> None:
+    # Rain that all infiltrates, a dry spell, then rain above the rate: the second
+    # rain meets a soil that has already taken the first.
+    f0, fc, scale = 3600.0 * MM_H, 360.0 * MM_H, 0.004
+    mesh = _decay_mesh(tmp_path, [FLAT], [3600.0] * 16, [360.0] * 16, [4.0] * 16)
+    workflow = _workflow(mesh, dt_max=0.05, output_interval_s=1.0)
+    first, second = 300.0 * MM_H, 9000.0 * MM_H
+    result = workflow.run(
+        [
+            SimulationPhase(20.0, [], rain_m_per_s=first),
+            SimulationPhase(5.0, []),
+            SimulationPhase(4.0, [], rain_m_per_s=second),
+        ]
+    )
+    _, series, depth = _lost(result)
+    area = 16 * 4.0
+    times = np.asarray(result.snap_times)
+    at_25 = series[np.argmin(np.abs(times - 25.0))] / area
+    # The first rain is below the final rate, so the soil took all of it and is dry.
+    assert at_25 == pytest.approx(first * 20.0, rel=1e-4)
+    in_second = float(depth.mean()) - at_25
+    resumed = _taken_from(first * 20.0, f0, fc, scale, second, 4.0)
+    fresh = _taken_from(0.0, f0, fc, scale, second, 4.0)
+    assert in_second == pytest.approx(resumed, rel=5e-3)
+    assert fresh > 1.3 * resumed
+    gap = result.volume_injected_m3 - series[-1] - result.volume_final_m3
+    assert abs(gap) < 1e-6 * result.volume_injected_m3
+
+
+def test_rain_below_the_final_rate_leaves_a_decaying_cell_dry(tmp_path: Path) -> None:
+    mesh = _decay_mesh(tmp_path, [FLAT], [600.0] * 16, [60.0] * 16, [1.0] * 16)
+    workflow = _workflow(mesh, dt_max=0.25, output_interval_s=5.0)
+    result = workflow.run([SimulationPhase(20.0, [], rain_m_per_s=30.0 * MM_H)])
+    for h in result.snapshots:
+        np.testing.assert_array_equal(h, np.zeros(16, dtype=np.float32))
+    assert _lost(result)[0] == pytest.approx(result.volume_injected_m3, rel=1e-6)
+
+
+def _decaying_surge(tmp_path: Path) -> SWEWorkflow:
+    """The surge of ``_surge`` with a final rate and a scale on every cell."""
+    rng = np.random.default_rng(5)
+    rates = rng.uniform(0.2, 2.0, 36) * 3.6e6
+    rates[rng.random(36) < 0.3] = 0.0
+    rates[32:] = 3.6e6 * 2.0
+    final = rates * rng.uniform(0.0, 1.0, 36)
+    final[::5] = rates[::5]  # some cells do not decay
+    scale = rng.uniform(2.0, 40.0, 36)
+    mesh = _decay_mesh(tmp_path, [HIGH, LOW, FILM], rates, final, scale)
+    depth = depth_by_basin(mesh, [1.0, 0.3, 0.0005])
+    upper = mesh.basin == 0
+    depth[upper & (mesh.centre[:, 0] > mesh.centre[upper, 0].mean())] = 0.4
+    hu = np.where(upper, 0.2 * np.sin(mesh.centre[:, 0]), 0.0).astype(np.float32)
+    return _workflow(mesh, depth, hu=hu)
+
+
+def test_decaying_steps_match_the_reference(tmp_path: Path) -> None:
+    steps = 24
+    workflow = _decaying_surge(tmp_path)
+    assert workflow.infiltration_final is not None
+    expected, taken = _reference(workflow, steps)
+    got = _steps(workflow, steps)
+    np.testing.assert_allclose(got.h, expected.h, atol=ATOL_H)
+    np.testing.assert_allclose(got.hu, expected.hu, atol=ATOL_Q)
+    np.testing.assert_allclose(got.hv, expected.hv, atol=ATOL_Q)
+    solver: Any = workflow.solver
+    np.testing.assert_allclose(solver.download_infiltrated(), taken, atol=ATOL_H)
+    # The decay shows: the same steps at the constant rate take visibly more.
+    rate = workflow.infiltration_rate.astype(np.float64)
+    decays = workflow.infiltration_final.astype(np.float64) < 0.5 * rate
+    wet = decays & (expected.h > 0.1)
+    assert wet.sum() >= 4
+    assert (taken[wet] < 0.97 * rate[wet] * steps * DT).all()
+    assert ((expected.h == 0.0) & (taken > 0.0)).any()
+    assert (got.h >= 0.0).all()
+
+
+def test_a_final_rate_equal_to_the_rate_runs_bit_identical(tmp_path: Path) -> None:
+    rates = np.linspace(3.6e5, 3.6e6, 32)
+    constant = _mesh(tmp_path, [HIGH, LOW], rates)
+    same = _decay_mesh(tmp_path, [HIGH, LOW], rates, rates, [5.0] * 32, name="same.parquet")
+    assert _bits(_moving(same)) == _bits(_moving(constant))
+    decaying = _decay_mesh(
+        tmp_path, [HIGH, LOW], rates, rates / 2.0, [5.0] * 32, name="decay.parquet"
+    )
+    assert _bits(_moving(decaying)) != _bits(_moving(constant))
+
+
+def test_repeat_runs_with_a_decaying_rate_are_bit_identical(tmp_path: Path) -> None:
+    rates = np.linspace(3.6e5, 3.6e6, 32)
+    mesh = _decay_mesh(tmp_path, [HIGH, LOW], rates, rates / 4.0, [3.0] * 32)
+    assert _bits(_moving(mesh)) == _bits(_moving(mesh))

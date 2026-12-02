@@ -24,7 +24,12 @@ from .mesh.cache import (
     save_geometry_cache,
 )
 from .mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
-from .mesh.loader import load_mesh_file, load_mesh_ids, load_mesh_infiltration
+from .mesh.loader import (
+    load_mesh_file,
+    load_mesh_ids,
+    load_mesh_infiltration,
+    load_mesh_infiltration_decay,
+)
 from .tuning import (
     DRY_TOL_DEFAULT,
     GRAVITY_G,
@@ -702,6 +707,10 @@ class SWEWorkflow:
         self.links: LinkTable = empty_links()
         # Loss rate per cell [m/s], solver order; None when no cell has one.
         self.infiltration_rate: NDArray[np.float32] | None = None
+        # A decaying rate: the final rate [m/s] and the depth scale [m], zero where the
+        # rate is constant. None when no cell decays.
+        self.infiltration_final: NDArray[np.float32] | None = None
+        self.infiltration_scale_m: NDArray[np.float32] | None = None
         self.link_report: LinkReport | None = None
         self.faces_flat: NDArray[np.int32] | None = None
         self.face_offsets: NDArray[np.int32] | None = None
@@ -845,6 +854,8 @@ class SWEWorkflow:
                 )
 
         infiltration_rate: NDArray[np.float32] | None = None
+        infiltration_final: NDArray[np.float32] | None = None
+        infiltration_scale_m: NDArray[np.float32] | None = None
         if self.config.use_infiltration:
             if mesh_source is None:
                 _log("infiltration: none, a geometry cache artifact carries no mesh column")
@@ -872,6 +883,17 @@ class SWEWorkflow:
                             f"{sorted(INFILTRATION_BACKENDS)}, or set use_infiltration=False"
                         )
                     infiltration_rate = (in_solver_order * MM_PER_HOUR).astype(np.float32)
+                    decay = load_mesh_infiltration_decay(mesh_source, rates_mm_h)
+                    if decay is not None:
+                        final_mm_h, scale_mm = decay[0][perm], decay[1][perm]
+                        decays = final_mm_h < in_solver_order
+                        _log(
+                            f"infiltration: {int(decays.sum())} decay, to "
+                            f"{final_mm_h[decays].min():g} to {final_mm_h[decays].max():g} mm/h "
+                            f"over {scale_mm[decays].min():g} to {scale_mm[decays].max():g} mm"
+                        )
+                        infiltration_final = (final_mm_h * MM_PER_HOUR).astype(np.float32)
+                        infiltration_scale_m = (scale_mm * 1e-3).astype(np.float32)
 
         spv = _compile_solver_shaders()
 
@@ -942,8 +964,15 @@ class SWEWorkflow:
         if links.n:
             cast("Any", solver).set_links(links)
         self.infiltration_rate = infiltration_rate
+        self.infiltration_final = infiltration_final
+        self.infiltration_scale_m = infiltration_scale_m
         if infiltration_rate is not None:
-            cast("Any", solver).set_infiltration(infiltration_rate)
+            if infiltration_final is None:
+                cast("Any", solver).set_infiltration(infiltration_rate)
+            else:
+                cast("Any", solver).set_infiltration(
+                    infiltration_rate, final=infiltration_final, scale_m=infiltration_scale_m
+                )
         if self.config.track_clamp_mass and hasattr(solver, "track_clamp"):
             solver.track_clamp = True
         # Only the GPU-resident strategy records multi-step graphs.

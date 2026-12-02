@@ -16,7 +16,12 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from ..tuning import INFILTRATION_COLUMN, MIN_POLYGON_VERTICES
+from ..tuning import (
+    INFILTRATION_COLUMN,
+    INFILTRATION_FINAL_COLUMN,
+    INFILTRATION_SCALE_COLUMN,
+    MIN_POLYGON_VERTICES,
+)
 
 # shapely.GeometryType.POLYGON
 _POLYGON_TYPE_ID = 3
@@ -110,17 +115,15 @@ def load_mesh_ids(path: str) -> NDArray[np.int64]:
     return ids.astype(np.int64)
 
 
-def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
-    """The mesh file's ``infiltration_mm_h`` column, one loss rate [mm/h] per cell in the
-    order ``load_mesh_file`` keeps, and how many building cells were set to zero.
-
-    ``None`` when the file has no such column. An empty value (null or NaN) is no loss.
-    A cell with a ``building_id`` never infiltrates. See
-    ``docs/implementation/36-infiltration/plan.md``.
+def _read_number_column(
+    path: str, name: str
+) -> tuple[NDArray[np.float64], NDArray[np.bool_] | None] | None:
+    """One optional per-cell column of numbers in the order ``load_mesh_file`` keeps, with
+    NaN for an empty value, and which cells carry a ``building_id`` (``None`` when the
+    file has no such column). ``None`` when the file has no column of that name.
     """
     import os as _os
 
-    name = INFILTRATION_COLUMN
     ext = _os.path.splitext(path)[1].lower()
     building: NDArray[np.bool_] | None = None
     if ext in (".parquet", ".geoparquet"):
@@ -154,7 +157,7 @@ def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
     else:
         return None
     try:
-        rates = np.array(
+        numbers = np.array(
             [
                 np.nan if blank or value is None else value
                 for value, blank in zip(values, empty, strict=True)
@@ -163,12 +166,30 @@ def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
         )
     except (TypeError, ValueError) as exc:
         raise ValueError(f"Mesh file '{path}': {name} must hold numbers") from exc
+    return numbers, building
+
+
+def _refuse_first(path: str, name: str, bad: NDArray[np.bool_], what: str) -> None:
+    rows = np.flatnonzero(bad)
+    if rows.size:
+        raise ValueError(f"Mesh file '{path}': {name} {what}, row {int(rows[0])} is not")
+
+
+def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
+    """The mesh file's ``infiltration_mm_h`` column, one loss rate [mm/h] per cell in the
+    order ``load_mesh_file`` keeps, and how many building cells were set to zero.
+
+    ``None`` when the file has no such column. An empty value (null or NaN) is no loss.
+    A cell with a ``building_id`` never infiltrates. See
+    ``docs/implementation/36-infiltration/plan.md``.
+    """
+    name = INFILTRATION_COLUMN
+    read = _read_number_column(path, name)
+    if read is None:
+        return None
+    rates, building = read
     rates[np.isnan(rates)] = 0.0
-    not_finite = np.flatnonzero(~np.isfinite(rates))
-    if not_finite.size:
-        raise ValueError(
-            f"Mesh file '{path}': {name} must be finite, row {int(not_finite[0])} is not"
-        )
+    _refuse_first(path, name, ~np.isfinite(rates), "must be finite")
     negative = np.flatnonzero(rates < 0.0)
     if negative.size:
         raise ValueError(
@@ -180,6 +201,44 @@ def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
         changed = int((building & (rates > 0.0)).sum())
         rates[building] = 0.0
     return rates, changed
+
+
+def load_mesh_infiltration_decay(
+    path: str, rates_mm_h: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]] | None:
+    """The final rate [mm/h] and the depth scale [mm] of a decaying infiltration rate.
+
+    ``rates_mm_h`` is what ``load_mesh_infiltration`` returned: the initial rates, with
+    building cells at zero. An empty final rate is the initial rate, so that cell does
+    not decay. The scale is read only where the rate decays, and must be above zero
+    there. ``None`` when no cell decays. See
+    ``docs/implementation/37-decaying-infiltration/plan.md``.
+    """
+    name = INFILTRATION_FINAL_COLUMN
+    read = _read_number_column(path, name)
+    if read is None:
+        return None
+    final, building = read
+    final = np.where(np.isnan(final), rates_mm_h, final)
+    if building is not None:
+        final[building] = 0.0
+    _refuse_first(path, name, ~np.isfinite(final), "must be finite")
+    _refuse_first(path, name, final < 0.0, "must not be negative")
+    _refuse_first(path, name, final > rates_mm_h, f"must not be above {INFILTRATION_COLUMN}")
+    decays = final < rates_mm_h
+    if not decays.any():
+        return None
+    name = INFILTRATION_SCALE_COLUMN
+    read_scale = _read_number_column(path, name)
+    if read_scale is None:
+        raise ValueError(
+            f"Mesh file '{path}': {INFILTRATION_FINAL_COLUMN} is below {INFILTRATION_COLUMN} "
+            f"in row {int(np.flatnonzero(decays)[0])}, which needs a {name} column"
+        )
+    scale = np.where(decays, read_scale[0], 0.0)
+    _refuse_first(path, name, np.isinf(scale), "must be finite")
+    _refuse_first(path, name, decays & ~(scale > 0.0), "must be above zero where the rate decays")
+    return final, scale
 
 
 def load_mesh_file(

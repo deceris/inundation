@@ -92,6 +92,11 @@ LINK_BACKENDS = frozenset({"gpu_resident_batch"})
 # Infiltration (docs/implementation/36-infiltration/plan.md). The mesh column that
 # holds each cell's loss rate, and millimetres per hour as metres per second.
 INFILTRATION_COLUMN = "infiltration_mm_h"
+# A decaying rate (docs/implementation/37-decaying-infiltration/plan.md): the rate above
+# is the initial one, and it falls toward the final rate as the cell takes water, over
+# a depth scale. Both optional; without them the rate is constant.
+INFILTRATION_FINAL_COLUMN = "infiltration_final_mm_h"
+INFILTRATION_SCALE_COLUMN = "infiltration_scale_mm"
 MM_PER_HOUR = 1.0 / 3.6e6
 # Backends with the infiltration kernel.
 INFILTRATION_BACKENDS = frozenset({"gpu_resident_batch"})

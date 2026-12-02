@@ -532,17 +532,44 @@ class SWESolverGpuResidentBatch(SWESolver):
         if self._n_loss:
             self._upload(self.t_loss_taken, np.zeros(self.t_loss_taken.size(), dtype=np.float32))
 
-    def set_infiltration(self, rate: NDArray[np.float32]) -> None:
+    def set_infiltration(
+        self,
+        rate: NDArray[np.float32],
+        final: NDArray[np.float32] | None = None,
+        scale_m: NDArray[np.float32] | None = None,
+    ) -> None:
         """Loss rate of every cell [m/s of depth] from now on; call before a run.
 
         See ``docs/implementation/36-infiltration/plan.md``. With no rate above zero
         no infiltration kernel is recorded, so the run is the one without, bit for bit.
+
+        With ``final`` [m/s] and ``scale_m`` [m] the rate decays as the cell takes
+        water: ``final + (rate - final) * exp(-taken / scale_m)``, see
+        ``docs/implementation/37-decaying-infiltration/plan.md``. A cell whose final
+        rate equals its rate is constant, bit for bit.
         """
         rate = np.asarray(rate, dtype=np.float32).reshape(-1)
         if rate.size != self.N:
             raise ValueError(f"infiltration: expected {self.N} rates, got {rate.size}")
         if not np.isfinite(rate).all() or (rate < 0.0).any():
             raise ValueError("infiltration rates must be finite and not negative")
+        if (final is None) != (scale_m is None):
+            raise ValueError("a decaying infiltration rate needs both final and scale_m")
+        final_rate = rate
+        inv_scale = np.zeros(self.N, dtype=np.float32)
+        if final is not None and scale_m is not None:
+            final_rate = np.asarray(final, dtype=np.float32).reshape(-1)
+            scale = np.asarray(scale_m, dtype=np.float64).reshape(-1)
+            if final_rate.size != self.N or scale.size != self.N:
+                raise ValueError(f"infiltration: expected {self.N} final rates and scales")
+            if not np.isfinite(final_rate).all() or (final_rate < 0.0).any():
+                raise ValueError("final infiltration rates must be finite and not negative")
+            if (final_rate > rate).any():
+                raise ValueError("a final infiltration rate must not be above its rate")
+            decays = final_rate < rate
+            if not np.isfinite(scale[decays]).all() or (scale[decays] <= 0.0).any():
+                raise ValueError("the infiltration scale must be above zero where the rate decays")
+            inv_scale[decays] = (1.0 / scale[decays]).astype(np.float32)
         cells = np.flatnonzero(rate > 0.0)
         self._n_loss = 0
         self._loss_cells = cells
@@ -550,9 +577,12 @@ class SWESolverGpuResidentBatch(SWESolver):
             return
         if self._infiltration_spv is None:
             raise RuntimeError("the infiltration kernel was not compiled (compile_all)")
-        packed = np.empty(2 * cells.size, dtype=np.uint32)
-        packed[0::2] = cells
-        packed[1::2] = rate[cells].view(np.uint32)
+        # Words per entry: cell, rate, final rate, one over the scale (float bits).
+        packed = np.empty(4 * cells.size, dtype=np.uint32)
+        packed[0::4] = cells
+        packed[1::4] = rate[cells].view(np.uint32)
+        packed[2::4] = np.ascontiguousarray(final_rate[cells]).view(np.uint32)
+        packed[3::4] = inv_scale[cells].view(np.uint32)
         self.t_loss_list = self._mgr.tensor(_f32_bits(packed))
         self.t_loss_taken = self._mgr.tensor(np.zeros(2 * cells.size, dtype=np.float32))
         self._mgr.sequence().record(

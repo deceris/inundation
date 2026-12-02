@@ -91,12 +91,21 @@ class CapturingSolver:
         self.kwargs = kwargs
         self.links: object | None = None
         self.infiltration: NDArray[np.float32] | None = None
+        self.infiltration_final: NDArray[np.float32] | None = None
+        self.infiltration_scale: NDArray[np.float32] | None = None
 
     def set_links(self, table: object) -> None:
         self.links = table
 
-    def set_infiltration(self, rate: NDArray[np.float32]) -> None:
+    def set_infiltration(
+        self,
+        rate: NDArray[np.float32],
+        final: NDArray[np.float32] | None = None,
+        scale_m: NDArray[np.float32] | None = None,
+    ) -> None:
         self.infiltration = rate.copy()
+        self.infiltration_final = None if final is None else final.copy()
+        self.infiltration_scale = None if scale_m is None else scale_m.copy()
 
 
 def _no_shaders() -> dict[str, object]:

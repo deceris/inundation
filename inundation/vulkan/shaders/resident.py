@@ -903,7 +903,11 @@ void main() {
 )
 
 # Infiltration (docs/implementation/36-infiltration/plan.md): each listed cell loses
-# its rate times dt, or all it holds. Words per entry: cell, rate [m/s] as float bits.
+# its rate times dt, or all it holds. Words per entry: cell, then as float bits the rate
+# [m/s], the final rate [m/s] and one over the depth scale [1/m]. Where the final rate is
+# below the rate, this step's rate is final + (rate - final) * exp(-taken / scale), with
+# taken the depth the entry has lost so far (37-decaying-infiltration/plan.md); where
+# they are equal the rate is used as it is, so a constant rate is unchanged bit for bit.
 # ``taken`` is the depth [m] each entry has lost since the run began, as a compensated
 # pair. One writer per cell and per entry, so it is deterministic as it stands. A wet
 # cell here is one holding any water: the film under dry_tol infiltrates too, or rain
@@ -934,13 +938,19 @@ void main() {
     uint k = gl_GlobalInvocationID.x;
     if (k >= pc.num_cells) return;
     if (dt_buf_u[0] == 0u) return;
-    uint i = loss_u[2u * k];
+    uint i = loss_u[4u * k];
     float hi = h[i];
     if (hi <= 0.0) return;
     float lo = (pc.compensate > 0.5) ? h_lo[i] : 0.0;
-    float want = uintBitsToFloat(dt_buf_u[0]) * uintBitsToFloat(loss_u[2u * k + 1u]);
     float t_hi = taken[2u * k];
     float t_lo = taken[2u * k + 1u];
+    float rate = uintBitsToFloat(loss_u[4u * k + 1u]);
+    float rate_final = uintBitsToFloat(loss_u[4u * k + 2u]);
+    if (rate_final < rate) {
+        float inv_scale = uintBitsToFloat(loss_u[4u * k + 3u]);
+        rate = rate_final + (rate - rate_final) * exp(-(t_hi + t_lo) * inv_scale);
+    }
+    float want = uintBitsToFloat(dt_buf_u[0]) * rate;
     if (want >= hi) {
         // Everything the cell holds: write zero, never a difference.
         float a, b;

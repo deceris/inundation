@@ -361,19 +361,27 @@ def infiltration_step(
     dt: float,
     *,
     dry_tol: float,
+    final: NDArray[np.float64] | None = None,
+    inv_scale: NDArray[np.float64] | None = None,
+    taken: NDArray[np.float64] | None = None,
 ) -> tuple[State, NDArray[np.float64]]:
     """The infiltration kernel in float64: each cell loses ``rate * dt`` or all it holds.
 
-    ``rate`` is per cell in m/s. Returns the state after the loss and the depth each
-    cell lost. Water leaves with its velocity, so momentum scales with depth.
+    ``rate`` is per cell in m/s. With ``final`` [m/s], ``inv_scale`` [1/m] and the depth
+    each cell has ``taken`` so far [m], the rate of this step is
+    ``final + (rate - final) * exp(-taken * inv_scale)``. Returns the state after the loss
+    and the depth each cell lost. Water leaves with its velocity, so momentum scales
+    with depth.
     """
+    if final is not None and inv_scale is not None and taken is not None:
+        rate = final + (rate - final) * np.exp(-taken * inv_scale)
     want = rate * dt
     empties = (want > 0.0) & (want >= s.h)
-    taken = np.where(empties, s.h, np.where(want > 0.0, want, 0.0))
-    h = np.where(empties, 0.0, s.h - taken)
+    lost = np.where(empties, s.h, np.where(want > 0.0, want, 0.0))
+    h = np.where(empties, 0.0, s.h - lost)
     keep = np.divide(h, s.h, out=np.ones_like(h), where=s.h > 0.0)
-    keep[(taken > 0.0) & (h < dry_tol)] = 0.0
-    return State(h, s.hu * keep, s.hv * keep), taken
+    keep[(lost > 0.0) & (h < dry_tol)] = 0.0
+    return State(h, s.hu * keep, s.hv * keep), lost
 
 
 __all__ = [
