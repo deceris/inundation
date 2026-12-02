@@ -39,6 +39,7 @@ repeated runs are bit-identical. The remaining atomics (``atomicMin`` for dt,
 block flag stores) do not depend on order.
 """
 
+from ...tuning import LINK_ORIFICE_CH, LINK_WEIR_CB
 from .flux import (
     EFT_GLSL,
     FILM_DRAG_GLSL,
@@ -901,6 +902,358 @@ void main() {
 """
 )
 
+# Infiltration (docs/implementation/36-infiltration/plan.md): each listed cell loses
+# its rate times dt, or all it holds. Words per entry: cell, rate [m/s] as float bits.
+# ``taken`` is the depth [m] each entry has lost since the run began, as a compensated
+# pair. One writer per cell and per entry, so it is deterministic as it stands. A wet
+# cell here is one holding any water: the film under dry_tol infiltrates too, or rain
+# below the rate would collect. Losing water lowers depth and speed, so no dt bound.
+INFILTRATION_RESIDENT_GLSL = (
+    """\
+#version 450
+
+layout(local_size_x = 256) in;
+
+"""
+    + _BINDINGS
+    + """\
+layout(set=0, binding=19) buffer LOSS   { uint  loss_u[]; };
+layout(set=0, binding=20) buffer HLO    { float h_lo[];   };
+layout(set=0, binding=21) buffer TAKEN  { float taken[];  };
+
+layout(push_constant) uniform PC {
+    uint  num_cells;
+    float dry_tol;
+    float compensate;
+} pc;
+
+"""
+    + EFT_GLSL
+    + """
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_cells) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint i = loss_u[2u * k];
+    float hi = h[i];
+    if (hi <= 0.0) return;
+    float lo = (pc.compensate > 0.5) ? h_lo[i] : 0.0;
+    float want = uintBitsToFloat(dt_buf_u[0]) * uintBitsToFloat(loss_u[2u * k + 1u]);
+    float t_hi = taken[2u * k];
+    float t_lo = taken[2u * k + 1u];
+    if (want >= hi) {
+        // Everything the cell holds: write zero, never a difference.
+        float a, b;
+        add_compensated(t_hi, t_lo, hi, a, b);
+        add_compensated(a, b, lo, t_hi, t_lo);
+        h[i] = 0.0;
+        if (pc.compensate > 0.5) { h_lo[i] = 0.0; }
+        hu[i] = 0.0;
+        hv[i] = 0.0;
+    } else {
+        float h_new;
+        if (pc.compensate > 0.5) {
+            float lo_new;
+            add_compensated(hi, lo, -want, h_new, lo_new);
+            h_lo[i] = lo_new;
+        } else {
+            h_new = hi - want;
+        }
+        // The water leaves with its velocity.
+        float keep = (h_new >= pc.dry_tol) ? h_new / hi : 0.0;
+        hu[i] *= keep;
+        hv[i] *= keep;
+        h[i] = h_new;
+        float a, b;
+        add_compensated(t_hi, t_lo, want, a, b);
+        t_hi = a;
+        t_lo = b;
+    }
+    taken[2u * k] = t_hi;
+    taken[2u * k + 1u] = t_lo;
+}
+
+"""
+)
+
+# Culvert links: water between two cells that share no edge, see
+# ``docs/implementation/35-culvert-links/plan.md`` and ``inundation/links.py``, whose
+# ``rating`` is this arithmetic in float64. Three kernels after the sources, over the
+# same bindings: 19 holds each link's static words, 27 its volume this step, 28-30 the
+# cells that hold a link end with their links in summation order, 31 which of those
+# cells gained water, 32 the tally.
+#
+# Heights are relative to the inlet cell's bed, so no level is ever formed from a bed
+# near 200 m. Every link reads the depths the Heun step and the sources left; the gather
+# then changes each end cell once, summing its links in a fixed order, and no thread
+# reads a depth another writes. Repeat runs are bit-identical.
+_LINK_PRELUDE = (
+    """\
+#version 450
+
+layout(local_size_x = 256) in;
+
+"""
+    + _BINDINGS
+    + _ACTIVE_BINDINGS
+    + """\
+layout(set=0, binding=19) buffer LINKS  { uint  links_u[]; };
+layout(set=0, binding=24) buffer HLO    { float h_lo[];    };
+layout(set=0, binding=25) buffer CPTR   { uint  cptr[];    };
+layout(set=0, binding=26) buffer CIDX   { uint  cidx[];    };
+layout(set=0, binding=27) buffer LQ     { float lq[];      };
+layout(set=0, binding=28) buffer LPTR   { uint  lptr[];    };
+layout(set=0, binding=29) buffer LENT   { uint  lent[];    };
+layout(set=0, binding=30) buffer LCELL  { uint  lcell[];   };
+layout(set=0, binding=31) buffer LGAIN  { uint  lgain[];   };
+layout(set=0, binding=32) buffer LTALLY { float ltally[];  };
+
+layout(push_constant) uniform PC {
+    uint  num_links;
+    uint  num_ends;
+    float dry_tol;
+    float compensate;
+    float g;
+    float cfl_number;
+    float held_fraction;
+    float level_fraction;
+} pc;
+
+// Static words per link: inlet cell, outlet cell, their end indices, flags (1 box,
+// 2 flap), then inlet invert, outlet invert and outlet bed above the inlet's bed,
+// rise, width, barrels, 1 + ke, 2 g n^2 L.
+const uint LINK_WORDS = 13u;
+const uint LINK_BOX = 1u;
+const uint LINK_FLAP = 2u;
+// Per link and step: signed volume (inlet to outlet positive), the volume its upstream
+// cell holds above the crest, and whether the level limit held it back.
+const uint LQ_WORDS = 3u;
+// Tally per link: volume forward (hi, lo) and back (hi, lo), largest flow forward and
+// back, steps limited, one spare.
+const uint LT_WORDS = 8u;
+const float LINK_WEIR_CB = __WEIR_CB__;
+const float LINK_ORIFICE_CH = __ORIFICE_CH__;
+
+uint  link_u(uint k, uint w) { return links_u[LINK_WORDS * k + w]; }
+float link_f(uint k, uint w) { return uintBitsToFloat(links_u[LINK_WORDS * k + w]); }
+
+"""
+)
+
+_LINK_RATING_GLSL = """\
+// Flow area, surface width and hydraulic radius of a barrel at a depth up to its rise.
+void section(bool box, float rise, float width, float depth,
+             out float A, out float T, out float R) {
+    float y = clamp(depth, 0.0, rise);
+    if (box) {
+        A = width * y;
+        T = width;
+        R = A / (width + 2.0 * y + ((y >= rise) ? width : 0.0));
+    } else {
+        float th = 2.0 * acos(clamp(1.0 - 2.0 * y / rise, -1.0, 1.0));
+        A = 0.125 * rise * rise * (th - sin(th));
+        T = rise * sin(0.5 * th);
+        float wetted = 0.5 * rise * th;
+        R = (wetted > 0.0) ? A / wetted : 0.0;
+    }
+}
+
+// Discharge from the upstream end, all barrels: the smaller of inlet control (critical
+// flow at the entrance, then a drowned orifice) and outlet control (entrance loss,
+// friction and velocity head of the barrel at the depth that flows).
+float rating(uint k, float eu, float ed, float zu, float zd) {
+    bool box = (link_u(k, 4u) & LINK_BOX) != 0u;
+    float rise = link_f(k, 8u);
+    float width = link_f(k, 9u);
+    float head = eu - max(zu, zd);
+    if (!(head > pc.dry_tol)) return 0.0;
+
+    float yb = min(rise, max(head, max(ed - zd, 0.0)));
+    float drop = eu - max(ed, zd + 0.5 * yb);
+    float A, T, R;
+    section(box, rise, width, yb, A, T, R);
+    float q_outlet = 0.0;
+    if (R > 0.0 && drop > 0.0) {
+        float loss = link_f(k, 11u) + link_f(k, 12u) / pow(R, 4.0 / 3.0);
+        q_outlet = A * sqrt(2.0 * pc.g * drop / loss);
+    }
+
+    float Af, Tf, Rf;
+    section(box, rise, width, rise, Af, Tf, Rf);
+    float orifice = LINK_ORIFICE_CH * Af
+        * sqrt(2.0 * pc.g * max(head - LINK_ORIFICE_CH * rise, 0.0));
+    float q_inlet = orifice;
+    float yc = 2.0 * head / 3.0;
+    if (yc < rise) {
+        float Ac, Tc, Rc;
+        section(box, rise, width, yc, Ac, Tc, Rc);
+        if (Tc > 0.0) {
+            float weir = LINK_WEIR_CB * sqrt(pc.g * Ac * Ac * Ac / Tc);
+            q_inlet = (head <= rise) ? weir : min(weir, orifice);
+        }
+    }
+    return link_f(k, 10u) * min(q_inlet, q_outlet);
+}
+
+"""
+
+# One thread per link: its volume this step from the two end depths, held to a share of
+# what would level the two cells so the levels cannot cross.
+_LINK_FLOW_MAIN = """\
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_links) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint a = link_u(k, 0u);
+    uint b = link_u(k, 1u);
+    float za = link_f(k, 5u);
+    float zb = link_f(k, 6u);
+    float ea = h[a];
+    float eb = h[b] + link_f(k, 7u);
+    float crest = max(za, zb);
+    bool forward = ea >= eb;
+
+    float q = 0.0;
+    float held = 0.0;
+    if (forward) {
+        q = rating(k, ea, eb, za, zb);
+        held = area[a] * max(ea - crest, 0.0);
+    } else if ((link_u(k, 4u) & LINK_FLAP) == 0u) {
+        q = rating(k, eb, ea, zb, za);
+        held = area[b] * max(eb - crest, 0.0);
+    }
+    float v = q * uintBitsToFloat(dt_buf_u[0]);
+    float cap = pc.level_fraction * abs(ea - eb) * area[a] * area[b] / (area[a] + area[b]);
+    float limited = 0.0;
+    if (v > cap) { v = cap; limited = 1.0; }
+    lq[LQ_WORDS * k]      = forward ? v : -v;
+    lq[LQ_WORDS * k + 1u] = held;
+    lq[LQ_WORDS * k + 2u] = limited;
+}
+
+"""
+
+# One thread per end cell. The cell's outflows are scaled together when they ask for
+# more than it holds above its lowest crest, and no link takes more than its upstream
+# cell holds above its own. An inflow is scaled by the cell it leaves, recomputed here
+# from the same words, so both ends move the same float. The upstream cell writes the
+# link's tally: each link has one upstream cell in a step.
+_LINK_GATHER_MAIN = """\
+float end_scale(uint e) {
+    float asked = 0.0;
+    float most = 0.0;
+    for (uint p = lptr[e]; p < lptr[e + 1u]; ++p) {
+        uint k = lent[p] >> 1;
+        float v = lq[LQ_WORDS * k];
+        bool leaves = ((lent[p] & 1u) != 0u) ? (v < 0.0) : (v > 0.0);
+        if (leaves) {
+            asked += abs(v);
+            most = max(most, lq[LQ_WORDS * k + 1u]);
+        }
+    }
+    float room = pc.held_fraction * most;
+    return (asked > room) ? room / asked : 1.0;
+}
+
+float moved(uint k, float scale) {
+    return min(abs(lq[LQ_WORDS * k]) * scale, pc.held_fraction * lq[LQ_WORDS * k + 1u]);
+}
+
+void main() {
+    uint e = gl_GlobalInvocationID.x;
+    if (e >= pc.num_ends) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint i = lcell[e];
+    float dt = uintBitsToFloat(dt_buf_u[0]);
+    float own = end_scale(e);
+
+    float change = 0.0;
+    for (uint p = lptr[e]; p < lptr[e + 1u]; ++p) {
+        uint k = lent[p] >> 1;
+        bool outlet_side = (lent[p] & 1u) != 0u;
+        float v = lq[LQ_WORDS * k];
+        if (v == 0.0) continue;
+        if (outlet_side ? (v < 0.0) : (v > 0.0)) {
+            float m = moved(k, own);
+            change -= m;
+            uint o = LT_WORDS * k + ((v < 0.0) ? 2u : 0u);
+            float s, err, hi, lo;
+            two_sum(ltally[o], m, s, err);
+            err += ltally[o + 1u];
+            two_sum(s, err, hi, lo);
+            ltally[o] = hi;
+            ltally[o + 1u] = lo;
+            uint peak = LT_WORDS * k + ((v < 0.0) ? 5u : 4u);
+            ltally[peak] = max(ltally[peak], m / dt);
+            if (lq[LQ_WORDS * k + 2u] > 0.5 || m < abs(v)) {
+                ltally[LT_WORDS * k + 6u] += 1.0;
+            }
+        } else {
+            change += moved(k, end_scale(outlet_side ? link_u(k, 2u) : link_u(k, 3u)));
+        }
+    }
+    lgain[e] = (change > 0.0) ? 1u : 0u;
+    if (change == 0.0) return;
+
+    float h_old = h[i];
+    float inc = change / area[i];
+    float h_new;
+    if (pc.compensate > 0.5) {
+        float lo_new;
+        add_compensated(h_old, h_lo[i], inc, h_new, lo_new);
+        h_lo[i] = lo_new;
+    } else {
+        h_new = max(h_old + inc, 0.0);
+    }
+    h[i] = h_new;
+    // Water that leaves takes its momentum along, so the cell keeps its velocity.
+    // Water that arrives brings none.
+    if (change < 0.0) {
+        float keep = (h_new < pc.dry_tol) ? 0.0 : h_new / h_old;
+        hu[i] *= keep;
+        hv[i] *= keep;
+    }
+}
+
+"""
+
+# One thread per end cell, after the gather: a cell a link wetted keeps its block live,
+# and a cell that gained water bounds the next dt as a source cell does (see
+# SOURCE_RESIDENT_GLSL). Depths are final here, so reading a neighbour is safe.
+_LINK_BOUND_MAIN = """\
+void main() {
+    uint e = gl_GlobalInvocationID.x;
+    if (e >= pc.num_ends) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint i = lcell[e];
+    float h_new = h[i];
+    if (h_new < pc.dry_tol) return;
+    blk[BLK_WORDS * block_of(i) + BLK_WET] = 1u;
+    if (lgain[e] == 0u) return;
+    float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
+    float c = sqrt(pc.g * h_new);
+    float lam = 0.0;
+    for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
+        uint s = cidx[k];
+        uint e_ = s >> 1;
+        int nb = ((s & 1u) != 0u) ? ecL[e_] : ecR[e_];
+        bool dry_side = nb >= 0 && h[nb] < pc.dry_tol;
+        lam += (u + (dry_side ? 2.0 : 1.0) * c) * elen[e_];
+    }
+    if (lam > 1e-30 && area[i] > 1e-10) {
+        atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * area[i] / lam));
+    }
+}
+
+"""
+
+_LINK_HEAD = _LINK_PRELUDE.replace("__WEIR_CB__", repr(LINK_WEIR_CB)).replace(
+    "__ORIFICE_CH__", repr(LINK_ORIFICE_CH)
+)
+LINK_FLOW_GLSL = _LINK_HEAD + _LINK_RATING_GLSL + _LINK_FLOW_MAIN
+LINK_GATHER_GLSL = _LINK_HEAD + EFT_GLSL + _LINK_GATHER_MAIN
+LINK_BOUND_GLSL = _LINK_HEAD + _LINK_BOUND_MAIN
+
 # Start of a run: set each block's wet flag from the current state (wet or
 # nonzero momentum), or, with the active set off, mark every block active.
 # One thread per block.
@@ -1083,6 +1436,10 @@ __all__ = [
     "EFT_PROBE_GLSL",
     "FLUX_RESIDENT_GATHER_GLSL",
     "FLUX_RESIDENT_GLSL",
+    "INFILTRATION_RESIDENT_GLSL",
+    "LINK_BOUND_GLSL",
+    "LINK_FLOW_GLSL",
+    "LINK_GATHER_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",
     "UPDATE_RESIDENT_COMP_GLSL",

@@ -1,0 +1,4 @@
+link,kind,source_id,inlet_id,inlet_key,inlet_x,inlet_y,inlet_z_mean,inlet_z_min,inlet_area_m2,inlet_snap_m,outlet_id,outlet_key,outlet_x,outlet_y,outlet_z_mean,outlet_z_min,outlet_area_m2,outlet_snap_m,invert_in,invert_out,length_m,cover_m,shape,diameter_m,width_m,height_m,barrels,manning_n,ke,flap,node,under_building
+0,culvert,1,236,69aee069b457dea5,400116.168,299894.868,101.554,101.340,93.493,0.024,209,5e02a315e5f35e58,400120.000,299868.000,101.266,101.040,92.676,0.000,101.32,101.08,24.000,2.860,circular,1,,,1,0.013,0.5,0,,0
+1,culvert,2,236,69aee069b457dea5,400116.168,299894.868,101.554,101.340,93.493,0.667,209,5e02a315e5f35e58,400115.919,299865.152,101.266,101.040,92.676,5.485,,,26.476,2.800,box,,1.5,1,2,,,0,,0
+2,culvert,4,393,a7e5c780852fd716,400047.026,299963.149,105.683,105.320,132.552,0.964,340,9442fd3bcd93df0b,400054.781,299934.664,105.007,104.640,142.608,8.263,,,30.000,0.000,,,,,1,,,1,,0

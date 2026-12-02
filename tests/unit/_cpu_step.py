@@ -16,11 +16,13 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from inundation.tuning import FILM_DEPTHS
+from inundation.links import link_flow
+from inundation.tuning import FILM_DEPTHS, LINK_HELD_FRACTION, LINK_LEVEL_FRACTION
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+    from inundation.links import LinkTable
     from inundation.mesh.geometry import MeshGeometry
 
 F64 = np.float64
@@ -285,4 +287,102 @@ def run_steps(
     return s
 
 
-__all__ = ["State", "cfl_dt", "heun_step", "hllc", "hllc_speeds", "run_steps"]
+def link_step(
+    table: LinkTable,
+    area: NDArray[np.float32],
+    s: State,
+    dt: float,
+    *,
+    g: float,
+    dry_tol: float,
+) -> tuple[State, NDArray[np.float64]]:
+    """The link kernels in float64: flow, then a per-cell gather in link order.
+
+    Returns the state after the links and each link's volume this step, inlet to
+    outlet positive.
+    """
+    a_in = area[table.cell_in].astype(F64)
+    a_out = area[table.cell_out].astype(F64)
+    level_in = table.bed_in + s.h[table.cell_in]
+    level_out = table.bed_out + s.h[table.cell_out]
+    forward = level_in >= level_out
+    crest = np.maximum(table.invert_in, table.invert_out)
+    # Flow pass: the rating, held to half of what would level the two cells.
+    volume = np.abs(link_flow(table, s.h[table.cell_in], s.h[table.cell_out], g=g, dry_tol=dry_tol))
+    volume = volume * dt
+    held = np.where(forward, a_in * (level_in - crest), a_out * (level_out - crest))
+    held = np.maximum(held, 0.0)
+    levelling = np.abs(level_in - level_out) * a_in * a_out / (a_in + a_out)
+    volume = np.minimum(volume, LINK_LEVEL_FRACTION * levelling)
+
+    # Gather pass: one scale per cell over its outflows, in link order, and no link
+    # takes more than its upstream cell holds above its own crest.
+    up = np.where(forward, table.cell_in, table.cell_out)
+    down = np.where(forward, table.cell_out, table.cell_in)
+    scale = np.ones(table.n, dtype=F64)
+    for cell in np.unique(up[volume > 0.0]).tolist():
+        mine = np.flatnonzero((up == cell) & (volume > 0.0))
+        out, most = 0.0, 0.0
+        for k in mine.tolist():
+            out += float(volume[k])
+            most = max(most, float(held[k]))
+        if out > LINK_HELD_FRACTION * most:
+            scale[mine] = LINK_HELD_FRACTION * most / out
+    moved = np.minimum(volume * scale, LINK_HELD_FRACTION * held)
+    h = s.h.copy()
+    hu = s.hu.copy()
+    hv = s.hv.copy()
+    for cell in np.unique(np.concatenate([table.cell_in, table.cell_out])).tolist():
+        change = 0.0
+        for k in range(table.n):
+            if moved[k] == 0.0:
+                continue
+            if up[k] == cell:
+                change -= float(moved[k])
+            elif down[k] == cell:
+                change += float(moved[k])
+        if change == 0.0:
+            continue
+        h_new = s.h[cell] + change / float(area[cell])
+        if change < 0.0:
+            keep = h_new / s.h[cell]
+            hu[cell] *= keep
+            hv[cell] *= keep
+            if h_new < dry_tol:
+                hu[cell] = 0.0
+                hv[cell] = 0.0
+        h[cell] = h_new
+    return State(h, hu, hv), np.where(forward, moved, -moved)
+
+
+def infiltration_step(
+    rate: NDArray[np.float64],
+    s: State,
+    dt: float,
+    *,
+    dry_tol: float,
+) -> tuple[State, NDArray[np.float64]]:
+    """The infiltration kernel in float64: each cell loses ``rate * dt`` or all it holds.
+
+    ``rate`` is per cell in m/s. Returns the state after the loss and the depth each
+    cell lost. Water leaves with its velocity, so momentum scales with depth.
+    """
+    want = rate * dt
+    empties = (want > 0.0) & (want >= s.h)
+    taken = np.where(empties, s.h, np.where(want > 0.0, want, 0.0))
+    h = np.where(empties, 0.0, s.h - taken)
+    keep = np.divide(h, s.h, out=np.ones_like(h), where=s.h > 0.0)
+    keep[(taken > 0.0) & (h < dry_tol)] = 0.0
+    return State(h, s.hu * keep, s.hv * keep), taken
+
+
+__all__ = [
+    "State",
+    "cfl_dt",
+    "heun_step",
+    "hllc",
+    "hllc_speeds",
+    "infiltration_step",
+    "link_step",
+    "run_steps",
+]

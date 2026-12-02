@@ -242,6 +242,28 @@ of the next basin. The exchange is one way, so backwater cannot cross a cut.
 Open boundaries run on `gpu_resident_batch` (with `deterministic` on) and
 `baseline`; the other backends raise.
 
+A culvert link moves water between two cells that share no edge, through a pipe
+the mesh does not show. pavé writes the links of a mesh to `<name>.links.csv`
+beside it, and the workflow reads that file when it is there;
+`WorkflowConfig.links_source` names another one and `use_links = False` runs
+without. Each link's flow is the smaller of inlet control and outlet control
+between the water levels at its two ends. Rows with under 0.3 m of cover are
+skipped unless `links_run_low_cover` is set, and a row with no size, or whose
+point lies outside its cell, is refused. The result reports each link's volume
+and largest flow (`link_volumes_m3`, `link_peak_m3s`). Links run on
+`gpu_resident_batch` only. See
+[`docs/implementation/35-culvert-links/`](docs/implementation/35-culvert-links/plan.md).
+
+Infiltration: a mesh with an `infiltration_mm_h` column loses water into the
+ground. Each cell loses its rate, in millimetres per hour, for as long as it
+holds any water, and never more than it holds; an empty value is no loss and a
+cell with a `building_id` never infiltrates. `use_infiltration = False` runs
+without it. The result reports the volume the ground took
+(`infiltrated_m3`, `infiltrated_snapshots_m3`, `infiltrated_depth_m`), and a
+run's balance is injected = stored + left through open edges + infiltrated.
+Infiltration runs on `gpu_resident_batch` only. See
+[`docs/implementation/36-infiltration/`](docs/implementation/36-infiltration/plan.md).
+
 `dt_max` is the maximum numerical timestep, not the snapshot interval.
 `output_interval_s` controls depth snapshot timing. `cfl_interval` controls how
 many steps may reuse a CFL estimate: larger values reduce overhead but react

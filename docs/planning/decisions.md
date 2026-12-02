@@ -316,3 +316,26 @@ order, and a new default needs a new baseline. A face more
 than 25 % from its cell's depth keeps the cell's state, because the unlimited scheme
 created 29 % of the volume on a steep bed. Evidence:
 [`34-muscl/`](../implementation/34-muscl/results.md).
+
+## Culvert links are read from the mesh's sidecar, and low cover is skipped
+
+A links file beside the mesh (`<name>.links.csv`, where pavé writes it) is used without
+being named, so a mesh that has links cannot be run without them by oversight;
+`use_links = False` is the way to do that on purpose. Rows with under 0.3 m of cover are
+skipped by default because the terrain already has the open path, and counted in the log.
+A link does not limit the time step; two volume caps
+keep it stable at any step. The rating is a weir and orifice at the entrance against the
+barrel's losses, not HDS-5's fitted curves, and its coefficients were not checked at the
+source. Design and results:
+[`35-culvert-links/`](../implementation/35-culvert-links/results.md).
+
+## Infiltration is a constant rate per cell from the mesh file, wet means any water, buildings never infiltrate
+
+A cell loses water at the rate of the mesh's `infiltration_mm_h` column for as long as it
+holds any, from rain and run-on alike. The rate is constant: a capped total (a storage in
+millimetres) is the next step and was left out because one hour at 15 to 30 mm/h stays
+inside what a soil stores. "Wet" is any water, not `dry_tol`, so that rain below the rate
+leaves a cell dry. A cell with a `building_id` is set to zero. The column is read from
+the mesh in every `prepare()` and not stored in the geometry cache, whose key already
+hashes the mesh file. `use_infiltration = False` runs without it. Design and results:
+[`36-infiltration/`](../implementation/36-infiltration/results.md).

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
+from .links import LinkReport, LinkTable, empty_links, links_sidecar, read_links
 from .mesh.boundaries import conveyance_split, select_boundary_edges
 from .mesh.cache import (
     geometry_cache_key,
@@ -23,11 +24,15 @@ from .mesh.cache import (
     save_geometry_cache,
 )
 from .mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
-from .mesh.loader import load_mesh_file
+from .mesh.loader import load_mesh_file, load_mesh_ids, load_mesh_infiltration
 from .tuning import (
     DRY_TOL_DEFAULT,
     GRAVITY_G,
+    INFILTRATION_BACKENDS,
+    INFILTRATION_COLUMN,
+    LINK_BACKENDS,
     MIN_NDIM_NPY_INPUT,
+    MM_PER_HOUR,
     MOMENTUM_SNAPSHOT_BACKENDS,
     NPY_COLS_HUV,
     NPY_COLS_WITH_MANNING,
@@ -182,6 +187,18 @@ class WorkflowConfig:
     open_boundaries: Sequence[OpenBoundary] = ()
     # "first_order", or "muscl" for linear reconstruction on gpu_resident_batch.
     reconstruction: str = "first_order"
+    # Culvert links (docs/implementation/35-culvert-links/plan.md), gpu_resident_batch
+    # only. None reads ``<mesh name>.links.csv`` beside the mesh when it is there, which
+    # is where pavé writes it; a path names another file.
+    links_source: str | os.PathLike[str] | None = None
+    # False runs without links whatever files exist.
+    use_links: bool = True
+    # Run the rows with cover under LINK_MIN_COVER_M too. They are skipped by default:
+    # the terrain already has an open path where a line crosses no embankment.
+    links_run_low_cover: bool = False
+    # Infiltration: the loss rate of each cell is the mesh file's ``infiltration_mm_h``
+    # column (docs/implementation/36-infiltration/plan.md). False runs without it.
+    use_infiltration: bool = True
     steps_per_graph: int | None = None
     # GPU-resident only: fixed-order flux sums (bit-identical repeat runs)
     # instead of float atomics. None keeps the backend default (on).
@@ -267,6 +284,23 @@ class WorkflowResult:
     boundary_volumes_m3: dict[str, NDArray[np.float64]] = field(
         default_factory=dict[str, "NDArray[np.float64]"]
     )
+    # Culvert links, one entry per link that ran, in the links file's order. ``link_ids``
+    # is its ``link`` column. Volumes are (snapshots, links, 2) cumulative [m^3] from
+    # inlet to outlet and back, aligned with snap_times; peaks are (links, 2) the largest
+    # flow [m^3/s] each way; limited steps count the steps a link moved less than its
+    # rating asked for. Links move water inside the mesh, so none of this is in
+    # volume_injected_m3. None when no link ran.
+    link_ids: NDArray[np.int64] | None = None
+    link_volumes_m3: NDArray[np.float64] | None = None
+    link_peak_m3s: NDArray[np.float64] | None = None
+    link_limited_steps: NDArray[np.int64] | None = None
+    # Infiltration: the volume [m^3] the ground took over the run, the same cumulative
+    # at every snapshot (aligned with snap_times), and the depth [m] each cell lost, in
+    # solver order. A run's balance is volume_injected_m3 = volume_final_m3 + what left
+    # through open edges + infiltrated_m3. None when no cell has a rate.
+    infiltrated_m3: float | None = None
+    infiltrated_snapshots_m3: NDArray[np.float64] | None = None
+    infiltrated_depth_m: NDArray[np.float64] | None = None
 
 
 def inflow_phases(
@@ -664,12 +698,31 @@ class SWEWorkflow:
         self.verts: NDArray[np.float64] | None = None
         self._open_stretches: list[NDArray[np.int64]] = []
         self._manning: NDArray[np.float32] = np.empty(0, dtype=np.float32)
+        # The links this run moves water through; none until prepare() reads a file.
+        self.links: LinkTable = empty_links()
+        # Loss rate per cell [m/s], solver order; None when no cell has one.
+        self.infiltration_rate: NDArray[np.float32] | None = None
+        self.link_report: LinkReport | None = None
         self.faces_flat: NDArray[np.int32] | None = None
         self.face_offsets: NDArray[np.int32] | None = None
         self.zb_from_file: NDArray[np.float32] | None = None
         self.solver: (
             SWESolverBaseline | SWESolverFixedDtBatchBarrier | SWESolverGpuResidentBatch | None
         ) = None
+
+    def _links_path(self) -> Path | None:
+        """The links file this run reads, if any."""
+        if not self.config.use_links:
+            return None
+        if self.config.links_source is not None:
+            path = Path(os.fspath(self.config.links_source))
+            if not path.is_file():
+                raise FileNotFoundError(f"links file not found: {path}")
+            return path
+        if self.config.mesh_source is None:
+            return None
+        sidecar = links_sidecar(self.config.mesh_source)
+        return sidecar if sidecar.is_file() else None
 
     def prepare(self) -> None:
         """Prepare geometry, compile shaders, and allocate solver resources."""
@@ -684,6 +737,7 @@ class SWEWorkflow:
         perm: NDArray[np.int32] | None = None
         mesh_source = self.config.mesh_source
         cache_source = self.config.geometry_cache_source
+        links_path = self._links_path()
 
         if cache_source is not None:
             # Explicit artifact: the geometry travels on its own, so this path
@@ -721,7 +775,9 @@ class SWEWorkflow:
             cache_key = ""
             if cache_dir is not None:
                 cache_key = geometry_cache_key(
-                    mesh_source, use_hilbert_reorder=self.config.use_hilbert_reorder
+                    mesh_source,
+                    use_hilbert_reorder=self.config.use_hilbert_reorder,
+                    links_path=links_path,
                 )
                 cached = load_geometry_cache(cache_dir, cache_key)
                 if cached is not None:
@@ -766,6 +822,56 @@ class SWEWorkflow:
 
         if perm is None:
             raise RuntimeError("perm was not set alongside geom — internal prepare() bug")
+
+        links, link_report = empty_links(), None
+        if links_path is not None:
+            if mesh_source is None:
+                raise ValueError(
+                    "links name cells by the mesh file's id column, so they need mesh_source "
+                    "as well as geometry_cache_source"
+                )
+            links, link_report = read_links(
+                links_path,
+                load_mesh_ids(mesh_source),
+                perm,
+                geom,
+                run_low_cover=self.config.links_run_low_cover,
+            )
+            _log(link_report.summary())
+            if links.n and self.config.solver_impl not in LINK_BACKENDS:
+                raise ValueError(
+                    f"links are not supported by solver_impl {self.config.solver_impl!r}; "
+                    f"use one of {sorted(LINK_BACKENDS)}, or set use_links=False"
+                )
+
+        infiltration_rate: NDArray[np.float32] | None = None
+        if self.config.use_infiltration:
+            if mesh_source is None:
+                _log("infiltration: none, a geometry cache artifact carries no mesh column")
+            else:
+                loaded_rates = load_mesh_infiltration(mesh_source)
+                if loaded_rates is not None and (loaded_rates[0] > 0.0).any():
+                    rates_mm_h, building_cells = loaded_rates
+                    if rates_mm_h.size != geom.N:
+                        raise ValueError(
+                            f"{INFILTRATION_COLUMN}: {rates_mm_h.size} values for {geom.N} cells"
+                        )
+                    in_solver_order = rates_mm_h[perm]
+                    takes = in_solver_order > 0.0
+                    _log(
+                        f"infiltration: {int(takes.sum())} of {geom.N} cells take water, "
+                        f"{float(geom.area[takes].astype(np.float64).sum()) / 1e4:.2f} ha, "
+                        f"{in_solver_order[takes].min():g} to {in_solver_order[takes].max():g} mm/h; "
+                        f"{building_cells} building cell{'' if building_cells == 1 else 's'} "
+                        "set to zero"
+                    )
+                    if self.config.solver_impl not in INFILTRATION_BACKENDS:
+                        raise ValueError(
+                            f"infiltration is not supported by solver_impl "
+                            f"{self.config.solver_impl!r}; use one of "
+                            f"{sorted(INFILTRATION_BACKENDS)}, or set use_infiltration=False"
+                        )
+                    infiltration_rate = (in_solver_order * MM_PER_HOUR).astype(np.float32)
 
         spv = _compile_solver_shaders()
 
@@ -831,6 +937,13 @@ class SWEWorkflow:
         self.face_offsets = face_offsets
         self.zb_from_file = zb_from_file
         self.solver = solver
+        self.links = links
+        self.link_report = link_report
+        if links.n:
+            cast("Any", solver).set_links(links)
+        self.infiltration_rate = infiltration_rate
+        if infiltration_rate is not None:
+            cast("Any", solver).set_infiltration(infiltration_rate)
         if self.config.track_clamp_mass and hasattr(solver, "track_clamp"):
             solver.track_clamp = True
         # Only the GPU-resident strategy records multi-step graphs.
@@ -975,7 +1088,32 @@ class SWEWorkflow:
                 for k, boundary in enumerate(self.config.open_boundaries)
             }
 
+        link_fields: dict[str, Any] = {}
+        if self.links.n:
+            link_solver = cast("Any", self.solver)
+            _, peaks, limited = link_solver.download_link_tally()
+            link_fields = {
+                "link_ids": self.links.link.copy(),
+                "link_volumes_m3": np.stack(link_solver.link_volume_snapshots),
+                "link_peak_m3s": peaks,
+                "link_limited_steps": limited,
+            }
+
+        infiltration_fields: dict[str, Any] = {}
+        if self.infiltration_rate is not None:
+            loss_solver = cast("Any", self.solver)
+            depth = loss_solver.download_infiltrated()
+            infiltration_fields = {
+                "infiltrated_m3": float((depth * area.astype(np.float64)).sum()),
+                "infiltrated_snapshots_m3": np.asarray(
+                    loss_solver.infiltration_volume_snapshots, dtype=np.float64
+                ),
+                "infiltrated_depth_m": depth,
+            }
+
         return WorkflowResult(
+            **link_fields,
+            **infiltration_fields,
             snapshots=snapshots,
             snap_times=snap_times,
             h_final=h_final,

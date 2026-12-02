@@ -23,6 +23,10 @@ from .resident import (
     FLUX_RESIDENT_GLSL,
     FLUX_RESIDENT_MUSCL_GLSL,
     GRADIENT_RESIDENT_GLSL,
+    INFILTRATION_RESIDENT_GLSL,
+    LINK_BOUND_GLSL,
+    LINK_FLOW_GLSL,
+    LINK_GATHER_GLSL,
     SOURCE_RESIDENT_GLSL,
     STEP_CONTROL_GLSL,
     TALLY_RESIDENT_GLSL,
@@ -92,6 +96,12 @@ def compile_all() -> dict[str, bytes]:
         "cfl_gather": compile_glsl(CFL_GATHER_GLSL, "cfl_gather_kernel"),
         "eft_probe": compile_glsl(EFT_PROBE_GLSL, "eft_probe_kernel"),
         "tally_resident": compile_glsl(TALLY_RESIDENT_GLSL, "tally_resident_kernel"),
+        "infiltration_resident": compile_glsl(
+            INFILTRATION_RESIDENT_GLSL, "infiltration_resident_kernel"
+        ),
+        "link_flow": compile_glsl(LINK_FLOW_GLSL, "link_flow_kernel"),
+        "link_gather": compile_glsl(LINK_GATHER_GLSL, "link_gather_kernel"),
+        "link_bound": compile_glsl(LINK_BOUND_GLSL, "link_bound_kernel"),
     }
 
 
@@ -109,6 +119,10 @@ __all__ = [
     "FLUX_RESIDENT_GLSL",
     "FLUX_RESIDENT_MUSCL_GLSL",
     "GRADIENT_RESIDENT_GLSL",
+    "INFILTRATION_RESIDENT_GLSL",
+    "LINK_BOUND_GLSL",
+    "LINK_FLOW_GLSL",
+    "LINK_GATHER_GLSL",
     "SOURCE_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",

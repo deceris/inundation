@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 import kp
 import numpy as np
 
+from ..links import link_ends, link_words
 from ..mesh.blocks import (
     block_adjacency,
     block_two_ring,
@@ -44,6 +45,8 @@ from ..mesh.reconstruction import cell_bed_gradient, edge_midpoint_offsets
 from ..tuning import (
     ACTIVE_BLOCK_CELLS,
     CFL_DEFAULT,
+    LINK_HELD_FRACTION,
+    LINK_LEVEL_FRACTION,
     OPEN_INFLOW,
     OPEN_STAGE,
     compute_workgroups,
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
+    from ..links import LinkTable
     from ..mesh.geometry import MeshGeometry
 
 # Host mirror of the CTRL block in STEP_CONTROL_GLSL (std430, 48 bytes).
@@ -103,6 +107,25 @@ def _pc_source_resident(
     return [uint_as_float_bits(num_sources), dry_tol, 1.0 if compensate else 0.0, g, cfl]
 
 
+def _pc_infiltration(num_cells: int, dry_tol: float, compensate: bool) -> list[float]:
+    return [uint_as_float_bits(num_cells), dry_tol, 1.0 if compensate else 0.0]
+
+
+def _pc_links(
+    n_links: int, n_ends: int, dry_tol: float, compensate: bool, g: float, cfl: float
+) -> list[float]:
+    return [
+        uint_as_float_bits(n_links),
+        uint_as_float_bits(n_ends),
+        dry_tol,
+        1.0 if compensate else 0.0,
+        g,
+        cfl,
+        LINK_HELD_FRACTION,
+        LINK_LEVEL_FRACTION,
+    ]
+
+
 def _pc_block_mark(nc: int, n_blocks: int, dry_tol: float, all_active: bool) -> list[float]:
     return [
         uint_as_float_bits(nc),
@@ -132,6 +155,9 @@ _TALLY_WORDS = 4
 _DILATE_WORKGROUP = 64
 # Per-edge words of the gather path's edge buffer (EF_WORDS in the shaders).
 _EDGE_FLUX_WORDS = 6
+# Per-link words of a step's volume and of the tally (LQ_WORDS, LT_WORDS).
+_LINK_FLOW_WORDS = 3
+_LINK_TALLY_WORDS = 8
 
 
 def _f32_bits(words: NDArray[np.uint32]) -> NDArray[np.float32]:
@@ -162,6 +188,16 @@ class SWESolverGpuResidentBatch(SWESolver):
     def __init__(self, *args: Any, muscl: bool = False, **kwargs: Any) -> None:
         """``muscl`` adds linear reconstruction; the first-order kernels are not touched."""
         self.muscl = muscl
+        # Culvert links; none until set_links().
+        self._n_links = 0
+        self._n_link_ends = 0
+        # (links, 2) volume inlet to outlet and back at every snapshot of a run.
+        self.link_volume_snapshots: list[NDArray[np.float64]] = []
+        # Infiltration; no cell loses water until set_infiltration().
+        self._n_loss = 0
+        self._loss_cells = np.zeros(0, dtype=np.int64)
+        # Volume [m^3] infiltrated since the start, at every snapshot of a run.
+        self.infiltration_volume_snapshots: list[float] = []
         super().__init__(*args, **kwargs)
 
     def _build_tensors(
@@ -454,6 +490,13 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._source_list_spv = spv["source_resident"]
         self._algo_source_list: kp.Algorithm | None = None
         self._source_count = 0
+        self._infiltration_spv: bytes | None = spv.get("infiltration_resident")
+        # Absent from a shader set built without them; set_links() then refuses.
+        self._link_spv: dict[str, bytes] = {
+            name: spv[f"link_{name}"]
+            for name in ("flow", "gather", "bound")
+            if f"link_{name}" in spv
+        }
 
     def _build_update_algos(self) -> None:
         # Rebuilt when track_clamp changes: it is baked into the push constants.
@@ -484,6 +527,138 @@ class SWESolverGpuResidentBatch(SWESolver):
             self._set_tensor_host_data(tensor, zeros)
         self._set_tensor_host_data(self.t_tally, np.zeros(self.t_tally.size(), dtype=np.float32))
         self._mgr.sequence().record(kp.OpTensorSyncDevice([*self._comp_extra, self.t_tally])).eval()
+        if self._n_links:
+            self._upload(self.t_link_tally, np.zeros(self.t_link_tally.size(), dtype=np.float32))
+        if self._n_loss:
+            self._upload(self.t_loss_taken, np.zeros(self.t_loss_taken.size(), dtype=np.float32))
+
+    def set_infiltration(self, rate: NDArray[np.float32]) -> None:
+        """Loss rate of every cell [m/s of depth] from now on; call before a run.
+
+        See ``docs/implementation/36-infiltration/plan.md``. With no rate above zero
+        no infiltration kernel is recorded, so the run is the one without, bit for bit.
+        """
+        rate = np.asarray(rate, dtype=np.float32).reshape(-1)
+        if rate.size != self.N:
+            raise ValueError(f"infiltration: expected {self.N} rates, got {rate.size}")
+        if not np.isfinite(rate).all() or (rate < 0.0).any():
+            raise ValueError("infiltration rates must be finite and not negative")
+        cells = np.flatnonzero(rate > 0.0)
+        self._n_loss = 0
+        self._loss_cells = cells
+        if not cells.size:
+            return
+        if self._infiltration_spv is None:
+            raise RuntimeError("the infiltration kernel was not compiled (compile_all)")
+        packed = np.empty(2 * cells.size, dtype=np.uint32)
+        packed[0::2] = cells
+        packed[1::2] = rate[cells].view(np.uint32)
+        self.t_loss_list = self._mgr.tensor(_f32_bits(packed))
+        self.t_loss_taken = self._mgr.tensor(np.zeros(2 * cells.size, dtype=np.float32))
+        self._mgr.sequence().record(
+            kp.OpTensorSyncDevice([self.t_loss_list, self.t_loss_taken])
+        ).eval()
+        # Bindings 0-18, the list at 19, the compensated low word at 20, the tally at 21.
+        self._algo_infiltration = self._mgr.algorithm(
+            [*self._all_tensors, self.t_loss_list, self.t_h_lo, self.t_loss_taken],
+            self._infiltration_spv,
+            workgroup=(max(1, math.ceil(cells.size / self._work_group_size)), 1, 1),
+            spec_consts=[],
+            push_consts=_pc_infiltration(cells.size, self._dry_tol, self.compensated),
+        )
+        self._barrier_infiltration = kp.OpComputeBarrier([self.t_loss_taken])
+        self._n_loss = int(cells.size)
+
+    def download_infiltrated(self) -> NDArray[np.float64] | None:
+        """Depth [m] every cell has lost to the ground since the start of the run.
+
+        ``None`` when no cell has a rate.
+        """
+        if not self._n_loss:
+            return None
+        pairs = self._download(self.t_loss_taken).astype(np.float64).reshape(self._n_loss, 2)
+        depth = np.zeros(self.N, dtype=np.float64)
+        depth[self._loss_cells] = pairs.sum(axis=1)
+        return depth
+
+    def _infiltrated_volume(self) -> float:
+        depth = self.download_infiltrated()
+        return 0.0 if depth is None else float((depth * self._area.astype(np.float64)).sum())
+
+    def set_links(self, table: LinkTable) -> None:
+        """Culvert links to run from now on, on this solver's cells; call before a run.
+
+        See ``docs/implementation/35-culvert-links/plan.md``. A table with no links
+        records no link kernel, so the run is the one without links, bit for bit.
+        """
+        self._n_links = 0
+        if table.n == 0:
+            return
+        if len(self._link_spv) != 3:
+            raise RuntimeError("the link kernels were not compiled (compile_all)")
+        if int(max(table.cell_in.max(), table.cell_out.max())) >= self.N:
+            raise ValueError("a link names a cell beyond the mesh")
+        ends = link_ends(table)
+        n_ends = int(ends.cells.size)
+        self.t_links = self._mgr.tensor(_f32_bits(link_words(table, ends, g=self._g)))
+        self.t_link_flow = self._mgr.tensor(np.zeros(_LINK_FLOW_WORDS * table.n, dtype=np.float32))
+        self.t_link_ptr = self._mgr.tensor(_f32_bits(ends.ptr.astype(np.uint32)))
+        self.t_link_entries = self._mgr.tensor(_f32_bits(ends.entries.astype(np.uint32)))
+        self.t_link_cells = self._mgr.tensor(_f32_bits(ends.cells.astype(np.uint32)))
+        self.t_link_gain = self._mgr.tensor(_f32_bits(np.zeros(n_ends, dtype=np.uint32)))
+        self.t_link_tally = self._mgr.tensor(
+            np.zeros(_LINK_TALLY_WORDS * table.n, dtype=np.float32)
+        )
+        link_extra = [
+            self.t_link_flow,
+            self.t_link_ptr,
+            self.t_link_entries,
+            self.t_link_cells,
+            self.t_link_gain,
+            self.t_link_tally,
+        ]
+        self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_links, *link_extra])).eval()
+        # Bindings 0-18, the links at 19, active set at 20-23, the compensated low word
+        # at 24, the per-cell edge CSR at 25-26, the link buffers at 27-32.
+        tensors = [
+            *self._all_tensors,
+            self.t_links,
+            *self._active_extra,
+            self.t_h_lo,
+            self.t_cell_edge_ptr,
+            self.t_cell_edge_idx,
+            *link_extra,
+        ]
+        push = _pc_links(table.n, n_ends, self._dry_tol, self.compensated, self._g, self._cfl)
+        groups = {"flow": table.n, "gather": n_ends, "bound": n_ends}
+        self._algo_link = {
+            name: self._mgr.algorithm(
+                tensors,
+                self._link_spv[name],
+                workgroup=(math.ceil(count / self._work_group_size), 1, 1),
+                spec_consts=[],
+                push_consts=push,
+            )
+            for name, count in groups.items()
+        }
+        self._barrier_link = kp.OpComputeBarrier(
+            [self.t_link_flow, self.t_link_gain, self.t_link_tally]
+        )
+        self._n_links, self._n_link_ends = table.n, n_ends
+
+    def download_link_tally(
+        self,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.int64]]:
+        """Per link since the start: volume [m^3] and largest flow [m^3/s] from inlet to
+        outlet and back, both ``(links, 2)``, and the steps a limit held the link back.
+        """
+        if not self._n_links:
+            none = np.zeros((0, 2), dtype=np.float64)
+            return none, none.copy(), np.zeros(0, dtype=np.int64)
+        words = self._download(self.t_link_tally).astype(np.float64)
+        words = words.reshape(self._n_links, _LINK_TALLY_WORDS)
+        volumes = np.column_stack([words[:, 0] + words[:, 1], words[:, 2] + words[:, 3]])
+        return volumes, words[:, 4:6].copy(), words[:, 6].astype(np.int64)
 
     def set_open_conditions(self, kinds: NDArray[np.uint32], values: NDArray[np.float32]) -> None:
         """Set every open edge's condition, in stretch order, before a run or a phase.
@@ -551,6 +726,28 @@ class SWESolverGpuResidentBatch(SWESolver):
                 )
             )
             seq.record(self._barrier_state)
+        if self._n_loss:
+            seq.record(
+                kp.OpAlgoDispatch(
+                    self._algo_infiltration,
+                    _pc_infiltration(self._n_loss, self._dry_tol, self.compensated),
+                )
+            )
+            seq.record(self._barrier_infiltration)
+            seq.record(self._barrier_state)
+        if self._n_links:
+            push = _pc_links(
+                self._n_links,
+                self._n_link_ends,
+                self._dry_tol,
+                self.compensated,
+                self._g,
+                self._cfl,
+            )
+            for name in ("flow", "gather", "bound"):
+                seq.record(kp.OpAlgoDispatch(self._algo_link[name], push))
+                seq.record(self._barrier_link)
+                seq.record(self._barrier_state)
         if self.active_set:
             self._record_dilation(seq, force=False)
         seq.record(kp.OpAlgoDispatch(self._algo_step_control[StepControlMode.STEP]))
@@ -700,7 +897,9 @@ class SWESolverGpuResidentBatch(SWESolver):
         if not resume:
             self._reset_to_initial()
             self.open_volume_snapshots = []
-        if self.compensated or self.n_open:
+            self.link_volume_snapshots = []
+            self.infiltration_volume_snapshots = []
+        if self.compensated or self.n_open or self._n_links or self._n_loss:
             self._check_error_free_arithmetic()
         if self.track_clamp != self._update_track_clamp:
             self._build_update_algos()
@@ -726,6 +925,10 @@ class SWESolverGpuResidentBatch(SWESolver):
                 hv_snapshots.append(self.download_hv())
             if self.n_open:
                 self.open_volume_snapshots.append(self.download_open_volumes())
+            if self._n_links:
+                self.link_volume_snapshots.append(self.download_link_tally()[0])
+            if self._n_loss:
+                self.infiltration_volume_snapshots.append(self._infiltrated_volume())
 
         capture_with_snapshot()
 

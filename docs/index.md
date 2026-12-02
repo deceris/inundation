@@ -32,3 +32,5 @@
 - [`31-swashes/`](implementation/31-swashes/)
 - [`32-backend-pruning/`](implementation/32-backend-pruning/)
 - [`34-muscl/`](implementation/34-muscl/)
+- [`35-culvert-links/`](implementation/35-culvert-links/)
+- [`36-infiltration/`](implementation/36-infiltration/)

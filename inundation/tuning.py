@@ -68,6 +68,35 @@ OPEN_STAGE = 3
 OPEN_INFLOW = 4
 
 
+# Culvert links (links.py); see docs/implementation/35-culvert-links/plan.md.
+# A row with less cover than this crosses no embankment: the terrain already has the
+# open path, so the link would double it. Skipped unless the run asks for them.
+LINK_MIN_COVER_M = 0.3
+# What a row leaves empty: a concrete pipe behind a square-edged headwall.
+LINK_MANNING_N_DEFAULT = 0.013
+LINK_KE_DEFAULT = 0.5
+# Inlet control, square-edged entrance: critical flow at the entrance times C_b, and a
+# drowned orifice C_h A sqrt(2g(H - C_h D)).
+LINK_WEIR_CB = 0.9
+LINK_ORIFICE_CH = 0.6
+# A step takes at most this share of the water a cell holds above a link's crest, so
+# float32 rounding cannot take the depth below zero.
+LINK_HELD_FRACTION = 0.9999
+# A step moves at most this share of the volume that would level a link's two cells.
+LINK_LEVEL_FRACTION = 0.5
+# The links file gives each end's point to a millimetre.
+LINK_POINT_TOLERANCE_M = 1e-3
+# Backends with the link kernels.
+LINK_BACKENDS = frozenset({"gpu_resident_batch"})
+
+# Infiltration (docs/implementation/36-infiltration/plan.md). The mesh column that
+# holds each cell's loss rate, and millimetres per hour as metres per second.
+INFILTRATION_COLUMN = "infiltration_mm_h"
+MM_PER_HOUR = 1.0 / 3.6e6
+# Backends with the infiltration kernel.
+INFILTRATION_BACKENDS = frozenset({"gpu_resident_batch"})
+
+
 # ── Workflow (workflow.py) ────────────────────────────────────────────────────
 MIN_NDIM_NPY_INPUT = 2
 NPY_COLS_HUV = 3

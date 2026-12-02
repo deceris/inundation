@@ -84,14 +84,26 @@ class GeometryCacheMeta:
     """Whether the artifact's cell order is the Hilbert permutation."""
 
 
-def geometry_cache_key(mesh_path: str | Path, *, use_hilbert_reorder: bool) -> str:
-    """Return a stable cache key derived from mesh file content and configuration."""
+def geometry_cache_key(
+    mesh_path: str | Path,
+    *,
+    use_hilbert_reorder: bool,
+    links_path: str | os.PathLike[str] | None = None,
+) -> str:
+    """Return a stable cache key derived from mesh file content and configuration.
+
+    ``links_path`` is the links file a run reads with the mesh. Without one the key is
+    what it was before links existed, so older caches stay valid.
+    """
     path = Path(mesh_path)
     hasher = hashlib.blake2b(digest_size=32)
     hasher.update(f"v{GEOMETRY_CACHE_VERSION}|hilbert={use_hilbert_reorder}|".encode())
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             hasher.update(chunk)
+    if links_path is not None:
+        hasher.update(b"|links|")
+        hasher.update(Path(links_path).read_bytes())
     return hasher.hexdigest()
 
 

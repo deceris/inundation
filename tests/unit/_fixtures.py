@@ -89,6 +89,14 @@ class CapturingSolver:
         # The real backends take these as explicit keywords; recording them lets
         # tests pin prepare()'s solver wiring without a GPU.
         self.kwargs = kwargs
+        self.links: object | None = None
+        self.infiltration: NDArray[np.float32] | None = None
+
+    def set_links(self, table: object) -> None:
+        self.links = table
+
+    def set_infiltration(self, rate: NDArray[np.float32]) -> None:
+        self.infiltration = rate.copy()
 
 
 def _no_shaders() -> dict[str, object]:

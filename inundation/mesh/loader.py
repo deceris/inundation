@@ -16,7 +16,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from ..tuning import MIN_POLYGON_VERTICES
+from ..tuning import INFILTRATION_COLUMN, MIN_POLYGON_VERTICES
 
 # shapely.GeometryType.POLYGON
 _POLYGON_TYPE_ID = 3
@@ -76,6 +76,110 @@ def _weld_polygons(
     faces = np.empty(total, dtype=np.int32)
     faces[order] = id_by_first_use[np.cumsum(new_point) - 1]
     return xy[first_use[by_use]], faces, offsets
+
+
+def load_mesh_ids(path: str) -> NDArray[np.int64]:
+    """The mesh file's ``id`` column, one per cell in the order ``load_mesh_file`` keeps.
+
+    Links name cells by this column, never by row: pavé writes rows in key order, and
+    the id equals the row only on a run without a session prior.
+    """
+    import os as _os
+
+    ext = _os.path.splitext(path)[1].lower()
+    if ext in (".parquet", ".geoparquet"):
+        import pyarrow.parquet as pq
+
+        if "id" not in pq.read_schema(path).names:
+            raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+        table = pq.read_table(path, columns=["id", "geometry"])
+        not_null = ~table.column("geometry").is_null().to_numpy(zero_copy_only=False)
+        values = table.column("id").to_numpy(zero_copy_only=False)[not_null]
+    elif ext in (".gpkg", ".shp"):
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        if "id" not in gdf.columns:
+            raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+        values = gdf.loc[gdf.geometry.notna(), "id"].to_numpy()
+    else:
+        raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+    ids = np.asarray(values, dtype=np.float64)
+    if not np.isfinite(ids).all() or not np.equal(ids, np.floor(ids)).all():
+        raise ValueError(f"Mesh file '{path}' has an 'id' that is not a whole number")
+    return ids.astype(np.int64)
+
+
+def load_mesh_infiltration(path: str) -> tuple[NDArray[np.float64], int] | None:
+    """The mesh file's ``infiltration_mm_h`` column, one loss rate [mm/h] per cell in the
+    order ``load_mesh_file`` keeps, and how many building cells were set to zero.
+
+    ``None`` when the file has no such column. An empty value (null or NaN) is no loss.
+    A cell with a ``building_id`` never infiltrates. See
+    ``docs/implementation/36-infiltration/plan.md``.
+    """
+    import os as _os
+
+    name = INFILTRATION_COLUMN
+    ext = _os.path.splitext(path)[1].lower()
+    building: NDArray[np.bool_] | None = None
+    if ext in (".parquet", ".geoparquet"):
+        import pyarrow.parquet as pq
+
+        names = pq.read_schema(path).names
+        if name not in names:
+            return None
+        has_buildings = "building_id" in names
+        table = pq.read_table(
+            path, columns=[name, "geometry", *(["building_id"] if has_buildings else [])]
+        )
+        not_null = ~table.column("geometry").is_null().to_numpy(zero_copy_only=False)
+        column = table.column(name)
+        values = column.to_numpy(zero_copy_only=False)[not_null]
+        empty = column.is_null().to_numpy(zero_copy_only=False)[not_null]
+        if has_buildings:
+            is_building = ~table.column("building_id").is_null().to_numpy(zero_copy_only=False)
+            building = is_building[not_null]
+    elif ext in (".gpkg", ".shp"):
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        if name not in gdf.columns:
+            return None
+        valid = gdf.geometry.notna()
+        values = gdf.loc[valid, name].to_numpy()
+        empty = gdf.loc[valid, name].isna().to_numpy()
+        if "building_id" in gdf.columns:
+            building = gdf.loc[valid, "building_id"].notna().to_numpy()
+    else:
+        return None
+    try:
+        rates = np.array(
+            [
+                np.nan if blank or value is None else value
+                for value, blank in zip(values, empty, strict=True)
+            ],
+            dtype=np.float64,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Mesh file '{path}': {name} must hold numbers") from exc
+    rates[np.isnan(rates)] = 0.0
+    not_finite = np.flatnonzero(~np.isfinite(rates))
+    if not_finite.size:
+        raise ValueError(
+            f"Mesh file '{path}': {name} must be finite, row {int(not_finite[0])} is not"
+        )
+    negative = np.flatnonzero(rates < 0.0)
+    if negative.size:
+        raise ValueError(
+            f"Mesh file '{path}': {name} is negative in row {int(negative[0])} "
+            f"({rates[negative[0]]:g})"
+        )
+    changed = 0
+    if building is not None:
+        changed = int((building & (rates > 0.0)).sum())
+        rates[building] = 0.0
+    return rates, changed
 
 
 def load_mesh_file(
