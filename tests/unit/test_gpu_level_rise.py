@@ -222,3 +222,32 @@ def test_a_run_restarts_from_its_last_frame(tmp_path: Path) -> None:
     np.testing.assert_array_equal(
         np.floor(np.array(levels) / STEP + 1e-6), np.arange(1, len(levels) + 1)
     )
+
+
+def test_frames_in_centimetres_and_a_stop_at_a_size(tmp_path: Path) -> None:
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
+    _run(_workflow(mesh), tmp_path / "metres", top_level_m=0.4)
+    out = tmp_path / "cm"
+
+    result = _run(_workflow(mesh), out, top_level_m=0.4, frame_format="int16_cm")
+
+    frames = read_frames(out)
+    assert result.stop_reason == "top_level"
+    assert len(frames) == len(read_frames(tmp_path / "metres"))
+    for frame, same in zip(frames, read_frames(tmp_path / "metres"), strict=True):
+        with np.load(out / frame["file"]) as stored:
+            depth_cm = stored["depth_cm"]
+        assert depth_cm.dtype == np.int16
+        metres = np.load(tmp_path / "metres" / same["file"])
+        np.testing.assert_array_equal(depth_cm, np.rint(metres * 100.0))
+    # The restart state keeps the full depth whatever the frames hold.
+    state = restart_state(out)
+    assert set(state) == {"h", "hu", "hv"}
+    last = np.load(tmp_path / "metres" / read_frames(tmp_path / "metres")[-1]["file"])
+    np.testing.assert_array_equal(np.asarray(state["h"]), last)
+
+    capped = _run(_workflow(mesh), tmp_path / "capped", max_output_bytes=6000)
+    assert capped.stop_reason == "max_output_bytes"
+    assert 1 < capped.frames < result.frames
+    stored = sum(entry.stat().st_size for entry in (tmp_path / "capped").iterdir())
+    assert 6000 <= stored < 9500

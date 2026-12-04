@@ -13,8 +13,11 @@ Output, in ``LevelRiseConfig.output_dir``:
 
 - ``run.json``: the settings, the cell count and the file names.
 - ``bed.npy``: bed elevation per cell [m], float32.
-- ``frame_NNNNN.npy``: depth per cell [m], float32.
+- ``frame_NNNNN.npy``: depth per cell [m], float32. With ``frame_format="int16_cm"``
+  it is ``frame_NNNNN.npz`` instead, compressed, holding ``depth_cm``: depth in whole
+  centimetres, int16.
 - ``frames.jsonl``: one JSON object per frame, appended when the frame is written.
+- ``state.npz``: depth and momentum at the last frame, float32, for a restart.
 
 Every per-cell array is in the mesh file's cell order. Water level is depth plus bed.
 """
@@ -40,7 +43,8 @@ from .workflow import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+    from typing import BinaryIO
 
     from numpy.typing import NDArray
 
@@ -48,6 +52,9 @@ FORMAT_VERSION = 1
 RUN_FILE = "run.json"
 BED_FILE = "bed.npy"
 FRAMES_FILE = "frames.jsonl"
+STATE_FILE = "state.npz"
+FRAME_FORMATS = ("float32", "int16_cm")
+CM_PER_M = 100.0
 # Windows per level step when ``window_s`` is not given.
 WINDOWS_PER_STEP = 20
 SECONDS_PER_HOUR = 3600.0
@@ -76,6 +83,9 @@ class LevelRiseConfig:
     max_discharge_m3s:  upper limit of the total discharge.
     max_sim_s:          stop after this much simulated time.
     max_wall_s:         stop after this much wall time.
+    max_output_bytes:   stop once the files in ``output_dir`` take more than this.
+    frame_format:       "float32", or "int16_cm" for compressed whole centimetres,
+                        which holds depths to 327.67 m.
     continue_run:       append to the run in ``output_dir``. The workflow must have
                         been prepared from ``restart_state(output_dir)``.
     """
@@ -92,6 +102,8 @@ class LevelRiseConfig:
     max_discharge_m3s: float | None = None
     max_sim_s: float | None = None
     max_wall_s: float | None = None
+    max_output_bytes: int | None = None
+    frame_format: str = "float32"
     continue_run: bool = False
     progress: bool = True
 
@@ -106,6 +118,10 @@ class LevelRiseConfig:
             value = getattr(self, name)
             if value is not None and (not math.isfinite(value) or value <= 0.0):
                 raise ValueError(f"{name} must be positive, got {value}")
+        if self.max_output_bytes is not None and self.max_output_bytes <= 0:
+            raise ValueError("max_output_bytes must be positive")
+        if self.frame_format not in FRAME_FORMATS:
+            raise ValueError(f"frame_format must be one of {FRAME_FORMATS}")
         if (self.local_rise_m is None) != (self.local_rise_area_m2 is None):
             raise ValueError("local_rise_m and local_rise_area_m2 go together")
         if self.local_rise_m is not None and self.local_rise_m <= 0.0:
@@ -128,7 +144,7 @@ class LevelRiseResult:
     volume_final_m3: float
     # Volume the sources put in, earlier runs' included.
     volume_injected_m3: float
-    # "top_level", "all_wet", "max_sim_s" or "max_wall_s".
+    # "top_level", "all_wet", "max_sim_s", "max_wall_s" or "max_output_bytes".
     stop_reason: str
 
 
@@ -140,23 +156,23 @@ def read_frames(output_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
 
 
 def restart_state(output_dir: str | os.PathLike[str]) -> dict[str, object]:
-    """The last frame of a run as ``WorkflowConfig.initial_state_source``.
+    """The state at a run's last frame as ``WorkflowConfig.initial_state_source``.
 
-    Use it with ``initial_state_order="original"`` and ``continue_run=True``. A frame
-    holds depth only, so the run restarts at rest.
+    Use it with ``initial_state_order="original"``. With ``continue_run=True`` and the
+    same ``output_dir`` the run carries on where it stopped; with another
+    ``output_dir`` a new run starts from that state.
     """
-    root = Path(os.fspath(output_dir))
-    depth = np.load(root / read_frames(root)[-1]["file"])
-    still = np.zeros_like(depth)
-    return {"h": depth, "hu": still, "hv": still}
+    with np.load(Path(os.fspath(output_dir)) / STATE_FILE) as state:
+        return {key: state[key] for key in ("h", "hu", "hv")}
 
 
-def _write_array(path: Path, values: NDArray[np.float32]) -> None:
-    """Write whole or not at all: a reader never sees half a frame."""
+def _write_whole(path: Path, save: Callable[[BinaryIO], None]) -> int:
+    """Write whole or not at all, so a reader never sees half a file. Returns its size."""
     partial = path.with_name(path.name + ".partial")
     with partial.open("wb") as out:
-        np.save(out, values)
+        save(out)
     partial.replace(path)
+    return path.stat().st_size
 
 
 def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseResult:
@@ -210,7 +226,8 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     elif frames_path.exists():
         raise FileExistsError(f"{frames_path} holds an earlier run; set continue_run to add to it")
     else:
-        _write_array(root / BED_FILE, to_file_order(geom.zb))
+        bed_in_file_order = to_file_order(geom.zb)
+        _write_whole(root / BED_FILE, lambda out: np.save(out, bed_in_file_order))
         settings = {
             key: value
             for key, value in asdict(config).items()
@@ -223,6 +240,7 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
                     "cells": geom.N,
                     "cell_order": "mesh file",
                     "bed_file": BED_FILE,
+                    "state_file": STATE_FILE,
                     "frames_file": FRAMES_FILE,
                     "source_cells": int(source_cells.sum()),
                     "source_area_m2": source_area,
@@ -238,6 +256,7 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     rate = config.rise_rate_m_per_h / SECONDS_PER_HOUR
     window_s = config.window_s if config.window_s is not None else step / rate / WINDOWS_PER_STEP
     wall_start = time.monotonic()
+    output_bytes = sum(entry.stat().st_size for entry in root.iterdir() if entry.is_file())
     steps_before = int(getattr(solver, "steps_total", 0))
 
     def next_level_above(level: float) -> float:
@@ -251,9 +270,28 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         discharge: float,
         trigger: str,
     ) -> None:
-        nonlocal frame_index
-        name = f"frame_{frame_index:05d}.npy"
-        _write_array(root / name, to_file_order(depth))
+        nonlocal frame_index, output_bytes
+        in_file_order = to_file_order(depth)
+        if config.frame_format == "int16_cm":
+            name = f"frame_{frame_index:05d}.npz"
+            depth_cm = np.rint(np.minimum(in_file_order * CM_PER_M, np.iinfo(np.int16).max))
+            output_bytes += _write_whole(
+                root / name,
+                lambda out: np.savez_compressed(out, depth_cm=depth_cm.astype(np.int16)),
+            )
+        else:
+            name = f"frame_{frame_index:05d}.npy"
+            output_bytes += _write_whole(root / name, lambda out: np.save(out, in_file_order))
+        if frame_depth is not None:
+            # The state replaces the one before, so it adds to the total only once.
+            momentum = [to_file_order(solver.download_hu()), to_file_order(solver.download_hv())]
+            state_path = root / STATE_FILE
+            before = state_path.stat().st_size if state_path.exists() else 0
+            output_bytes -= before
+            output_bytes += _write_whole(
+                state_path,
+                lambda out: np.savez(out, h=in_file_order, hu=momentum[0], hv=momentum[1]),
+            )
         wet = (depth > config.wet_depth_m) & valid
         precise = getattr(solver, "download_h_precise", None)
         # Before the first window the device still holds no state of this run.
@@ -342,6 +380,8 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
             stop_reason = "max_sim_s"
         elif config.max_wall_s is not None and time.monotonic() - wall_start >= config.max_wall_s:
             stop_reason = "max_wall_s"
+        elif config.max_output_bytes is not None and output_bytes >= config.max_output_bytes:
+            stop_reason = "max_output_bytes"
 
         trigger = ""
         if level >= next_level:

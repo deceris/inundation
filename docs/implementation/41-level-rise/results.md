@@ -1,6 +1,6 @@
 # Level Rise — Results
 
-**Status: implemented, not committed.** `PolygonSource` and `run_level_rise` as designed
+**Status: implemented.** `PolygonSource` and `run_level_rise` as designed
 in [plan.md](plan.md). Figures are from MoltenVK on the local M1 Max, on the working tree
 over `0667f1a`. No real terrain has been run yet: the Świnoujście mesh does not exist.
 
@@ -22,7 +22,7 @@ separate ring; agreement with the per-point reference on 4 000 random points and
 concave ring; invalid cells; discharge spread by area on a mesh far from the origin, and
 beside a point source; three refusals of bad rings.
 
-GPU, `tests/unit/test_gpu_level_rise.py`, 4 new, on a 30 by 6 mesh whose file rows are
+GPU, `tests/unit/test_gpu_level_rise.py`, 5 new, on a 30 by 6 mesh whose file rows are
 scrambled:
 
 - A slope filled until every cell is wet: one frame just above each multiple of 0.1 m,
@@ -32,6 +32,8 @@ scrambled:
 - A sill: without local frames the far side rises more than 0.2 m between frames; with
   them it gets frames of its own and the 99th percentile of the rise falls.
 - A run stopped at 0.3 m and restarted to 0.6 m: frames, time and volume carry on.
+- Frames in centimetres are the float32 frames rounded, the restart state keeps the full
+  depth, and a run stops once its files pass `max_output_bytes`.
 
 ## Cost of the windows
 
@@ -56,6 +58,14 @@ rising to 20 m with 0.5 m bumps, filled at 0.6 m/h:
 On that mesh the largest rise of a wet cell between two frames was 0.21 m and the 99.9th
 percentile 0.18 m, against a step of 0.1 m: the bumps are hollows that fill fast once
 water reaches them. That is the case the local frames are for.
+
+## Frame size
+
+A float32 frame is 4 bytes per cell: 8.6 MB at 2.16 M cells. The same frames as
+compressed int16 centimetres, on the synthetic meshes: 0.55 MB for a 2.16 M-cell frame
+with every cell wet (16 times smaller) and 9 times smaller for a 160 000-cell frame at
+34 m. Synthetic ground is smooth and compresses better than terrain will; the figure
+for a real mesh is unmeasured. Compressing a 2.16 M-cell frame takes 0.1 s.
 
 ## Deep water
 

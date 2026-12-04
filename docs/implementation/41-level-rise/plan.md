@@ -57,9 +57,13 @@ between windows reads the depth and decides.
   is also written when that much area of the cells that were wet at the last frame has
   risen more than `local_rise_m` since. Ground behind a sill fills faster than the
   reference level rises once the sill is passed; this gives it frames of its own.
-- **Restart.** `restart_state(output_dir)` is the last frame as an initial state;
-  `continue_run=True` then appends, with frame numbers, time and injected volume carried
-  on. A frame holds depth only, so a restarted run starts at rest.
+- **Restart.** `state.npz` holds depth and momentum at the last frame in float32,
+  whatever the frame format. `restart_state(output_dir)` is that state as an initial
+  state; `continue_run=True` then appends, with frame numbers, time and injected volume
+  carried on. With another `output_dir` a new run starts from it.
+- **Size.** `frame_format="int16_cm"` writes each frame compressed, in whole
+  centimetres. `max_output_bytes` stops the run once the files in `output_dir` take
+  more.
 
 ## Output
 
@@ -70,6 +74,8 @@ In `output_dir`, every per-cell array in the mesh file's cell order:
 | `run.json` | settings, cell count, file names, source cell count and area |
 | `bed.npy` | bed elevation per cell [m], float32 |
 | `frame_NNNNN.npy` | depth per cell [m], float32 |
+| `frame_NNNNN.npz` | with `int16_cm` instead: `depth_cm`, whole centimetres, int16, compressed |
+| `state.npz` | `h`, `hu`, `hv` at the last frame, float32 |
 | `frames.jsonl` | one JSON object per frame, appended when the frame is written |
 
 A frame's record: `frame`, `file`, `level_m`, `t_s`, `trigger` (`start`, `level`,
@@ -82,7 +88,6 @@ one. Water level at a cell is its depth plus its bed.
 
 ## Not done
 
-- No momentum in the frames. Add it if a restart at rest turns out to matter.
 - The driver does not control the rise by feedback. If the level must hold the rate
   exactly while large areas flood, the discharge needs the area about to get wet as well.
 - Nothing here changes a kernel, so the time step in deep water is what it was.

@@ -430,8 +430,10 @@ discharges are only shares of it. The run stops when every cell is wet, or at
 come: `frame_NNNNN.npy` (depth, float32), `bed.npy`, `run.json` and
 `frames.jsonl` with one record per frame (`level_m`, `t_s`, `discharge_m3s`,
 wet area, volume, and how much the wet cells rose since the frame before).
-Per-cell arrays are in the mesh file's cell order. `restart_state(output_dir)`
-with `continue_run=True` carries on a stopped run. Design and limits:
+Per-cell arrays are in the mesh file's cell order. `frame_format="int16_cm"`
+writes compressed frames in whole centimetres and `max_output_bytes` stops the
+run at a size. `restart_state(output_dir)` with `continue_run=True` carries on
+a stopped run. Design and limits:
 [`docs/implementation/41-level-rise/`](docs/implementation/41-level-rise/plan.md).
 
 ## Workflow results
