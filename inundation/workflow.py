@@ -67,6 +67,10 @@ INITIAL_STATE_METADATA_KEYS = frozenset(
 )
 
 
+_RING_NDIM = 2
+_RING_MIN_POINTS = 3
+
+
 @dataclass(frozen=True)
 class PointSource:
     """Volumetric source over a circular area.
@@ -79,6 +83,36 @@ class PointSource:
     discharge_m3s: float
     center_xy: tuple[float, float]
     radius_m: float
+
+
+@dataclass(frozen=True)
+class PolygonSource:
+    """Volumetric source over an area, spread over its cells by their area.
+
+    discharge_m3s: total discharge assigned to this source [m^3/s].
+    rings:         closed rings in the mesh file's coordinates, with or without the
+                   first point repeated at the end. A cell belongs to the source when
+                   its centroid lies inside an odd number of rings, so a ring inside
+                   another is a hole and separate rings are separate areas.
+    """
+
+    discharge_m3s: float
+    rings: Sequence[Sequence[tuple[float, float]]]
+
+    def __post_init__(self) -> None:
+        if not np.isfinite(self.discharge_m3s):
+            raise ValueError("discharge_m3s must be finite")
+        if not self.rings:
+            raise ValueError("a polygon source needs at least one ring")
+        for ring in self.rings:
+            points = np.asarray(ring, dtype=np.float64)
+            if points.ndim != _RING_NDIM or points.shape[1] != _RING_NDIM:
+                raise ValueError("a ring is a sequence of (x, y) points")
+            if len(points) < _RING_MIN_POINTS or not np.isfinite(points).all():
+                raise ValueError("a ring needs at least three finite points")
+
+
+Source = PointSource | PolygonSource
 
 
 @dataclass(frozen=True)
@@ -135,7 +169,7 @@ class SimulationPhase:
     """One phase in a multi-phase hydrograph schedule."""
 
     duration_s: float
-    sources: Sequence[PointSource]
+    sources: Sequence[Source]
     # The condition of every stretch in WorkflowConfig.open_boundaries, by name.
     boundaries: Mapping[str, BoundaryCondition] = field(
         default_factory=dict[str, BoundaryCondition]
@@ -314,7 +348,7 @@ def inflow_phases(
     into: str,
     energy_slope: float,
     other_boundaries: Mapping[str, BoundaryCondition] | None = None,
-    sources: Sequence[PointSource] = (),
+    sources: Sequence[Source] = (),
 ) -> list[SimulationPhase]:
     """Phases passing the volume that left an upstream basin into the next basin.
 
@@ -408,6 +442,38 @@ def select_cells_within_radius(
         polygon = np.asarray(cell_vertices[start:end], dtype=np.float64)
         if _point_in_polygon(center, polygon):
             mask[cell_index] = True
+    return mask
+
+
+def select_cells_in_rings(
+    centroid: NDArray[np.float32],
+    rings: Sequence[Sequence[tuple[float, float]]],
+    valid_mask: NDArray[np.bool_] | None = None,
+) -> NDArray[np.bool_]:
+    """Cells whose centroids lie inside an odd number of ``rings`` (even-odd rule).
+
+    Rings and centroids share one coordinate frame. Each ring edge is tested only
+    against the cells in its span of y, found in the cells sorted by y.
+    """
+    order = np.argsort(centroid[:, 1], kind="stable")
+    xs = centroid[order, 0].astype(np.float64)
+    ys = centroid[order, 1].astype(np.float64)
+    inside = np.zeros(centroid.shape[0], dtype=bool)
+    for ring in rings:
+        points = np.asarray(ring, dtype=np.float64)
+        for (ax, ay), (bx, by) in zip(
+            points.tolist(), np.roll(points, -1, axis=0).tolist(), strict=True
+        ):
+            if ay == by:
+                continue
+            # The same half-open span as ``(ay > y) != (by > y)``.
+            first, last = np.searchsorted(ys, (min(ay, by), max(ay, by)), side="left").tolist()
+            crossing = ax + (ys[first:last] - ay) * (bx - ax) / (by - ay)
+            inside[first:last] ^= xs[first:last] < crossing
+    mask = np.zeros(centroid.shape[0], dtype=bool)
+    mask[order] = inside
+    if valid_mask is not None:
+        mask &= valid_mask
     return mask
 
 
@@ -658,16 +724,23 @@ def _build_phase_source_rate(
     src = np.zeros(geom.N, dtype=np.float32)
     origin_x, origin_y = geom.origin.tolist()
     for source in phase.sources:
-        center_x, center_y = source.center_xy
-        mask = select_cells_within_radius(
-            geom.centroid,
-            (center_x - origin_x, center_y - origin_y),
-            source.radius_m,
-            valid_mask=valid_cell,
-            cell_vertices=geom.cell_vertices,
-            cell_vertex_ptr=geom.cell_vertex_ptr,
-            cell_bbox=geom.cell_bbox,
-        )
+        if isinstance(source, PolygonSource):
+            mask = select_cells_in_rings(
+                geom.centroid,
+                [[(x - origin_x, y - origin_y) for x, y in ring] for ring in source.rings],
+                valid_mask=valid_cell,
+            )
+        else:
+            center_x, center_y = source.center_xy
+            mask = select_cells_within_radius(
+                geom.centroid,
+                (center_x - origin_x, center_y - origin_y),
+                source.radius_m,
+                valid_mask=valid_cell,
+                cell_vertices=geom.cell_vertices,
+                cell_vertex_ptr=geom.cell_vertex_ptr,
+                cell_bbox=geom.cell_bbox,
+            )
         if not mask.any():
             continue
         cell_area = geom.area[mask]
@@ -715,6 +788,8 @@ class SWEWorkflow:
         self.faces_flat: NDArray[np.int32] | None = None
         self.face_offsets: NDArray[np.int32] | None = None
         self.zb_from_file: NDArray[np.float32] | None = None
+        # Depth the run starts from [m], solver order; None until prepare().
+        self.initial_depth: NDArray[np.float32] | None = None
         self.solver: (
             SWESolverBaseline | SWESolverFixedDtBatchBarrier | SWESolverGpuResidentBatch | None
         ) = None
@@ -958,6 +1033,7 @@ class SWEWorkflow:
         self.faces_flat = faces_flat
         self.face_offsets = face_offsets
         self.zb_from_file = zb_from_file
+        self.initial_depth = h0
         self.solver = solver
         self.links = links
         self.link_report = link_report

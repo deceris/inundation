@@ -38,4 +38,5 @@
 - [`38-disconnected-water-body/`](implementation/38-disconnected-water-body/)
 - [`39-valley-flooding/`](implementation/39-valley-flooding/)
 - [`40-dambreak-building/`](implementation/40-dambreak-building/)
+- [`41-level-rise/`](implementation/41-level-rise/)
 - [`42-parallel-open-tally/`](implementation/42-parallel-open-tally/)

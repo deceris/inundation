@@ -1,0 +1,374 @@
+"""Fill a closed basin at a steady rise and write a frame at every step of water level.
+
+The run is read by water level, not by time. The driver advances the solver in short
+windows, sets the discharge of each window from the wet area so the level rises at a
+given rate, and writes the depth of every cell each time the reference level has
+risen another ``level_step_m``. Frames go to disk as they come.
+
+The reference level is the area-weighted mean water surface over the source cells.
+A mean over a fixed body of water follows the volume in it, so a wave crossing the
+basin moves it far less than it moves any one cell.
+
+Output, in ``LevelRiseConfig.output_dir``:
+
+- ``run.json``: the settings, the cell count and the file names.
+- ``bed.npy``: bed elevation per cell [m], float32.
+- ``frame_NNNNN.npy``: depth per cell [m], float32.
+- ``frames.jsonl``: one JSON object per frame, appended when the frame is written.
+
+Every per-cell array is in the mesh file's cell order. Water level is depth plus bed.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
+
+import numpy as np
+
+from .workflow import (
+    SimulationPhase,
+    Source,
+    SWEWorkflow,
+    _build_phase_source_rate,  # pyright: ignore[reportPrivateUsage]
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from numpy.typing import NDArray
+
+FORMAT_VERSION = 1
+RUN_FILE = "run.json"
+BED_FILE = "bed.npy"
+FRAMES_FILE = "frames.jsonl"
+# Windows per level step when ``window_s`` is not given.
+WINDOWS_PER_STEP = 20
+SECONDS_PER_HOUR = 3600.0
+
+
+@dataclass(frozen=True)
+class LevelRiseConfig:
+    """Settings of one level-rise run.
+
+    sources:            where the water goes in. Their discharges are shares of the
+                        total, which the driver sets; equal discharges mean equal shares.
+    output_dir:         where the frames go. Must hold no earlier run unless
+                        ``continue_run`` is set.
+    rise_rate_m_per_h:  how fast the reference level should rise.
+    level_step_m:       a frame is written each time the reference level passes a
+                        multiple of this.
+    top_level_m:        stop when the reference level reaches it. None stops when
+                        every cell is wet.
+    window_s:           simulated time between looks at the level. None takes a
+                        twentieth of the time one step should last.
+    wet_depth_m:        a cell counts as wet above this depth.
+    local_rise_m:       with ``local_rise_area_m2``, also write a frame when cells that
+                        were wet at the last frame, this much area of them, have risen
+                        more than ``local_rise_m`` since. Catches ground that fills
+                        faster than the reference level, at the cost of more frames.
+    max_discharge_m3s:  upper limit of the total discharge.
+    max_sim_s:          stop after this much simulated time.
+    max_wall_s:         stop after this much wall time.
+    continue_run:       append to the run in ``output_dir``. The workflow must have
+                        been prepared from ``restart_state(output_dir)``.
+    """
+
+    sources: Sequence[Source]
+    output_dir: str | os.PathLike[str]
+    rise_rate_m_per_h: float
+    level_step_m: float = 0.1
+    top_level_m: float | None = None
+    window_s: float | None = None
+    wet_depth_m: float = 0.01
+    local_rise_m: float | None = None
+    local_rise_area_m2: float | None = None
+    max_discharge_m3s: float | None = None
+    max_sim_s: float | None = None
+    max_wall_s: float | None = None
+    continue_run: bool = False
+    progress: bool = True
+
+    def __post_init__(self) -> None:
+        if not self.sources:
+            raise ValueError("at least one source is required")
+        for name in ("rise_rate_m_per_h", "level_step_m", "wet_depth_m"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be positive, got {value}")
+        for name in ("window_s", "max_discharge_m3s", "max_sim_s", "max_wall_s"):
+            value = getattr(self, name)
+            if value is not None and (not math.isfinite(value) or value <= 0.0):
+                raise ValueError(f"{name} must be positive, got {value}")
+        if (self.local_rise_m is None) != (self.local_rise_area_m2 is None):
+            raise ValueError("local_rise_m and local_rise_area_m2 go together")
+        if self.local_rise_m is not None and self.local_rise_m <= 0.0:
+            raise ValueError(f"local_rise_m must be positive, got {self.local_rise_m}")
+        if self.local_rise_area_m2 is not None and self.local_rise_area_m2 < 0.0:
+            raise ValueError("local_rise_area_m2 must not be negative")
+
+
+@dataclass(frozen=True)
+class LevelRiseResult:
+    """What a level-rise run did. The frames themselves are in ``output_dir``."""
+
+    output_dir: Path
+    # Frames in output_dir, earlier runs' included.
+    frames: int
+    level_m: float
+    sim_s: float
+    wall_s: float
+    steps_total: int
+    volume_final_m3: float
+    # Volume the sources put in, earlier runs' included.
+    volume_injected_m3: float
+    # "top_level", "all_wet", "max_sim_s" or "max_wall_s".
+    stop_reason: str
+
+
+def read_frames(output_dir: str | os.PathLike[str]) -> list[dict[str, Any]]:
+    """The frame records of a run, in order."""
+    path = Path(os.fspath(output_dir)) / FRAMES_FILE
+    with path.open(encoding="utf-8") as lines:
+        return [json.loads(line) for line in lines if line.strip()]
+
+
+def restart_state(output_dir: str | os.PathLike[str]) -> dict[str, object]:
+    """The last frame of a run as ``WorkflowConfig.initial_state_source``.
+
+    Use it with ``initial_state_order="original"`` and ``continue_run=True``. A frame
+    holds depth only, so the run restarts at rest.
+    """
+    root = Path(os.fspath(output_dir))
+    depth = np.load(root / read_frames(root)[-1]["file"])
+    still = np.zeros_like(depth)
+    return {"h": depth, "hu": still, "hv": still}
+
+
+def _write_array(path: Path, values: NDArray[np.float32]) -> None:
+    """Write whole or not at all: a reader never sees half a frame."""
+    partial = path.with_name(path.name + ".partial")
+    with partial.open("wb") as out:
+        np.save(out, values)
+    partial.replace(path)
+
+
+def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseResult:
+    """Fill the prepared ``workflow``'s mesh, writing a frame per step of water level."""
+    geom, solver, perm, h_start = (
+        workflow.geom,
+        cast("Any", workflow.solver),
+        workflow.perm,
+        workflow.initial_depth,
+    )
+    if geom is None or solver is None or perm is None or h_start is None:
+        raise RuntimeError("Workflow not prepared. Call prepare() first.")
+    run_config = workflow.config
+    if run_config.border_segments is not None:
+        raise ValueError("a level-rise run takes one mesh, not a basin of a coupled run")
+
+    area = geom.area.astype(np.float64)
+    valid = geom.area > run_config.area_tol
+    bed = geom.zb.astype(np.float64)
+    n_valid = int(valid.sum())
+
+    shares = _build_phase_source_rate(geom, SimulationPhase(1.0, config.sources), valid).astype(
+        np.float64
+    )
+    if (shares < 0.0).any() or shares.sum() <= 0.0:
+        raise ValueError("the sources select no cell, or their discharges are not positive")
+    shares /= shares.sum()
+    source_cells = shares > 0.0
+    source_area = float(area[source_cells].sum())
+
+    def reference_level(depth: NDArray[np.float32]) -> float:
+        surface = bed[source_cells] + depth[source_cells]
+        return float((surface * area[source_cells]).sum() / source_area)
+
+    def to_file_order(values: NDArray[Any]) -> NDArray[np.float32]:
+        out = np.empty(geom.N, dtype=np.float32)
+        out[perm] = values
+        return out
+
+    root = Path(os.fspath(config.output_dir))
+    root.mkdir(parents=True, exist_ok=True)
+    frames_path = root / FRAMES_FILE
+    frame_index = 0
+    t_now = 0.0
+    injected_m3 = 0.0
+    if config.continue_run:
+        last = read_frames(root)[-1]
+        frame_index = int(last["frame"]) + 1
+        t_now = float(last["t_s"])
+        injected_m3 = float(last["injected_m3"])
+    elif frames_path.exists():
+        raise FileExistsError(f"{frames_path} holds an earlier run; set continue_run to add to it")
+    else:
+        _write_array(root / BED_FILE, to_file_order(geom.zb))
+        settings = {
+            key: value
+            for key, value in asdict(config).items()
+            if key not in ("sources", "output_dir")
+        }
+        (root / RUN_FILE).write_text(
+            json.dumps(
+                {
+                    "format_version": FORMAT_VERSION,
+                    "cells": geom.N,
+                    "cell_order": "mesh file",
+                    "bed_file": BED_FILE,
+                    "frames_file": FRAMES_FILE,
+                    "source_cells": int(source_cells.sum()),
+                    "source_area_m2": source_area,
+                    "settings": settings,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+    step = config.level_step_m
+    rate = config.rise_rate_m_per_h / SECONDS_PER_HOUR
+    window_s = config.window_s if config.window_s is not None else step / rate / WINDOWS_PER_STEP
+    wall_start = time.monotonic()
+    steps_before = int(getattr(solver, "steps_total", 0))
+
+    def next_level_above(level: float) -> float:
+        # A level within a millionth of a step of a multiple counts as on it.
+        return (math.floor(level / step + 1e-6) + 1) * step
+
+    def write_frame(
+        depth: NDArray[np.float32],
+        frame_depth: NDArray[np.float32] | None,
+        level: float,
+        discharge: float,
+        trigger: str,
+    ) -> None:
+        nonlocal frame_index
+        name = f"frame_{frame_index:05d}.npy"
+        _write_array(root / name, to_file_order(depth))
+        wet = (depth > config.wet_depth_m) & valid
+        precise = getattr(solver, "download_h_precise", None)
+        # Before the first window the device still holds no state of this run.
+        depth64 = (
+            cast("NDArray[np.float64]", precise())
+            if callable(precise) and frame_depth is not None
+            else depth.astype(np.float64)
+        )
+        record: dict[str, Any] = {
+            "frame": frame_index,
+            "file": name,
+            "level_m": level,
+            "t_s": t_now,
+            "trigger": trigger,
+            "discharge_m3s": discharge,
+            "wet_cells": int(wet.sum()),
+            "wet_area_m2": float(area[wet].sum()),
+            "volume_m3": float((depth64 * area).sum()),
+            "injected_m3": injected_m3,
+            "steps_total": int(getattr(solver, "steps_total", 0)),
+            "wall_s": time.monotonic() - wall_start,
+        }
+        if frame_depth is not None:
+            # Rise since the last frame, over the cells that were wet then.
+            was_wet = (frame_depth > config.wet_depth_m) & valid
+            rise = (depth - frame_depth)[was_wet]
+            record["newly_wet_cells"] = int((wet & ~was_wet).sum())
+            if rise.size:
+                p99, p999 = np.percentile(rise, (99.0, 99.9)).tolist()
+                record["rise_max_m"] = float(rise.max())
+                record["rise_p99_m"] = p99
+                record["rise_p999_m"] = p999
+        with frames_path.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(record) + "\n")
+        if config.progress:
+            sys.stdout.write(
+                f"[level-rise] frame {frame_index} level={level:.3f} m t={t_now:.0f} s "
+                f"Q={discharge:.1f} m3/s wet={record['wet_cells']}/{n_valid} "
+                f"({trigger}, wall={record['wall_s']:.0f} s)\n"
+            )
+            sys.stdout.flush()
+        frame_index += 1
+
+    depth = h_start.astype(np.float32)
+    level = reference_level(depth)
+    if not config.continue_run:
+        write_frame(depth, None, level, 0.0, "start")
+    frame_depth = depth
+    next_level = next_level_above(level)
+    first_window = True
+    stop_reason = ""
+
+    while not stop_reason:
+        wet = (depth > config.wet_depth_m) & valid
+        discharge = rate * max(float(area[wet].sum()), source_area)
+        if config.max_discharge_m3s is not None:
+            discharge = min(discharge, config.max_discharge_m3s)
+        source_rate = (shares * discharge).astype(np.float32)
+
+        t_end = t_now + window_s
+        solver.run(
+            t_end=t_end,
+            output_interval_s=window_s,
+            dt_max=run_config.dt_max,
+            dt_init=run_config.dt_init,
+            progress=False,
+            source_rate=source_rate,
+            resume=not first_window,
+            t_start=t_now,
+            cfl_interval=run_config.cfl_interval,
+        )
+        first_window = False
+        injected_m3 += float(source_rate.astype(np.float64).sum()) * window_s
+        t_now = t_end
+        depth = cast("NDArray[np.float32]", solver.download_h()).copy()
+        if not np.isfinite(depth).all():
+            raise RuntimeError(f"depth is not finite at t={t_now:.1f} s, level {level:.3f} m")
+        level = reference_level(depth)
+
+        wet = (depth > config.wet_depth_m) & valid
+        if config.top_level_m is not None and level >= config.top_level_m:
+            stop_reason = "top_level"
+        elif int(wet.sum()) == n_valid:
+            stop_reason = "all_wet"
+        elif config.max_sim_s is not None and t_now >= config.max_sim_s:
+            stop_reason = "max_sim_s"
+        elif config.max_wall_s is not None and time.monotonic() - wall_start >= config.max_wall_s:
+            stop_reason = "max_wall_s"
+
+        trigger = ""
+        if level >= next_level:
+            trigger = "level"
+        elif config.local_rise_m is not None and config.local_rise_area_m2 is not None:
+            risen = (
+                (frame_depth > config.wet_depth_m)
+                & valid
+                & (depth - frame_depth > config.local_rise_m)
+            )
+            if float(area[risen].sum()) > config.local_rise_area_m2:
+                trigger = "local"
+        if stop_reason and not trigger:
+            trigger = "end"
+        if trigger:
+            write_frame(depth, frame_depth, level, discharge, trigger)
+            frame_depth = depth
+            next_level = max(next_level, next_level_above(level))
+
+    return LevelRiseResult(
+        output_dir=root,
+        frames=frame_index,
+        level_m=level,
+        sim_s=t_now,
+        wall_s=time.monotonic() - wall_start,
+        steps_total=int(getattr(solver, "steps_total", 0)) - steps_before,
+        volume_final_m3=float((depth.astype(np.float64) * area).sum()),
+        volume_injected_m3=injected_m3,
+        stop_reason=stop_reason,
+    )

@@ -34,6 +34,7 @@ from inundation.bench.floodplain_depressions import (
     _load_gauges,
     _load_hydrograph,
 )
+from inundation.workflow import PointSource
 
 from ._fixtures import requires_ea_dataset
 
@@ -184,7 +185,9 @@ class TestHydrograph:
         spec = _spec()
         peak = max(_hydrograph_phases(spec), key=lambda p: sum(s.discharge_m3s for s in p.sources))
         assert sum(s.discharge_m3s for s in peak.sources) == pytest.approx(20.0)
-        ys = sorted(s.center_xy[1] for s in peak.sources)
+        points = [s for s in peak.sources if isinstance(s, PointSource)]
+        assert len(points) == len(peak.sources)
+        ys = sorted(s.center_xy[1] for s in points)
         assert ys[0] >= 1900.0
         assert ys[-1] <= 2000.0
 

@@ -30,6 +30,7 @@ from inundation.bench.flood_propagation import (
     _load_gauges,
     _load_hydrograph,
 )
+from inundation.workflow import PointSource
 
 from ._fixtures import requires_ea_dataset
 
@@ -122,10 +123,12 @@ class TestHydrograph:
         spec = _spec()
         peak = max(_hydrograph_phases(spec), key=lambda p: sum(s.discharge_m3s for s in p.sources))
         assert sum(s.discharge_m3s for s in peak.sources) == pytest.approx(20.0)
-        ys = sorted(s.center_xy[1] for s in peak.sources)
+        points = [s for s in peak.sources if isinstance(s, PointSource)]
+        assert len(points) == len(peak.sources)
+        ys = sorted(s.center_xy[1] for s in points)
         assert ys[0] >= INFLOW_LINE_Y_M[0]
         assert ys[-1] <= INFLOW_LINE_Y_M[1]
-        assert all(s.center_xy[0] == pytest.approx(spec.inflow_x_m) for s in peak.sources)
+        assert all(s.center_xy[0] == pytest.approx(spec.inflow_x_m) for s in points)
 
     def test_shorter_run_truncates_the_hydrograph(self) -> None:
         short = _hydrograph_phases(_spec(t_end_s=600.0))

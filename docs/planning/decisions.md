@@ -368,3 +368,16 @@ the difference can reach the state at that level; its gate cases came out the sa
 Pass timing stays in the solver as a debug mode (`INUNDATION_GPU_TIMESTAMPS=1`), off by
 default and recording the same graph when off.
 Design and results: [`42-parallel-open-tally/`](../implementation/42-parallel-open-tally/results.md).
+
+## A level-rise run is triggered by the mean level over the source cells, and its discharge follows the wet area
+
+A run read by water level writes a frame each time the area-weighted mean water surface
+over the source cells passes a multiple of the step. A mean over a fixed body of water
+follows the volume in it, so sloshing barely moves it; the mean level of the wet cells
+jumps whenever high ground gets wet, and a single gauge cell was ruled out by the user,
+who picks the point after the run. The discharge of each window is the wanted rise rate
+times the area wet at its start, set from the state and not by feedback on the measured
+rise, so a wave cannot set it swinging. The price: ground that fills from behind a sill
+rises faster than the step between two frames. Frames for that are an option
+(`local_rise_m`), off by default because their number is not known beforehand. Design and
+results: [`41-level-rise/`](../implementation/41-level-rise/results.md).

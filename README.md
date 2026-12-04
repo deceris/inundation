@@ -227,6 +227,12 @@ selects cells whose centroids lie within `radius_m` and also includes the cell
 containing the source point. It distributes the discharge across the selected
 cells in proportion to their areas.
 
+`PolygonSource(discharge_m3s, rings)` spreads its discharge over an area
+instead: the cells whose centroids lie inside an odd number of `rings`, in
+proportion to their areas. A ring inside another is a hole, rings apart are
+separate areas, and a ring may or may not repeat its first point. Use it for
+a discharge too large for a few cells, such as filling a lagoon.
+
 If a source selects no valid cells, the workflow skips it without raising an
 error. Validate source locations against the mesh in the calling application
 before running. `volume_injected_m3` is calculated from the requested source
@@ -393,6 +399,40 @@ gpd.GeoDataFrame(
     crs=mesh_crs,
 ).to_file("inundation-final.shp", index=False)
 ```
+
+## Level-rise runs
+
+`run_level_rise` fills a closed mesh at a steady rise and writes a frame each
+time the water has risen another step, for results that are read by water
+level and not by time:
+
+```python
+from inundation import PolygonSource, SWEWorkflow, WorkflowConfig
+from inundation.level_rise import LevelRiseConfig, run_level_rise
+
+workflow = SWEWorkflow(config)
+workflow.prepare()
+result = run_level_rise(
+    workflow,
+    LevelRiseConfig(
+        sources=[PolygonSource(1.0, [lagoon_ring, island_ring])],
+        output_dir="out/rise",
+        rise_rate_m_per_h=0.6,
+        level_step_m=0.1,
+    ),
+)
+```
+
+The level is the mean water surface over the source cells, and the discharge
+of each short window is the rise rate times the wet area; the sources'
+discharges are only shares of it. The run stops when every cell is wet, or at
+`top_level_m`, `max_sim_s` or `max_wall_s`. Frames go to `output_dir` as they
+come: `frame_NNNNN.npy` (depth, float32), `bed.npy`, `run.json` and
+`frames.jsonl` with one record per frame (`level_m`, `t_s`, `discharge_m3s`,
+wet area, volume, and how much the wet cells rose since the frame before).
+Per-cell arrays are in the mesh file's cell order. `restart_state(output_dir)`
+with `continue_run=True` carries on a stopped run. Design and limits:
+[`docs/implementation/41-level-rise/`](docs/implementation/41-level-rise/plan.md).
 
 ## Workflow results
 
