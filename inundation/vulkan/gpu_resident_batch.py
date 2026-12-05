@@ -93,6 +93,8 @@ RESIDENT_CTRL_DTYPE = np.dtype(
 )
 
 STEPS_PER_GRAPH_DEFAULT = 200
+# Times one run() computes its CFL bound again after a graph made no progress.
+STALL_RETRIES = 3
 _GRAD_WORDS = 6
 _DT_BINDING = 17
 # Debug pass timing; see the module docstring.
@@ -276,6 +278,9 @@ class SWESolverGpuResidentBatch(SWESolver):
 
     default_cfl: float = CFL_DEFAULT
     steps_per_graph: int = STEPS_PER_GRAPH_DEFAULT
+    # Times any run() had to compute its CFL bound again after a graph that made no
+    # progress. Nonzero means a bound was misread; see STALL_RETRIES.
+    stall_retries: int = 0
     # Skip blocks far from water. Off only to check that skipping is exact.
     active_set: bool = True
     # Fixed-order sums instead of float atomics: bit-identical repeat runs.
@@ -1122,6 +1127,7 @@ class SWESolverGpuResidentBatch(SWESolver):
         log_interval = 10.0
         finite = True
 
+        stalls_left = STALL_RETRIES
         for stop_ticks in output_window_stops(start_ticks, end_ticks, interval_ticks):
             ctrl["stop_ticks"] = stop_ticks
             self._sync_ctrl_to_device()
@@ -1150,9 +1156,26 @@ class SWESolverGpuResidentBatch(SWESolver):
                     self._read_ctrl()
                 now_ticks = int(ctrl["now_ticks"][0])
                 if now_ticks == before:
+                    # A bound that plans no step repeats itself, so the graph does
+                    # nothing. Computing it again from the state tells a bound that
+                    # was misread once from a state that really allows no step.
+                    bound = float(ctrl["last_raw"][0])
+                    if stalls_left > 0:
+                        stalls_left -= 1
+                        self.stall_retries += 1
+                        sys.stdout.write(
+                            f"[solver] no time progress at t={ticks_to_seconds(now_ticks):.6f}s "
+                            f"with CFL bound {bound!r}; computing the bound again\n"
+                        )
+                        sys.stdout.flush()
+                        self._sync_ctrl_to_device()
+                        self._record_prologue().eval()
+                        self._read_ctrl()
+                        continue
                     raise RuntimeError(
                         f"GPU-resident run made no time progress at "
-                        f"t={ticks_to_seconds(now_ticks):.6f}s (CFL bound below one tick)"
+                        f"t={ticks_to_seconds(now_ticks):.6f}s (CFL bound {bound!r} is "
+                        f"below one tick)"
                     )
                 now = _time.monotonic()
                 if progress and now - last_log_wall >= log_interval:

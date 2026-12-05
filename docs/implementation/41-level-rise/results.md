@@ -2,7 +2,7 @@
 
 **Status: implemented.** `PolygonSource` and `run_level_rise` as designed
 in [plan.md](plan.md). Figures are from MoltenVK on the local M1 Max, on the working tree
-over `0667f1a`. No real terrain has been run yet: the Świnoujście mesh does not exist.
+over `0667f1a`, except the Świnoujście run below.
 
 ## What was built
 
@@ -83,9 +83,46 @@ The same kind of mesh at 160 000 cells, the ground rising to 60 m, filled at 30 
 
 This is the deepest water the solver has run. It is a smooth synthetic slope, not terrain.
 
+## Świnoujście, part 1 (0 to 10 m)
+
+pavé mesh `mesh10` of the county, 2 153 823 cells, 200.9 km², smallest area over perimeter
+0.7 m on the ground. Source: 21 rings, 617 173 cells, 92.08 km². 0.6 m/h, 30 s windows,
+local frames at 0.1 m over 1 ha, frames in centimetres. M1 Max, 2026-12-05.
+
+- Reached 10.004 m in 63 240 s simulated and about 80 min of wall time over three legs.
+- 1 030 frames: 100 by level, 929 local. 2.4 MB a frame on average, 2.46 GB in all.
+- Volume in the last frame against injected: 4e-10.
+- Between two frames the reference level never rose more than 0.065 m. Over the cells
+  already wet, the 99.9th percentile of the rise was 0.056 m at the median frame and
+  0.116 m at worst; the single worst cell rose 0.45 m at the median frame.
+- The local frames follow the flooding of land: 128 frames below 2 m, 347 from 2 to 4 m,
+  258 from 4 to 6 m, 227 from 6 to 8 m, 70 from 8 to 10 m. From 2 to 4 m nearly every
+  window wrote one.
+
+### Two stalls
+
+The run stopped twice, at 3.87 m and at 8.48 m, with `GPU-resident run made no time
+progress (CFL bound below one tick)`, after 849 and 960 windows.
+
+- The state was not the cause. The state saved when the solver gave up the second time
+  is finite, its fastest water 2.8 m/s, and a new run from exactly that state steps at
+  0.062 s.
+- Each leg was continued from its last frame with `continue_run`; nothing was lost.
+- Not explained. Every window is a new `solver.run`, which computes the CFL bound in a
+  prologue; an ordinary run does that once a phase. If one prologue in about nine hundred
+  reads a bound of zero, the graph plans no step and repeats that for ever. The slot the
+  bound is reduced into holds zero at the end of a window, so a reset that did not land
+  before the reduction would give exactly this. That is a guess: the stalls were not
+  caught in the act.
+- Since then `run()` computes the bound again, up to `STALL_RETRIES` times, when a graph
+  makes no progress, prints the bound it had, and counts in `stall_retries`. The third
+  leg, 233 windows, did not need it.
+- The driver writes `failed_state.npz` when the solver raises.
+
 ## Open
 
-- A run on real terrain, and to the depth the Świnoujście run needs (57.65 m): the
-  deepest so far is 34.7 m on a synthetic slope.
+- The stalls above: find out what the prologue read.
+- Part 2 of the Świnoujście run, 10 to 57.65 m: the deepest water so far is 34.7 m, on a
+  synthetic slope.
 - The rate. On the test slope at 3.6 m/h the water up the slope lies up to 4 cm below
   the reference level. How level the surface is at 0.6 m/h on real ground is unmeasured.

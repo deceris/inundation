@@ -18,6 +18,8 @@ Output, in ``LevelRiseConfig.output_dir``:
   centimetres, int16.
 - ``frames.jsonl``: one JSON object per frame, appended when the frame is written.
 - ``state.npz``: depth and momentum at the last frame, float32, for a restart.
+- ``failed_state.npz``: only if the solver raised: what it held then, and the time the
+  window began.
 
 Every per-cell array is in the mesh file's cell order. Water level is depth plus bed.
 """
@@ -53,6 +55,7 @@ RUN_FILE = "run.json"
 BED_FILE = "bed.npy"
 FRAMES_FILE = "frames.jsonl"
 STATE_FILE = "state.npz"
+FAILED_STATE_FILE = "failed_state.npz"
 FRAME_FORMATS = ("float32", "int16_cm")
 CM_PER_M = 100.0
 # Windows per level step when ``window_s`` is not given.
@@ -352,17 +355,29 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         source_rate = (shares * discharge).astype(np.float32)
 
         t_end = t_now + window_s
-        solver.run(
-            t_end=t_end,
-            output_interval_s=window_s,
-            dt_max=run_config.dt_max,
-            dt_init=run_config.dt_init,
-            progress=False,
-            source_rate=source_rate,
-            resume=not first_window,
-            t_start=t_now,
-            cfl_interval=run_config.cfl_interval,
-        )
+        try:
+            solver.run(
+                t_end=t_end,
+                output_interval_s=window_s,
+                dt_max=run_config.dt_max,
+                dt_init=run_config.dt_init,
+                progress=False,
+                source_rate=source_rate,
+                resume=not first_window,
+                t_start=t_now,
+                cfl_interval=run_config.cfl_interval,
+            )
+        except RuntimeError:
+            # Keep what the solver held when it gave up, for whoever looks into it.
+            failed = [to_file_order(solver.download_h())]
+            failed += [to_file_order(solver.download_hu()), to_file_order(solver.download_hv())]
+            _write_whole(
+                root / FAILED_STATE_FILE,
+                lambda out, failed=failed, t_start=t_now: np.savez(
+                    out, h=failed[0], hu=failed[1], hv=failed[2], t_start_s=t_start
+                ),
+            )
+            raise
         first_window = False
         injected_m3 += float(source_rate.astype(np.float64).sum()) * window_s
         t_now = t_end

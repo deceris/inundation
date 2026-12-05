@@ -251,3 +251,24 @@ def test_frames_in_centimetres_and_a_stop_at_a_size(tmp_path: Path) -> None:
     assert 1 < capped.frames < result.frames
     stored = sum(entry.stat().st_size for entry in (tmp_path / "capped").iterdir())
     assert 6000 <= stored < 9500
+
+
+def test_a_solver_failure_leaves_its_state_behind(tmp_path: Path) -> None:
+    workflow = _workflow(_write_mesh(tmp_path / "mesh.parquet", _slope))
+    solver: Any = workflow.solver
+    run, calls = solver.run, [0]
+
+    def run_then_fail(**arguments: Any) -> object:
+        calls[0] += 1
+        if calls[0] > 30:
+            raise RuntimeError("no time progress")
+        return run(**arguments)
+
+    solver.run = run_then_fail
+    with pytest.raises(RuntimeError, match="no time progress"):
+        _run(workflow, tmp_path / "run")
+
+    with np.load(tmp_path / "run" / "failed_state.npz") as failed:
+        assert float(failed["t_start_s"]) == 30 * 5.0
+        assert failed["h"].shape == failed["hu"].shape == failed["hv"].shape == (NX * NY,)
+        assert float(failed["h"].max()) > 0.1

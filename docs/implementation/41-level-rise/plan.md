@@ -76,6 +76,7 @@ In `output_dir`, every per-cell array in the mesh file's cell order:
 | `frame_NNNNN.npy` | depth per cell [m], float32 |
 | `frame_NNNNN.npz` | with `int16_cm` instead: `depth_cm`, whole centimetres, int16, compressed |
 | `state.npz` | `h`, `hu`, `hv` at the last frame, float32 |
+| `failed_state.npz` | only if the solver raised: what it held then, and when the window began |
 | `frames.jsonl` | one JSON object per frame, appended when the frame is written |
 
 A frame's record: `frame`, `file`, `level_m`, `t_s`, `trigger` (`start`, `level`,
