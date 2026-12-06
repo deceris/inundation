@@ -95,6 +95,8 @@ RESIDENT_CTRL_DTYPE = np.dtype(
 STEPS_PER_GRAPH_DEFAULT = 200
 # Times one run() computes its CFL bound again after a graph made no progress.
 STALL_RETRIES = 3
+# Written over the bound before a retry; no CFL bound is negative.
+STALL_MARKER = -1.0
 _GRAD_WORDS = 6
 _DT_BINDING = 17
 # Debug pass timing; see the module docstring.
@@ -1160,6 +1162,12 @@ class SWESolverGpuResidentBatch(SWESolver):
                     # nothing. Computing it again from the state tells a bound that
                     # was misread once from a state that really allows no step.
                     bound = float(ctrl["last_raw"][0])
+                    block = {name: ctrl[name][0].item() for name in RESIDENT_CTRL_DTYPE.names or ()}
+                    sys.stdout.write(
+                        f"[solver] stalled with control block {block}, "
+                        f"window {start_ticks}..{stop_ticks} of run ending {end_ticks}\n"
+                    )
+                    sys.stdout.flush()
                     if stalls_left > 0:
                         stalls_left -= 1
                         self.stall_retries += 1
@@ -1168,9 +1176,18 @@ class SWESolverGpuResidentBatch(SWESolver):
                             f"with CFL bound {bound!r}; computing the bound again\n"
                         )
                         sys.stdout.flush()
+                        # The prologue always writes the bound it found, so a marker
+                        # that comes back means the device did not run it at all.
+                        ctrl["last_raw"] = STALL_MARKER
                         self._sync_ctrl_to_device()
                         self._record_prologue().eval()
                         self._read_ctrl()
+                        if float(ctrl["last_raw"][0]) == STALL_MARKER:
+                            raise RuntimeError(
+                                f"GPU-resident run made no time progress at "
+                                f"t={ticks_to_seconds(now_ticks):.6f}s: the device no longer "
+                                f"runs submitted work (the control block came back unchanged)"
+                            )
                         continue
                     raise RuntimeError(
                         f"GPU-resident run made no time progress at "

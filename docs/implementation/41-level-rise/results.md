@@ -99,30 +99,53 @@ local frames at 0.1 m over 1 ha, frames in centimetres. M1 Max, 2026-12-05.
   258 from 4 to 6 m, 227 from 6 to 8 m, 70 from 8 to 10 m. From 2 to 4 m nearly every
   window wrote one.
 
-### Two stalls
+## Świnoujście, part 2 (10 to 57.47 m)
 
-The run stopped twice, at 3.87 m and at 8.48 m, with `GPU-resident run made no time
-progress (CFL bound below one tick)`, after 849 and 960 windows.
+Continued in the same directory at 3 m/h, 12 s windows, local frames at 0.1 m over 50 ha.
+2026-12-06.
 
-- The state was not the cause. The state saved when the solver gave up the second time
-  is finite, its fastest water 2.8 m/s, and a new run from exactly that state steps at
-  0.062 s.
-- Each leg was continued from its last frame with `continue_run`; nothing was lost.
-- Not explained. Every window is a new `solver.run`, which computes the CFL bound in a
-  prologue; an ordinary run does that once a phase. If one prologue in about nine hundred
-  reads a bound of zero, the graph plans no step and repeats that for ever. The slot the
-  bound is reduced into holds zero at the end of a window, so a reset that did not land
-  before the reduction would give exactly this. That is a guess: the stalls were not
-  caught in the act.
-- Since then `run()` computes the bound again, up to `STALL_RETRIES` times, when a graph
-  makes no progress, prints the bound it had, and counts in `stall_retries`. The third
-  leg, 233 windows, did not need it.
-- The driver writes `failed_state.npz` when the solver raises.
+- Every cell wet at 57.470 m, 120 216 s simulated. About 5 h of wall time over seven
+  legs, against an estimate of 1.9 h: 320 s a metre at 26 m, 510 s a metre at 56 m.
+- 537 frames: 474 by level, 62 local (all but one below 15 m), one at the end. 3.0 MB a
+  frame. The whole run is 1 567 frames and 4.1 GB.
+- Volume in the last frame 11.308 km³, against injected to 1.4e-9. Its surface lies
+  between 57.452 and 57.486 m, its deepest water is 58.44 m.
+- Over the cells already wet, the 99.9th percentile of the rise between two frames was
+  0.100 m at the median frame and 0.315 m at worst.
+- The frames either side of each restart are a step apart like any other two.
+
+## The device stops running work
+
+The run stopped eight times, twice in part 1 and six times in part 2, with
+`GPU-resident run made no time progress`. Each time it was continued from its last frame
+with `continue_run`, from the fourth time on by a loop around the process; no frame was
+lost or written twice.
+
+- It is not the water. The state saved at the second stop is finite, its fastest water
+  2.8 m/s, and a new run from exactly that state steps at 0.062 s.
+- It is not the CFL bound. The control block at a stop holds a start and a stop 12 s
+  apart, a bound of 0.018 to 0.023 s and its limits intact, and a planned step of zero.
+- The device no longer runs what is submitted. `run()` now writes a marker over the bound
+  before it computes the bound again; the prologue always overwrites it, and at every
+  stop since, the marker came back. Nothing raised and nothing was logged, by Kompute or
+  MoltenVK. A new process works again at once.
+- When: 20 to 72 min into a process, after 336 to 1 685 windows and 225 000 to 670 000
+  steps. No count is the same twice. One process ran 16 min and another 55 min without
+  it.
+- Not memory: the process holds 1.96 GB and 1 480 graphics regions, flat over two
+  minutes of a leg.
+- Not found: why. Each window is a new `solver.run`, which records new command sequences
+  that Kompute keeps for the life of the manager, and the driver reads the state back
+  after every window; an ordinary run does neither thousands of times. Whether an
+  ordinary run of more than twenty minutes can stop the same way is not known. The
+  24 h Nysa runs take 14 to 30 min in one `run` and have not.
+- `run()` computes the bound again up to `STALL_RETRIES` times, prints the control block,
+  counts in `stall_retries`, and says so when the marker comes back. The driver writes
+  `failed_state.npz` when the solver raises.
 
 ## Open
 
-- The stalls above: find out what the prologue read.
-- Part 2 of the Świnoujście run, 10 to 57.65 m: the deepest water so far is 34.7 m, on a
-  synthetic slope.
+- Why the device stops running submitted work, and whether reusing the recorded
+  sequences across windows avoids it.
 - The rate. On the test slope at 3.6 m/h the water up the slope lies up to 4 cm below
   the reference level. How level the surface is at 0.6 m/h on real ground is unmeasured.
