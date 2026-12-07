@@ -114,38 +114,78 @@ Continued in the same directory at 3 m/h, 12 s windows, local frames at 0.1 m ov
   0.100 m at the median frame and 0.315 m at worst.
 - The frames either side of each restart are a step apart like any other two.
 
+## Świnoujście, rivers only
+
+pavé mesh `mesh10-rivers`: the county without the open Baltic and the lagoon, whose shores
+are walls. 1 635 754 cells, 121.4 km². Water goes in through `source_cells`, the mesh
+column `river_source`: 98 074 cells, 12.9 km². Otherwise as the first run, with local
+frames over 50 ha in both parts. 2026-12-07.
+
+- Every cell wet at 57.469 m, 124 788 s simulated, 5 h 23 min of wall time: 1 h to 10 m,
+  the rest above. 6.746 km³, against injected to 1.5e-9.
+- 904 frames, 1.9 GB: 574 by level, 327 local (254 of them below 10 m), and two where a
+  leg ended.
+- Per step 4.5 ms at 32 to 36 m and 8 to 10 ms above 43 m, with other programs on the
+  GPU. The time step at 44 m was 0.0167 s, where the 0.7 m floor gives 0.027 s: a cell
+  under the floor sets it, most likely the roof cell of 0.402 m.
+- **Below about 8 m the water inland lies well under the level in the rivers.** With the
+  rivers at 2 m the median wet cell outside them stands at 1.48 m and a tenth of them
+  under 0.69 m; at 3 m the median is 2.48 m; at 5 m it is 4.95 m and one cell in a
+  hundred is under 1.64 m. At 8 m and above all are within a few centimetres. All the
+  water has to cross the land from the channels, and at 0.6 m/h it cannot keep up.
+- So the land catches up in jumps. Below 10 m the 99.9th percentile of the rise of wet
+  cells between two frames was 0.229 m at the median frame (0.056 m in the first run,
+  with local frames over 1 ha and the sea feeding every shore). Above 10 m it was
+  0.100 m.
+
 ## The device stops running work
 
-The run stopped eight times, twice in part 1 and six times in part 2, with
-`GPU-resident run made no time progress`. Each time it was continued from its last frame
-with `continue_run`, from the fourth time on by a loop around the process; no frame was
-lost or written twice.
+The first Świnoujście run stopped eight times, twice in part 1 and six times in part 2,
+with `GPU-resident run made no time progress`. Each time it was continued from its last
+frame with `continue_run`, later by a loop around the process; no frame was lost or
+written twice.
 
-- It is not the water. The state saved at the second stop is finite, its fastest water
-  2.8 m/s, and a new run from exactly that state steps at 0.062 s.
-- It is not the CFL bound. The control block at a stop holds a start and a stop 12 s
-  apart, a bound of 0.018 to 0.023 s and its limits intact, and a planned step of zero.
-- The device no longer runs what is submitted. `run()` now writes a marker over the bound
-  before it computes the bound again; the prologue always overwrites it, and at every
-  stop since, the marker came back. Nothing raised and nothing was logged, by Kompute or
-  MoltenVK. A new process works again at once.
-- When: 20 to 72 min into a process, after 336 to 1 685 windows and 225 000 to 670 000
-  steps. No count is the same twice. One process ran 16 min and another 55 min without
-  it.
-- Not memory: the process holds 1.96 GB and 1 480 graphics regions, flat over two
-  minutes of a leg.
-- Not found: why. Each window is a new `solver.run`, which records new command sequences
-  that Kompute keeps for the life of the manager, and the driver reads the state back
-  after every window; an ordinary run does neither thousands of times. Whether an
-  ordinary run of more than twenty minutes can stop the same way is not known. The
-  24 h Nysa runs take 14 to 30 min in one `run` and have not.
-- `run()` computes the bound again up to `STALL_RETRIES` times, prints the control block,
-  counts in `stall_retries`, and says so when the marker comes back. The driver writes
-  `failed_state.npz` when the solver raises.
+**Cause, found on the rivers run with `MVK_CONFIG_LOG_LEVEL=2`:**
+
+```text
+[mvk-error] VK_ERROR_OUT_OF_DEVICE_MEMORY: Lost VkDevice after MTLCommandBuffer
+"vkQueueSubmit MTLCommandBuffer on Queue 0-0" execution failed (code 1): Discarded
+(victim of GPU error/recovery) (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)
+```
+
+- macOS recovered the GPU after a fault in another process and discarded the command
+  buffer this process had in flight. MoltenVK then holds the Vulkan device lost and
+  drops every later submission.
+- Nothing raised, because the patched Kompute does not look at the result of
+  `vkQueueSubmit` or of the fence wait (`Sequence.cpp`).
+- It has nothing to do with the solver, the driver or the water, which is what the
+  earlier checks showed: the state at a stop is finite and steps normally in a new
+  process, the control block the host sent is right, the process does not grow, and no
+  count of windows or steps repeats. Any run on this machine can meet it; a run of 14 to
+  30 min in one `run()` has simply been short enough.
+- The rivers run met it once in 5.4 h, the first run eight times in 6.3 h. Which program
+  faults the GPU is not known.
+
+What the code does about it:
+
+- `run()` computes the bound again when a graph makes no progress, writing a marker over
+  the bound first. The prologue always overwrites it, so a marker that comes back means
+  the device ran nothing, and `run()` says so. It prints the control block and counts in
+  `stall_retries`.
+- The level-rise driver writes `failed_state.npz` when the solver raises.
+- A run that must finish is started in a loop that runs it again with `continue_run`
+  while the error is this one (`run_swinoujscie_rivers.sh` beside the run output).
+
+Not done:
+
+- Kompute should raise on a failed submit or wait, so the error names itself.
+- `MVK_CONFIG_RESUME_LOST_DEVICE=1` keeps the device after such an error. Not used: the
+  discarded buffer holds up to 200 steps and may have run in part, and the host would
+  then repeat steps the device had already taken.
 
 ## Open
 
-- Why the device stops running submitted work, and whether reusing the recorded
-  sequences across windows avoids it.
+- A rivers-only fill keeps the land level with the rivers only if it is slower below
+  8 m, or it needs local frames over a smaller area there.
 - The rate. On the test slope at 3.6 m/h the water up the slope lies up to 4 cm below
   the reference level. How level the surface is at 0.6 m/h on real ground is unmeasured.
