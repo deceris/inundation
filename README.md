@@ -423,7 +423,8 @@ result = run_level_rise(
 )
 ```
 
-The level is the mean water surface over the source cells, and the discharge
+`source_cells` takes one flag per cell in the mesh file's order instead of
+`sources`, for a source that is a column of the mesh. The level is the mean water surface over the source cells, and the discharge
 of each short window is the rise rate times the wet area; the sources'
 discharges are only shares of it. The run stops when every cell is wet, or at
 `top_level_m`, `max_sim_s` or `max_wall_s`. Frames go to `output_dir` as they

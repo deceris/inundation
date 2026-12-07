@@ -32,6 +32,14 @@ Two things were missing:
 - Each ring edge is tested only against the cells in its span of y, found by a binary
   search in the cells sorted by y. A ring of 5 000 points over 2 M cells takes 0.5 s.
 
+## Source by a mesh column
+
+`LevelRiseConfig.source_cells` takes one flag per cell in the mesh file's cell order,
+such as a boolean column of the mesh, instead of rings or beside them. The flagged cells
+take water in proportion to their areas and are the cells the reference level is read
+over. It is on the driver and not a source kind of `SimulationPhase`, because only the
+workflow knows how file rows map to solver cells.
+
 ## Driver
 
 `run_level_rise(workflow, LevelRiseConfig)` in `inundation/level_rise.py`, on a prepared

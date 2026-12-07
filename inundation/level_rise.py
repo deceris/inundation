@@ -69,6 +69,10 @@ class LevelRiseConfig:
 
     sources:            where the water goes in. Their discharges are shares of the
                         total, which the driver sets; equal discharges mean equal shares.
+    source_cells:       instead of ``sources``, or as well: one flag per cell in the
+                        mesh file's cell order, such as a column of the mesh. The
+                        flagged cells take water in proportion to their areas, and
+                        together count as one more source of share 1.
     output_dir:         where the frames go. Must hold no earlier run unless
                         ``continue_run`` is set.
     rise_rate_m_per_h:  how fast the reference level should rise.
@@ -93,9 +97,10 @@ class LevelRiseConfig:
                         been prepared from ``restart_state(output_dir)``.
     """
 
-    sources: Sequence[Source]
     output_dir: str | os.PathLike[str]
     rise_rate_m_per_h: float
+    sources: Sequence[Source] = ()
+    source_cells: NDArray[np.bool_] | None = None
     level_step_m: float = 0.1
     top_level_m: float | None = None
     window_s: float | None = None
@@ -111,8 +116,8 @@ class LevelRiseConfig:
     progress: bool = True
 
     def __post_init__(self) -> None:
-        if not self.sources:
-            raise ValueError("at least one source is required")
+        if not self.sources and self.source_cells is None:
+            raise ValueError("sources or source_cells are required")
         for name in ("rise_rate_m_per_h", "level_step_m", "wet_depth_m"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0.0:
@@ -200,6 +205,14 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     shares = _build_phase_source_rate(geom, SimulationPhase(1.0, config.sources), valid).astype(
         np.float64
     )
+    if config.source_cells is not None:
+        flagged = np.asarray(config.source_cells)
+        if flagged.dtype != np.bool_ or flagged.shape != (geom.N,):
+            raise ValueError(f"source_cells must be {geom.N} booleans, one per cell of the mesh")
+        # Solver cell i is file row perm[i].
+        flagged = flagged[perm] & valid
+        if flagged.any():
+            shares[flagged] += area[flagged] / area[flagged].sum()
     if (shares < 0.0).any() or shares.sum() <= 0.0:
         raise ValueError("the sources select no cell, or their discharges are not positive")
     shares /= shares.sum()
@@ -234,7 +247,7 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         settings = {
             key: value
             for key, value in asdict(config).items()
-            if key not in ("sources", "output_dir")
+            if key not in ("sources", "source_cells", "output_dir")
         }
         (root / RUN_FILE).write_text(
             json.dumps(

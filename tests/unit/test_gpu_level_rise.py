@@ -272,3 +272,44 @@ def test_a_solver_failure_leaves_its_state_behind(tmp_path: Path) -> None:
         assert float(failed["t_start_s"]) == 30 * 5.0
         assert failed["h"].shape == failed["hu"].shape == failed["hv"].shape == (NX * NY,)
         assert float(failed["h"].max()) > 0.1
+
+
+def test_flagged_cells_of_the_mesh_file_are_the_source(tmp_path: Path) -> None:
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
+    # The same three columns of water as SOURCE, as flags in the file's row order.
+    flags = _file_bed(mesh) == 0.0
+    assert int(flags.sum()) == 3 * NY
+
+    _run(_workflow(mesh), tmp_path / "rings", top_level_m=0.3)
+    by_flag = run_level_rise(
+        _workflow(mesh),
+        LevelRiseConfig(
+            source_cells=flags,
+            output_dir=tmp_path / "flags",
+            rise_rate_m_per_h=RATE_M_PER_H,
+            top_level_m=0.3,
+            progress=False,
+            max_wall_s=120.0,
+        ),
+    )
+
+    assert by_flag.stop_reason == "top_level"
+    rings, flagged = read_frames(tmp_path / "rings"), read_frames(tmp_path / "flags")
+    assert len(rings) == len(flagged)
+    for ring_frame, flag_frame in zip(rings, flagged, strict=True):
+        np.testing.assert_array_equal(
+            np.load(tmp_path / "rings" / ring_frame["file"]),
+            np.load(tmp_path / "flags" / flag_frame["file"]),
+        )
+    run = json.loads((tmp_path / "flags" / "run.json").read_text(encoding="utf-8"))
+    assert run["source_cells"] == 3 * NY
+
+    with pytest.raises(ValueError, match="source_cells must be"):
+        run_level_rise(
+            _workflow(mesh),
+            LevelRiseConfig(
+                source_cells=flags[:-1], output_dir=tmp_path / "bad", rise_rate_m_per_h=1.0
+            ),
+        )
+    with pytest.raises(ValueError, match="sources or source_cells"):
+        LevelRiseConfig(output_dir=tmp_path / "none", rise_rate_m_per_h=1.0)
