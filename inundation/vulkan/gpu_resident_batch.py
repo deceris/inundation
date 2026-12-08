@@ -13,6 +13,12 @@ Active set: flux and update skip every 256-cell block that is more than two
 block rings from a wet block (``docs/implementation/22-active-set/plan.md``).
 Results are the same as with skipping off (``active_set = False``).
 
+Pass timing (debug): with ``INUNDATION_GPU_TIMESTAMPS=1`` in the environment the step
+graph latches a GPU timestamp after every recorded operation, and each run prints
+the GPU time per pass and per barrier, averaged over the full graphs after the
+first ``TIMING_WARMUP_GRAPHS``. Unset (the default), no query pool is created and
+the recorded graph is the same as without this code.
+
 Deterministic accumulation (``deterministic``, on by default): fluxes and CFL
 terms are written per edge and summed per cell in a fixed order instead of by
 float ``atomicAdd``, so repeated runs are bit-identical on one device and
@@ -25,6 +31,7 @@ from __future__ import annotations
 import dataclasses
 import enum
 import math
+import os
 import sys
 import time as _time
 from typing import TYPE_CHECKING, Any
@@ -84,6 +91,71 @@ RESIDENT_CTRL_DTYPE = np.dtype(
 STEPS_PER_GRAPH_DEFAULT = 200
 _GRAD_WORDS = 6
 _DT_BINDING = 17
+# Debug pass timing; see the module docstring.
+TIMESTAMPS_ENV = "INUNDATION_GPU_TIMESTAMPS"
+TIMING_WARMUP_GRAPHS = 5
+# Timestamps per sequence: MoltenVK returns a zero span above 4096 (a Metal sample-buffer
+# limit), so a timed graph holds fewer steps than steps_per_graph when its ops would exceed it.
+TIMING_MAX_STAMPS = 4000
+
+
+class _NoRecord:
+    """Stands in for a sequence while counting a step's operations."""
+
+    def record(self, op: Any) -> None:
+        pass
+
+
+@dataclasses.dataclass
+class _PassTiming:
+    """GPU ticks per labelled operation, summed over full step graphs."""
+
+    labels: list[str]  # one per operation of a step, in recording order
+    graphs_seen: int = 0
+    graphs: int = 0
+    steps: int = 0
+    wall_s: float = 0.0
+    ticks: dict[str, int] = dataclasses.field(default_factory=dict[str, int])
+    span_ticks: int = 0
+
+    def add(self, stamps: list[int], steps: int, steps_per_graph: int, wall_s: float) -> None:
+        """One eval of the step graph: stamps[0] is its start, then one after each op."""
+        self.graphs_seen += 1
+        if self.graphs_seen <= TIMING_WARMUP_GRAPHS or steps != steps_per_graph:
+            return  # warm-up, or a graph that ran into a window's stop (dt = 0 steps)
+        per_step = len(self.labels)
+        deltas = np.diff(np.asarray(stamps, dtype=np.int64))
+        # deltas[0] is the ctrl upload, the last the ctrl download; the steps lie between.
+        body = deltas[1 : 1 + per_step * steps_per_graph].reshape(steps_per_graph, per_step)
+        for label, total in zip(self.labels, body.sum(axis=0).tolist(), strict=True):
+            self.ticks[label] = self.ticks.get(label, 0) + int(total)
+        self.span_ticks += int(stamps[-1] - stamps[0])
+        self.graphs += 1
+        self.steps += steps
+        self.wall_s += wall_s
+
+    def report(self) -> str:
+        if not self.steps or not self.span_ticks:
+            return (
+                f"[solver][timing] no usable step graph after warm-up ({self.graphs_seen} seen, "
+                f"{self.graphs} full, span {self.span_ticks} ticks)\n"
+            )
+        # ns per tick from the graphs' wall time: the wait for a graph is GPU-bound.
+        ns_per_tick = self.wall_s * 1e9 / self.span_ticks
+        lines = [
+            f"[solver][timing] {self.steps} steps in {self.graphs} graphs of {self.steps // self.graphs} after "
+            f"{TIMING_WARMUP_GRAPHS} warm-up graphs; wall {self.wall_s / self.steps * 1e3:.3f} "
+            f"ms/step, GPU span {self.span_ticks / self.steps:.0f} ticks/step, "
+            f"{ns_per_tick:.4g} ns/tick (calibrated from wall)"
+        ]
+        step_ticks = sum(self.ticks.values())
+        for label in dict.fromkeys(self.labels):
+            t = self.ticks[label] / self.steps
+            lines.append(
+                f"[solver][timing]   {label:<28} {t * ns_per_tick / 1e6:8.4f} ms/step "
+                f"{t:10.0f} ticks  {self.ticks[label] / step_ticks:6.1%}"
+            )
+        return "\n".join(lines) + "\n"
 
 
 class StepControlMode(enum.Enum):
@@ -198,6 +270,11 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._loss_cells = np.zeros(0, dtype=np.int64)
         # Volume [m^3] infiltrated since the start, at every snapshot of a run.
         self.infiltration_volume_snapshots: list[float] = []
+        # Debug pass timing (TIMESTAMPS_ENV); labels collect only while a step is recorded.
+        self._time_passes = os.environ.get(TIMESTAMPS_ENV, "") == "1"
+        self._labels: list[str] | None = None
+        self.pass_timing: _PassTiming | None = None
+        self._timed_steps = 0
         super().__init__(*args, **kwargs)
 
     def _build_tensors(
@@ -732,39 +809,49 @@ class SWESolverGpuResidentBatch(SWESolver):
     def _read_ctrl(self) -> None:
         self._ctrl[...] = np.asarray(self.t_ctrl.data()).view(RESIDENT_CTRL_DTYPE)
 
+    def _rec(self, seq: Any, op: Any, label: str) -> None:
+        seq.record(op)
+        if self._labels is not None:
+            self._labels.append(label)
+
     def _record_step(self, seq: kp.Sequence, use_source: bool) -> None:  # pyright: ignore[reportAttributeAccessIssue]
         flux = self._algo_flux_stage[self.deterministic]
         update = self._algo_update_stage[(self.deterministic, self.compensated)]
+        rec = self._rec
         for stage in (0, 1):
             if self.muscl:
-                seq.record(kp.OpAlgoDispatch(self._algo_gradient[stage]))
-                seq.record(self._barrier_grad)
-            seq.record(kp.OpAlgoDispatch(flux[stage]))
-            seq.record(self._barrier_flux)
+                rec(seq, kp.OpAlgoDispatch(self._algo_gradient[stage]), f"gradient {stage}")
+                rec(seq, self._barrier_grad, f"  barrier gradient {stage}")
+            rec(seq, kp.OpAlgoDispatch(flux[stage]), f"flux {stage}")
+            rec(seq, self._barrier_flux, f"  barrier flux {stage}")
             if self.n_open:
-                seq.record(kp.OpAlgoDispatch(self._algo_tally))
-                seq.record(self._barrier_tally)
-            seq.record(kp.OpAlgoDispatch(update[stage]))
-            seq.record(self._barrier_state)
+                rec(seq, kp.OpAlgoDispatch(self._algo_tally), f"open tally {stage}")
+                rec(seq, self._barrier_tally, f"  barrier tally {stage}")
+            rec(seq, kp.OpAlgoDispatch(update[stage]), f"update {stage}")
+            rec(seq, self._barrier_state, f"  barrier update {stage}")
         if use_source:
-            seq.record(
+            rec(
+                seq,
                 kp.OpAlgoDispatch(
                     self._require_source_list(),
                     _pc_source_resident(
                         self._source_count, self._dry_tol, self.compensated, self._g, self._cfl
                     ),
-                )
+                ),
+                "source",
             )
-            seq.record(self._barrier_state)
+            rec(seq, self._barrier_state, "  barrier source")
         if self._n_loss:
-            seq.record(
+            rec(
+                seq,
                 kp.OpAlgoDispatch(
                     self._algo_infiltration,
                     _pc_infiltration(self._n_loss, self._dry_tol, self.compensated),
-                )
+                ),
+                "infiltration",
             )
-            seq.record(self._barrier_infiltration)
-            seq.record(self._barrier_state)
+            rec(seq, self._barrier_infiltration, "  barrier infiltration")
+            rec(seq, self._barrier_state, "  barrier infiltration state")
         if self._n_links:
             push = _pc_links(
                 self._n_links,
@@ -775,19 +862,21 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self._cfl,
             )
             for name in ("flow", "gather", "bound"):
-                seq.record(kp.OpAlgoDispatch(self._algo_link[name], push))
-                seq.record(self._barrier_link)
-                seq.record(self._barrier_state)
+                rec(seq, kp.OpAlgoDispatch(self._algo_link[name], push), f"link {name}")
+                rec(seq, self._barrier_link, f"  barrier link {name}")
+                rec(seq, self._barrier_state, f"  barrier link {name} state")
         if self.active_set:
             self._record_dilation(seq, force=False)
-        seq.record(kp.OpAlgoDispatch(self._algo_step_control[StepControlMode.STEP]))
-        seq.record(self._barrier_dt)
+        rec(seq, kp.OpAlgoDispatch(self._algo_step_control[StepControlMode.STEP]), "step control")
+        rec(seq, self._barrier_dt, "  barrier step control")
 
     def _record_dilation(self, seq: kp.Sequence, force: bool) -> None:  # pyright: ignore[reportAttributeAccessIssue]
-        seq.record(
-            kp.OpAlgoDispatch(self._algo_block_dilate, _pc_block_dilate(self.n_blocks, force))
+        self._rec(
+            seq,
+            kp.OpAlgoDispatch(self._algo_block_dilate, _pc_block_dilate(self.n_blocks, force)),
+            "block dilate",
         )
-        seq.record(self._barrier_blocks)
+        self._rec(seq, self._barrier_blocks, "  barrier block dilate")
 
     def _record_block_setup(self, seq: kp.Sequence) -> None:  # pyright: ignore[reportAttributeAccessIssue]
         """Active-set flags for the current state (all blocks when skipping is off)."""
@@ -870,7 +959,20 @@ class SWESolverGpuResidentBatch(SWESolver):
         return seq
 
     def _record_steps(self, n_steps: int, use_source: bool) -> kp.Sequence:  # pyright: ignore[reportAttributeAccessIssue]
-        seq = self._mgr.sequence()
+        if self._time_passes:
+            # Count and name one step's operations, then size the query pool: a stamp
+            # at the start and one after every operation, the two ctrl syncs included.
+            self._labels = []
+            self._record_step(_NoRecord(), use_source)  # pyright: ignore[reportArgumentType]
+            self.pass_timing = _PassTiming(self._labels)
+            self._labels = None
+            per_step = len(self.pass_timing.labels)
+            n_steps = max(1, min(n_steps, (TIMING_MAX_STAMPS - 3) // per_step))
+            self._timed_steps = n_steps
+            ops = 2 + n_steps * per_step
+            seq = self._mgr.sequence(0, ops + 1)
+        else:
+            seq = self._mgr.sequence()
         seq.record(kp.OpTensorSyncDevice([self.t_ctrl]))
         for _ in range(n_steps):
             self._record_step(seq, use_source)
@@ -991,8 +1093,20 @@ class SWESolverGpuResidentBatch(SWESolver):
 
             while int(ctrl["now_ticks"][0]) < stop_ticks:
                 before = int(ctrl["now_ticks"][0])
-                steps_seq.eval()
-                self._read_ctrl()
+                if self.pass_timing is not None:
+                    steps_before, wall_before = int(ctrl["steps"][0]), _time.perf_counter()
+                    steps_seq.eval()
+                    wall_eval = _time.perf_counter() - wall_before
+                    self._read_ctrl()
+                    self.pass_timing.add(
+                        steps_seq.get_timestamps(),
+                        int(ctrl["steps"][0]) - steps_before,
+                        self._timed_steps,
+                        wall_eval,
+                    )
+                else:
+                    steps_seq.eval()
+                    self._read_ctrl()
                 now_ticks = int(ctrl["now_ticks"][0])
                 if now_ticks == before:
                     raise RuntimeError(
@@ -1026,6 +1140,9 @@ class SWESolverGpuResidentBatch(SWESolver):
                 capture_with_snapshot()
 
         self.steps_total += int(ctrl["steps"][0])
+        if self.pass_timing is not None:
+            sys.stdout.write(self.pass_timing.report())
+            sys.stdout.flush()
 
         if finite:
             h_final = self.download_h()
