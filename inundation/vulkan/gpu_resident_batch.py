@@ -224,6 +224,8 @@ _BLOCK_FLAG_WORDS = 3
 _BLOCK_FORCED = 2
 # Words per stretch of the tally: out (hi, lo), in (hi, lo).
 _TALLY_WORDS = 4
+# Invocations per workgroup of the tally kernel (one per open edge).
+_TALLY_WORKGROUP = 64
 _DILATE_WORKGROUP = 64
 # Per-edge words of the gather path's edge buffer (EF_WORDS in the shaders).
 _EDGE_FLUX_WORDS = 6
@@ -369,18 +371,16 @@ class SWESolverGpuResidentBatch(SWESolver):
         # Open edges: the base class's (condition, value) words, read where the
         # update kernels read the clamp mass, and each stretch's edges and tally.
         # Kompute rejects empty tensors: pad a mesh with no open edges.
-        n_stretches = len(self._open_stretches)
         sizes = [edges.size for edges in self._open_stretches]
-        self.t_open_ptr = self._mgr.tensor(
-            _f32_bits(np.r_[0, np.cumsum(sizes, dtype=np.int64)].astype(np.uint32))
-        )
         self.t_open_edge = self._mgr.tensor(
             _f32_bits(open_edges.astype(np.uint32) if self.n_open else np.zeros(1, np.uint32))
         )
+        # Running totals per open edge; download_open_volumes sums them per stretch.
         self.t_tally = self._mgr.tensor(
-            np.zeros(_TALLY_WORDS * max(n_stretches, 1), dtype=np.float32)
+            np.zeros(_TALLY_WORDS * max(self.n_open, 1), dtype=np.float32)
         )
-        self._open_extra = [self.t_open, self.t_open_ptr, self.t_open_edge, self.t_tally]
+        self._open_ptr = np.r_[0, np.cumsum(sizes, dtype=np.int64)]
+        self._open_extra = [self.t_open, self.t_open_edge, self.t_tally]
         self._flux_tensors = [
             *self._all_tensors,
             self.t_open,
@@ -520,12 +520,13 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.t_edge_flux,
                 self.t_ecL,
                 self.t_blocks,
-                self.t_open_ptr,
                 self.t_open_edge,
                 self.t_tally,
             ],
             spv["tally_resident"],
-            workgroup=(max(len(self._open_stretches), 1), 1, 1),
+            workgroup=(max(math.ceil(self.n_open / _TALLY_WORKGROUP), 1), 1, 1),
+            spec_consts=[],
+            push_consts=[uint_as_float_bits(self.n_open)],
         )
         self._barrier_tally = kp.OpComputeBarrier([self.t_tally])
 
@@ -783,11 +784,13 @@ class SWESolverGpuResidentBatch(SWESolver):
     def download_open_volumes(self) -> NDArray[np.float64]:
         """``(stretches, 2)`` volume [m^3] out of and into the mesh since the start."""
         self._mgr.sequence().record(kp.OpTensorSyncLocal([self.t_tally])).eval()
-        words = np.asarray(self.t_tally.data(), dtype=np.float64)[
-            : _TALLY_WORDS * len(self._open_stretches)
-        ]
+        words = np.asarray(self.t_tally.data(), dtype=np.float64)[: _TALLY_WORDS * self.n_open]
         pairs = words.reshape(-1, _TALLY_WORDS)
-        return np.column_stack([pairs[:, 0] + pairs[:, 1], pairs[:, 2] + pairs[:, 3]])
+        per_edge = np.column_stack([pairs[:, 0] + pairs[:, 1], pairs[:, 2] + pairs[:, 3]])
+        totals = np.zeros((len(self._open_stretches), 2), dtype=np.float64)
+        for k in range(len(self._open_stretches)):
+            totals[k] = per_edge[self._open_ptr[k] : self._open_ptr[k + 1]].sum(axis=0)
+        return totals
 
     def download_h_residual(self) -> NDArray[np.float32]:
         """Low words of the compensated depth; zero unless ``compensated`` ran."""

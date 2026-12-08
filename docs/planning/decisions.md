@@ -352,3 +352,19 @@ the soil map's saturated rate is about 6 mm/h, which a decaying rate can hold to
 and a cap cannot. A mesh without the two columns runs as before, bit for bit. Green-Ampt
 stays out: the soil map gives no suction head or moisture deficit. Design and results:
 [`37-decaying-infiltration/`](../implementation/37-decaying-infiltration/results.md).
+
+## The open-boundary tally is kept per edge and summed per stretch on the host
+
+The volume through each open stretch was summed on the GPU by one thread per stretch,
+looping over its edges: a chain of dependent read-modify-writes that took 83 % of a step
+on the Szczecin meshes and made a step cost the same on an M1 Max, a GTX 1660 and an
+RTX 2060. Each open edge now keeps its own compensated pair, and
+`download_open_volumes` adds a stretch's edges in float64 when it is read. The price is
+four words per open edge instead of per stretch, and stretch volumes that differ from
+the old ones in the ninth digit; the state of a single-mesh run is bit-identical, since
+no physics kernel reads the tally, and nothing on `main` reads it back. The two-way
+basin coupling (effort 33, not on `main`) passes these volumes between basins, so there
+the difference can reach the state at that level; its gate cases came out the same.
+Pass timing stays in the solver as a debug mode (`INUNDATION_GPU_TIMESTAMPS=1`), off by
+default and recording the same graph when off.
+Design and results: [`42-parallel-open-tally/`](../implementation/42-parallel-open-tally/results.md).

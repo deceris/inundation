@@ -780,23 +780,26 @@ void main() {
 )
 
 
-# Volume through each stretch after one flux stage, as an exact pair of float32
+# Volume through each open edge after one flux stage, as an exact pair of float32
 # words per direction: out (hi, lo), in (hi, lo). A corrector-averaged step moves
-# dt/2 of each stage's flux. One invocation per stretch sums its edges in a fixed
-# order. An inactive block's words are stale, and its cells did not update either.
+# dt/2 of each stage's flux. One invocation per open edge keeps that edge's running
+# total; the host sums a stretch's edges in float64 when it reads the volumes, so the
+# step does no serial loop over a stretch. An inactive block's words are stale, and
+# its cells did not update either.
 TALLY_RESIDENT_GLSL = (
     """\
 #version 450
 
-layout(local_size_x = 1) in;
+layout(local_size_x = 64) in;
 
 layout(set=0, binding=0) buffer DTBUF { uint  dt_buf_u[]; };
 layout(set=0, binding=1) buffer EFLUX { float ef[];       };
 layout(set=0, binding=2) buffer ECL   { int   ecL[];      };
 layout(set=0, binding=3) buffer BLKF  { uint  blk[];      };
-layout(set=0, binding=4) buffer SPTR  { uint  stretch_ptr[];  };
-layout(set=0, binding=5) buffer SEDGE { uint  stretch_edge[]; };
-layout(set=0, binding=6) buffer TALLY { float tally[];    };
+layout(set=0, binding=4) buffer SEDGE { uint  stretch_edge[]; };
+layout(set=0, binding=5) buffer TALLY { float tally[];    };
+
+layout(push_constant) uniform PC { uint num_open; } pc;
 
 const uint BLK_WORDS = 3u;
 const uint BLK_ACTIVE = 1u;
@@ -806,22 +809,20 @@ const uint EF_WORDS = 6u;
     + EFT_GLSL
     + """
 void main() {
-    uint stretch = gl_GlobalInvocationID.x;
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_open) return;
     if (dt_buf_u[0] == 0u) return;
-    float half_dt = 0.5 * uintBitsToFloat(dt_buf_u[0]);
-    for (uint k = stretch_ptr[stretch]; k < stretch_ptr[stretch + 1u]; ++k) {
-        uint e = stretch_edge[k];
-        uint cell = uint(ecL[e]);
-        if (blk[BLK_WORDS * (cell >> 8) + BLK_ACTIVE] == 0u) continue;
-        float v = half_dt * ef[EF_WORDS * e];
-        uint o = 4u * stretch + ((v < 0.0) ? 2u : 0u);
-        float s, err, hi, lo;
-        two_sum(tally[o], abs(v), s, err);
-        err += tally[o + 1u];
-        two_sum(s, err, hi, lo);
-        tally[o] = hi;
-        tally[o + 1u] = lo;
-    }
+    uint e = stretch_edge[k];
+    uint cell = uint(ecL[e]);
+    if (blk[BLK_WORDS * (cell >> 8) + BLK_ACTIVE] == 0u) return;
+    float v = 0.5 * uintBitsToFloat(dt_buf_u[0]) * ef[EF_WORDS * e];
+    uint o = 4u * k + ((v < 0.0) ? 2u : 0u);
+    float s, err, hi, lo;
+    two_sum(tally[o], abs(v), s, err);
+    err += tally[o + 1u];
+    two_sum(s, err, hi, lo);
+    tally[o] = hi;
+    tally[o + 1u] = lo;
 }
 
 """
