@@ -132,6 +132,31 @@ change.
 
 Per-suite metrics: `~/.cache/deceris/solver-snapshots/bench/{before,before-rest,after}/*/summary.json`.
 
+## On the cluster GPUs
+
+2026-12-09, the tested code with the flag on, on the two cluster nodes (NVIDIA driver,
+Linux): the same 6 min of 90 mm/h on every cell as the Mac's after figures.
+
+| Pass (ms/step) | 0.23 M GTX 1660 S | 0.23 M RTX 2060 | 0.81 M GTX 1660 S | 0.81 M RTX 2060 |
+| --- | --- | --- | --- | --- |
+| Update (both stages) | 0.606 | 0.607 | 1.595 | 1.513 |
+| Flux (both stages) | 0.303 | 0.289 | 0.966 | 0.927 |
+| Source | 0.174 | 0.141 | 0.499 | 0.415 |
+| Infiltration | 0.018 | 0.017 | 0.106 | 0.101 |
+| Links (3 passes) | 0.018 | 0.024 | 0.024 | 0.033 |
+| Open tally (both stages) | 0.010 | 0.011 | 0.015 | 0.017 |
+| Block dilate, step control | 0.006 | 0.007 | 0.006 | 0.007 |
+| Barriers | 0.004 | 0.005 | 0.004 | 0.006 |
+| **Step (ms)** | **1.138** | **1.101** | **3.215** | **3.019** |
+
+- Before this change a step on the 0.23 M mesh took about 8 ms on both cards, as on the
+  Mac (the Szczecin runs of 2026-12-08); there is no per-pass figure from before on them.
+- The barriers cost nothing here: their 0.36 to 0.41 ms is MoltenVK's.
+- The update is 50 % to 55 % of the step, the flux 26 % to 31 %, the rain source 13 % to
+  14 %. The two cards stay within 6 % of each other.
+
+Logs: `~/.cache/deceris/solver-snapshots/cluster-timing/run.log`.
+
 ## Tests
 
 Full `pytest` on the after tree: 750 passed, 15 skipped, 1 failed. The failure was
