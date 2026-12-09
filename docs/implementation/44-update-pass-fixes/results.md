@@ -1,7 +1,7 @@
 # Update Pass Fixes — Results
 
 **Status: changes 1 to 3 implemented; change 4 dropped; the long-cell pre-gather
-measured as a prototype and not built in.** Per [plan.md](plan.md), on the cluster's
+measured as a prototype here and built in by [effort 45](../45-long-cell-gather/plan.md).** Per [plan.md](plan.md), on the cluster's
 GTX 1660 SUPER, 2026-12-09. Before is `7ffee0b`, after is that commit with this change.
 
 ## Speed
@@ -102,16 +102,40 @@ Ruff is clean on the tree; pyright (strict) reports nothing in the changed sourc
 
 ## Gate suite
 
-**Not done.** `inundation.bench.report --skip-unit-tests` does not run on the cluster
-image: on both trees only `parabolic_bowl` ran (pass, every metric but the wall times
-identical before and after), and the other ten harnesses exited with an error within
-seconds, `open_boundary` with the same process abort as the tests. On the Mac the suite
-runs, but no solver run was made there in this effort. Acceptance point 3 is open.
+`inundation.bench.report --skip-unit-tests` on the M1 Max (MoltenVK), allowed by Robert
+for this check, before then after, each from a frozen copy of its tree. On the cluster
+image the harnesses do not start: the staged tree had no EA benchmark dataset.
 
-## Not measured
+| Suite | Before | After | Values compared, wall times aside |
+| --- | --- | --- | --- |
+| `dambreak` | pass | pass | 34 identical |
+| `radial_dambreak` | pass | pass | 22 identical |
+| `disconnected_water_body` | pass | pass | 94 identical |
+| `floodplain_depressions` | pass | pass | 57 identical |
+| `momentum_obstruction` | pass | pass | 30 identical |
+| `flood_propagation` | pass | pass | 67 identical |
+| `valley_flooding` | pass | pass | 177 identical |
+| `dambreak_building` | fail | fail | 116 identical |
+| `parabolic_bowl` | pass | pass | 23 identical |
+| `open_boundary` | pass | pass | 167 identical |
+| `swashes` | error | error | none: SWASHES is not installed |
 
-MoltenVK: no solver run on the Mac in this effort. The Mac's figures of effort 42 are
-not updated.
+- The same verdict in every suite, and every metric of every case the same before and
+  after. `dambreak_building` fails as in
+  [effort 40](../40-dambreak-building/results.md), case 6A at first order.
+- The suite took three runs: a 30 min limit cut the first one off after seven suites,
+  and `dambreak_building` on the after tree hung for an hour in the second (the machine
+  had been asleep; the cluster was unreachable in the same half hour) and was run again.
+
+**Speed on the Mac is not established.** The suite's median wall times, after against
+before: `floodplain_depressions` +6.9 %, `flood_propagation` +5.0 %, `dambreak` +3.5 %
+and −0.9 %, `radial_dambreak` +2.5 %, `momentum_obstruction` +2.0 %, `parabolic_bowl`
+−4.2 %, and the `open_boundary` cases between −35 % and +33 %. The two trees ran half an
+hour to two hours apart, with other sessions on the same GPU part of the time, and
+[effort 42](../42-parallel-open-tally/results.md#wall-time-of-the-small-cases) found
+differences of this size between two runs of one tree. The mid-sized cases all lean
+slower, though, so the gain measured on the NVIDIA cards may not hold on MoltenVK. An
+A/B in turn, as in effort 42, would settle it; it has not been run.
 
 ## Files
 
@@ -122,6 +146,8 @@ not updated.
   bindings.
 - `inundation/mesh/blocks.py`: `cell_row_neighbours`; its test in
   `tests/unit/test_mesh_blocks.py`.
+- Gate suite: `~/.cache/deceris/solver-snapshots/gates44/` (`gates.log`, `out/`,
+  `compare.py`).
 - Logs: `~/.cache/deceris/solver-snapshots/update-fixes/verify.log` (physics, timings,
   dry run, long cells, tests) and `verify-rtx.log`; the jobs are in `verify.sh` to
   `verify3.sh`, the driver is `verify_run.py`, the prototype `apply_long.py`.
