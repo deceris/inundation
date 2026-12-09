@@ -16,8 +16,11 @@ Results are the same as with skipping off (``active_set = False``).
 Pass timing (debug): with ``INUNDATION_GPU_TIMESTAMPS=1`` in the environment the step
 graph latches a GPU timestamp after every recorded operation, and each run prints
 the GPU time per pass and per barrier, averaged over the full graphs after the
-first ``TIMING_WARMUP_GRAPHS``. Unset (the default), no query pool is created and
-the recorded graph is the same as without this code.
+first ``TIMING_WARMUP_GRAPHS``. A timed graph holds at most ``TIMING_MAX_STAMPS``
+timestamps, so it can hold fewer steps than ``steps_per_graph``: the state is the same,
+the wall time per step is of the shorter graphs, and the report says so. Unset (the
+default), no query pool is created and the recorded graph is the same as without this
+code.
 
 Deterministic accumulation (``deterministic``, on by default): fluxes and CFL
 terms are written per edge and summed per cell in a fixed order instead of by
@@ -63,6 +66,7 @@ from ..tuning import (
     ticks_to_seconds,
     uint_as_float_bits,
 )
+from .shaders.resident import TALLY_WORKGROUP
 from .solver import SWESolver, _pc_cfl_accum, _pc_cfl_reduce, _pc_flux, _pc_update
 
 if TYPE_CHECKING:
@@ -102,8 +106,11 @@ TIMING_MAX_STAMPS = 4000
 class _NoRecord:
     """Stands in for a sequence while counting a step's operations."""
 
+    def __init__(self) -> None:
+        self.count = 0
+
     def record(self, op: Any) -> None:
-        pass
+        self.count += 1
 
 
 @dataclasses.dataclass
@@ -111,7 +118,9 @@ class _PassTiming:
     """GPU ticks per labelled operation, summed over full step graphs."""
 
     labels: list[str]  # one per operation of a step, in recording order
+    run_steps_per_graph: int = 0  # steps a graph holds with timing off; 0 = not known
     graphs_seen: int = 0
+    wrapped: int = 0  # graphs dropped because the timestamp counter ran backwards
     graphs: int = 0
     steps: int = 0
     wall_s: float = 0.0
@@ -124,12 +133,22 @@ class _PassTiming:
         if self.graphs_seen <= TIMING_WARMUP_GRAPHS or steps != steps_per_graph:
             return  # warm-up, or a graph that ran into a window's stop (dt = 0 steps)
         per_step = len(self.labels)
-        deltas = np.diff(np.asarray(stamps, dtype=np.int64))
+        if len(stamps) != 3 + per_step * steps_per_graph:
+            raise RuntimeError(
+                f"pass timing: {len(stamps)} timestamps for {steps_per_graph} steps of {per_step} "
+                "labelled operations; an operation was recorded without a label"
+            )
+        ticks = np.asarray(stamps, dtype=np.uint64)
+        if (ticks[1:] < ticks[:-1]).any():
+            # A counter of fewer than 64 valid bits wrapped inside this graph.
+            self.wrapped += 1
+            return
+        deltas = (ticks[1:] - ticks[:-1]).astype(np.int64)
         # deltas[0] is the ctrl upload, the last the ctrl download; the steps lie between.
         body = deltas[1 : 1 + per_step * steps_per_graph].reshape(steps_per_graph, per_step)
         for label, total in zip(self.labels, body.sum(axis=0).tolist(), strict=True):
             self.ticks[label] = self.ticks.get(label, 0) + int(total)
-        self.span_ticks += int(stamps[-1] - stamps[0])
+        self.span_ticks += int(ticks[-1] - ticks[0])
         self.graphs += 1
         self.steps += steps
         self.wall_s += wall_s
@@ -138,9 +157,12 @@ class _PassTiming:
         if not self.steps or not self.span_ticks:
             return (
                 f"[solver][timing] no usable step graph after warm-up ({self.graphs_seen} seen, "
-                f"{self.graphs} full, span {self.span_ticks} ticks)\n"
+                f"{self.graphs} full, {self.wrapped} with a wrapped counter, span "
+                f"{self.span_ticks} ticks)\n"
             )
-        # ns per tick from the graphs' wall time: the wait for a graph is GPU-bound.
+        # ns per tick from the graphs' wall time: Kompute does not expose the device's
+        # timestampPeriod. The wall time holds the host's submit and wait as well, so the
+        # ms figures are upper bounds; the shares and the tick counts do not depend on it.
         ns_per_tick = self.wall_s * 1e9 / self.span_ticks
         lines = [
             f"[solver][timing] {self.steps} steps in {self.graphs} graphs of {self.steps // self.graphs} after "
@@ -148,6 +170,18 @@ class _PassTiming:
             f"ms/step, GPU span {self.span_ticks / self.steps:.0f} ticks/step, "
             f"{ns_per_tick:.4g} ns/tick (calibrated from wall)"
         ]
+        timed = self.steps // self.graphs
+        if self.run_steps_per_graph and timed != self.run_steps_per_graph:
+            lines.append(
+                f"[solver][timing] note: a timed graph holds {timed} steps, a run without timing "
+                f"{self.run_steps_per_graph} (at most {TIMING_MAX_STAMPS} timestamps per graph); "
+                "wall ms/step is of the timed graphs"
+            )
+        if self.wrapped:
+            lines.append(
+                f"[solver][timing] note: {self.wrapped} graphs left out, their timestamp "
+                "counter wrapped"
+            )
         step_ticks = sum(self.ticks.values())
         for label in dict.fromkeys(self.labels):
             t = self.ticks[label] / self.steps
@@ -224,8 +258,6 @@ _BLOCK_FLAG_WORDS = 3
 _BLOCK_FORCED = 2
 # Words per stretch of the tally: out (hi, lo), in (hi, lo).
 _TALLY_WORDS = 4
-# Invocations per workgroup of the tally kernel (one per open edge).
-_TALLY_WORKGROUP = 64
 _DILATE_WORKGROUP = 64
 # Per-edge words of the gather path's edge buffer (EF_WORDS in the shaders).
 _EDGE_FLUX_WORDS = 6
@@ -524,7 +556,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.t_tally,
             ],
             spv["tally_resident"],
-            workgroup=(max(math.ceil(self.n_open / _TALLY_WORKGROUP), 1), 1, 1),
+            workgroup=(max(math.ceil(self.n_open / TALLY_WORKGROUP), 1), 1, 1),
             spec_consts=[],
             push_consts=[uint_as_float_bits(self.n_open)],
         )
@@ -966,8 +998,14 @@ class SWESolverGpuResidentBatch(SWESolver):
             # Count and name one step's operations, then size the query pool: a stamp
             # at the start and one after every operation, the two ctrl syncs included.
             self._labels = []
-            self._record_step(_NoRecord(), use_source)  # pyright: ignore[reportArgumentType]
-            self.pass_timing = _PassTiming(self._labels)
+            probe = _NoRecord()
+            self._record_step(probe, use_source)  # pyright: ignore[reportArgumentType]
+            if probe.count != len(self._labels):
+                raise RuntimeError(
+                    f"pass timing: a step records {probe.count} operations but {len(self._labels)} "
+                    "are labelled; record every operation of a step through _rec"
+                )
+            self.pass_timing = _PassTiming(self._labels, run_steps_per_graph=n_steps)
             self._labels = None
             per_step = len(self.pass_timing.labels)
             n_steps = max(1, min(n_steps, (TIMING_MAX_STAMPS - 3) // per_step))

@@ -14,6 +14,7 @@ import pytest
 
 from inundation.bench.open_boundary import Channel, _write_mesh
 from inundation.tuning import OPEN_INFLOW
+from inundation.vulkan.shaders.resident import TALLY_WORKGROUP
 from inundation.workflow import (
     FreeOutflow,
     Inflow,
@@ -62,15 +63,16 @@ def _workflow(
     open_boundaries: bool = True,
     initial_depth: float | NDArray[np.float64] | None = None,
     initial_velocity: float = 0.0,
+    channel: Channel | None = None,
     **config: Any,
 ) -> SWEWorkflow:
-    channel = _channel()
-    path = tmp_path / "channel.parquet"
+    channel = channel or _channel()
+    path = tmp_path / f"channel-{channel.cells}x{channel.across}.parquet"
     if not path.exists():
         _write_mesh(channel, path)
     state: dict[str, object] | None = None
     if initial_depth is not None:
-        depth = np.broadcast_to(initial_depth, (CELLS * ACROSS,)).astype(np.float32)
+        depth = np.broadcast_to(initial_depth, (channel.cells * channel.across,)).astype(np.float32)
         zeros = np.zeros(depth.size, dtype=np.float32)
         state = {"h": depth, "hu": initial_velocity * depth, "hv": zeros}
     workflow = SWEWorkflow(
@@ -138,6 +140,35 @@ def test_volumes_line_up_with_the_snapshots(tmp_path: Path, backend: str) -> Non
     for k in np.flatnonzero(times == 12.0):
         assert volumes[k, 1] == pytest.approx(50.0 * 12.0, rel=1e-6)
     assert volumes[-1, 1] == pytest.approx(50.0 * 12.0 + 20.0 * 8.0, rel=1e-6)
+
+
+def test_a_stretch_wider_than_a_tally_workgroup_counts_every_edge(tmp_path: Path) -> None:
+    # 150 edges per end: three tally workgroups a stretch, the last one part filled, and
+    # the second stretch starting in the middle of a workgroup.
+    across = 150
+    assert across > 2 * TALLY_WORKGROUP
+    assert across % TALLY_WORKGROUP
+    wide = Channel(LENGTH_M, 40, WIDTH_M, _bed, across=across)
+    phases = [_phase(Inflow(50.0, SLOPE), NormalDepth(SLOPE), 120.0)]
+    initial = 0.5 * LENGTH_M * WIDTH_M
+    resident = _workflow(tmp_path, channel=wide, initial_depth=0.5)
+    result = resident.run(phases)
+    assert resident.solver.n_open == 2 * across
+    went_in = result.boundary_volumes_m3["up"][-1, 1]
+    went_out = result.boundary_volumes_m3["down"][-1, 0]
+    assert went_in == pytest.approx(50.0 * 120.0, rel=1e-6)
+    assert went_out > 1000.0
+    assert result.boundary_volumes_m3["up"][-1, 0] == 0.0
+    assert result.boundary_volumes_m3["down"][-1, 1] == 0.0
+    # The tally closes the balance, so no edge of either stretch is left out.
+    assert result.volume_final_m3 == pytest.approx(initial + went_in - went_out, rel=1e-6)
+    totals = resident.solver.download_open_volumes()
+    assert totals.shape == (2, 2)
+    assert totals.tolist() == [[0.0, went_in], [went_out, 0.0]]
+    reference = _workflow(tmp_path, channel=wide, initial_depth=0.5, solver_impl="baseline").run(
+        phases
+    )
+    assert reference.boundary_volumes_m3["down"][-1, 0] == pytest.approx(went_out, rel=1e-2)
 
 
 @BACKENDS

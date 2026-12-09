@@ -786,12 +786,15 @@ void main() {
 # total; the host sums a stretch's edges in float64 when it reads the volumes, so the
 # step does no serial loop over a stretch. An inactive block's words are stale, and
 # its cells did not update either.
+# Invocations per workgroup; the host sizes the dispatch from the same number.
+TALLY_WORKGROUP = 64
 TALLY_RESIDENT_GLSL = (
-    """\
+    f"""\
 #version 450
 
-layout(local_size_x = 64) in;
-
+layout(local_size_x = {TALLY_WORKGROUP}) in;
+"""
+    + """
 layout(set=0, binding=0) buffer DTBUF { uint  dt_buf_u[]; };
 layout(set=0, binding=1) buffer EFLUX { float ef[];       };
 layout(set=0, binding=2) buffer ECL   { int   ecL[];      };

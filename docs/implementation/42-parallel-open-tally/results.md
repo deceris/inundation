@@ -166,6 +166,22 @@ macOS discarding the command buffer after another process's GPU fault. Rerun in
 turn with the before tree, it passed 3 of 3 times on each (22 s each). Ruff and pyright
 (strict) are clean on the changed files.
 
+Added after review, `tests/unit/test_gpu_pass_timing.py` (8) and one in
+`test_gpu_open_boundaries.py`:
+
+- The timing bookkeeping on made-up timestamps: ticks per label, warm-up and short
+  graphs left out, a wrapped counter dropping its graph, timestamps above 2^63, a
+  timestamp count that does not match the labels refused, the note for a shorter graph.
+- On the GPU: a run with the flag on has the same `h_final`, volumes and step count as
+  one without, and reports every pass; an operation recorded without a label is refused.
+- A channel 150 edges wide, so each stretch spans three tally workgroups and the second
+  starts inside one: inflow to 1e-6, the balance closed by the tally to 1e-6,
+  `download_open_volumes` equal to the last snapshot. With half the workgroups
+  dispatched the balance is off by 1.4 % and the test fails.
+
+The shader's workgroup size and the host's dispatch now come from one constant
+(`TALLY_WORKGROUP`); the kernel's source text is unchanged, so the figures above stand.
+
 ## On `main`
 
 The two commits were moved from `8b82777` onto `origin/main` (`ac6a400`), which differs

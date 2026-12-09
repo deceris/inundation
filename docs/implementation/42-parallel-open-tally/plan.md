@@ -18,13 +18,27 @@ chain, so it scales with the boundary edges (5 764 edges: 3.4 ms per stage; 11 6
 
 `INUNDATION_GPU_TIMESTAMPS=1` makes `gpu_resident_batch` record its step graph with a
 Kompute timestamp pool: a GPU timestamp after every operation, each operation labelled
-(`flux 0`, `barrier flux 0`, ...; barriers indented under their pass). Each `run()` prints, per label, the GPU time per
-step averaged over full graphs after `TIMING_WARMUP_GRAPHS` (5) warm-up graphs. Ticks
-are converted with a ns-per-tick figure calibrated from the graphs' wall time and
-printed with it. MoltenVK returns a zero span above 4 096 timestamps per pool, so a
-timed graph holds at most `TIMING_MAX_STAMPS` (4 000) operations, i.e. fewer steps than
-`steps_per_graph`. Unset, no pool is created and the same operations are recorded in
-the same order.
+(`flux 0`, `barrier flux 0`, ...; barriers indented under their pass). Each `run()`
+prints, per label, the GPU time per step averaged over full graphs after
+`TIMING_WARMUP_GRAPHS` (5) warm-up graphs. Unset, no pool is created and the same
+operations are recorded in the same order.
+
+Limits of the mode, all stated in its report:
+
+- Timestamps are matched to labels by position, so every operation of a step has to be
+  recorded through `_rec`. A step whose recorded operations and labels differ in number
+  is refused when the graph is built, and a graph whose timestamp count does not match
+  when it is read.
+- MoltenVK returns a zero span above 4 096 timestamps per pool, so a timed graph holds
+  at most `TIMING_MAX_STAMPS` (4 000) operations: 133 steps on the Szczecin meshes
+  against 200 without timing, fewer with MUSCL. The state is the same; the wall time per
+  step is that of the shorter graphs, and the report prints both step counts.
+- Ticks become milliseconds with a ns-per-tick figure calibrated from the graphs' wall
+  time, because Kompute does not expose the device's `timestampPeriod`. The wall time
+  includes the host's submit and wait, so the milliseconds are upper bounds (0.1 % to
+  0.4 % high on the NVIDIA cards, whose tick is 1 ns); the shares do not depend on it.
+- A device whose counter has fewer than 64 valid bits can wrap inside a graph. Such a
+  graph is left out of the averages and counted in the report.
 
 ## Change
 
