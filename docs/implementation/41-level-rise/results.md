@@ -2,13 +2,16 @@
 
 **Status: implemented.** `PolygonSource` and `run_level_rise` as designed
 in [plan.md](plan.md). Figures are from MoltenVK on the local M1 Max, on the working tree
-over `0667f1a`, except the Świnoujście run below.
+over `0667f1a`, except the Świnoujście run below. That tree still held the two-way basin
+coupling, which `main` has since dropped. The coupling had also made a fresh solver run
+start at its `t_start`; without it a fresh run starts at zero, so the driver now counts
+the solver's clock from the start of each call. With that, the tests pass on `ac6a400`.
 
 ## What was built
 
 - `PolygonSource` and `select_cells_in_rings` in `inundation/workflow.py`;
-  `SimulationPhase.sources` takes either kind, in `SWEWorkflow.run` and in the coupling
-  driver alike.
+  `SimulationPhase.sources` takes either kind, in `SWEWorkflow.run` and in
+  `inflow_phases` alike.
 - `inundation/level_rise.py`: `LevelRiseConfig`, `run_level_rise`, `LevelRiseResult`,
   `read_frames`, `restart_state`.
 - `SWEWorkflow.initial_depth`: the depth a run starts from, which the driver needs

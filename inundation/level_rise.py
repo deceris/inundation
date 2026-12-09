@@ -194,8 +194,6 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     if geom is None or solver is None or perm is None or h_start is None:
         raise RuntimeError("Workflow not prepared. Call prepare() first.")
     run_config = workflow.config
-    if run_config.border_segments is not None:
-        raise ValueError("a level-rise run takes one mesh, not a basin of a coupled run")
 
     area = geom.area.astype(np.float64)
     valid = geom.area > run_config.area_tol
@@ -358,6 +356,9 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     frame_depth = depth
     next_level = next_level_above(level)
     first_window = True
+    # The solver's clock starts at zero on a run's first window, so a continued run
+    # keeps it apart from the run's time.
+    t_origin = t_now
     stop_reason = ""
 
     while not stop_reason:
@@ -370,14 +371,14 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         t_end = t_now + window_s
         try:
             solver.run(
-                t_end=t_end,
+                t_end=t_end - t_origin,
                 output_interval_s=window_s,
                 dt_max=run_config.dt_max,
                 dt_init=run_config.dt_init,
                 progress=False,
                 source_rate=source_rate,
                 resume=not first_window,
-                t_start=t_now,
+                t_start=t_now - t_origin,
                 cfl_interval=run_config.cfl_interval,
             )
         except RuntimeError:
