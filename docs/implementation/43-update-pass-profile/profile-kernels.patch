@@ -1,0 +1,548 @@
+diff -ru --exclude __pycache__ inundation/mesh/geometry.py inundation/mesh/geometry.py
+--- inundation/mesh/geometry.py	2026-12-09 09:45:58.608836676 +0100
++++ inundation/mesh/geometry.py	2026-12-09 09:59:19.000000000 +0100
+@@ -602,6 +602,11 @@
+ 
+     _log(f"starting: N={N} cells")
+     perm = hilbert_permutation(geom.centroid, hilbert_p=hilbert_p)
++    if 'm_degsort' in frozenset(filter(None, __import__("os").environ.get("INUNDATION_PROFILE", "").split(","))):
++        _deg = np.diff(geom.cell_edge_ptr)[perm].astype(np.int64)
++        _key = (np.arange(N, dtype=np.int64) // 256) * 4096 + np.minimum(_deg, 4095)
++        perm = perm[np.argsort(_key, kind='stable')].astype(np.int32)
++        _log('m_degsort: cells of each 256-block ordered by edge count')
+     _log(f"hilbert_permutation done in {time.perf_counter() - _t_stage:.1f}s")
+ 
+     inv_perm = np.empty(N, dtype=np.int32)
+diff -ru --exclude __pycache__ inundation/vulkan/gpu_resident_batch.py inundation/vulkan/gpu_resident_batch.py
+--- inundation/vulkan/gpu_resident_batch.py	2026-12-09 09:45:58.610261927 +0100
++++ inundation/vulkan/gpu_resident_batch.py	2026-12-09 10:39:23.293345923 +0100
+@@ -228,7 +228,8 @@
+ _TALLY_WORKGROUP = 64
+ _DILATE_WORKGROUP = 64
+ # Per-edge words of the gather path's edge buffer (EF_WORDS in the shaders).
+-_EDGE_FLUX_WORDS = 6
++_MEM = frozenset(filter(None, __import__("os").environ.get("INUNDATION_PROFILE", "").split(",")))
++_EDGE_FLUX_WORDS = 8 if 'm_ef8' in _MEM else 6
+ # Per-link words of a step's volume and of the tally (LQ_WORDS, LT_WORDS).
+ _LINK_FLOW_WORDS = 3
+ _LINK_TALLY_WORDS = 8
+@@ -344,11 +345,33 @@
+ 
+         # Gather path: per-edge results, per-cell CSR in the sorted edge order,
+         # and the per-cell marks of live edges.
+-        self.t_edge_flux = self._mgr.tensor(np.zeros(_EDGE_FLUX_WORDS * self.E, dtype=np.float32))
++        _cidx = remap_cell_edges(geom.cell_edge_idx_signed, order)
++        _ef_words = _EDGE_FLUX_WORDS * self.E
++        if _MEM & {'m_slots', 'm_egeo', 'm_nbr', 'x_fused', 's_nbr', 'u_nbr'}:
++            _ef_words = max(_ef_words, 4 * _cidx.size) if 'm_slots' in _MEM else _ef_words
++            _eslot = np.full(2 * self.E, 0, dtype=np.uint32)
++            _eslot[2 * (_cidx >> 1).astype(np.int64) + (_cidx & 1)] = np.arange(_cidx.size, dtype=np.uint32)
++            self.t_eslot = self._mgr.tensor(_f32_bits(_eslot))
++            _ecl = np.asarray(self.t_ecL.data()).view(np.int32).copy()
++            _ecr = np.asarray(self.t_ecR.data()).view(np.int32).copy()
++            _eg = np.zeros((self.E, 8), dtype=np.uint32)
++            _eg[:, 0] = _ecl.view(np.uint32)
++            _eg[:, 1] = _ecr.view(np.uint32)
++            _eg[:, 2] = np.asarray(sorted_geom.edge_nx, dtype=np.float32).view(np.uint32)
++            _eg[:, 3] = np.asarray(sorted_geom.edge_ny, dtype=np.float32).view(np.uint32)
++            _eg[:, 4] = np.asarray(sorted_geom.edge_len, dtype=np.float32).view(np.uint32)
++            _eg[:, 5] = np.asarray(sorted_geom.edge_dzL, dtype=np.float32).view(np.uint32)
++            _eg[:, 6] = np.asarray(sorted_geom.edge_dzR, dtype=np.float32).view(np.uint32)
++            self.t_egeo = self._mgr.tensor(_f32_bits(_eg.ravel()))
++            _e = (_cidx >> 1).astype(np.int64)
++            _nbr = np.where((_cidx & 1) != 0, _ecl[_e], _ecr[_e]).astype(np.int32)
++            self.t_nbr = self._mgr.tensor(_nbr.view(np.float32))
++            self.t_slen = self._mgr.tensor(np.asarray(sorted_geom.edge_len, dtype=np.float32)[_e].copy())
++            self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_slen])).eval()
++            self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_eslot, self.t_egeo, self.t_nbr])).eval()
++        self.t_edge_flux = self._mgr.tensor(np.zeros(_ef_words, dtype=np.float32))
+         self.t_cell_edge_ptr = self._mgr.tensor(_f32_bits(geom.cell_edge_ptr.astype(np.uint32)))
+-        self.t_cell_edge_idx = self._mgr.tensor(
+-            _f32_bits(remap_cell_edges(geom.cell_edge_idx_signed, order))
+-        )
++        self.t_cell_edge_idx = self._mgr.tensor(_f32_bits(_cidx))
+         self.t_touched = self._mgr.tensor(_f32_bits(np.zeros(self.N, dtype=np.uint32)))
+         self._gather_extra = [
+             self.t_edge_flux,
+@@ -388,6 +411,11 @@
+             *self._gather_extra,
+             *self._comp_extra,
+         ]
++        self._flux_gather_tensors = [*self._flux_tensors, self.t_eslot, self.t_egeo] if _MEM & {'m_slots', 'm_egeo', 'm_nbr'} else self._flux_tensors
++        if _MEM & {'m_nbr', 'x_fused', 'u_nbr'}:
++            self._active_tensors = [*self._active_tensors, self.t_nbr]
++        if 'x_fused' in _MEM:
++            self._active_tensors = [*self._active_tensors, self.t_open]
+         self._muscl_tensors: list[Any] = []
+         if self.muscl:
+             offsets = edge_midpoint_offsets(geom)[order]
+@@ -421,7 +449,7 @@
+         self._algo_flux_stage = {
+             gather: [
+                 self._mgr.algorithm(
+-                    self._flux_tensors,
++                    self._flux_gather_tensors if gather else self._flux_tensors,
+                     spv["flux_resident_gather" if gather else "flux_resident"],
+                     workgroup=wg_e,
+                     spec_consts=[],
+@@ -825,6 +853,13 @@
+             if self.muscl:
+                 rec(seq, kp.OpAlgoDispatch(self._algo_gradient[stage]), f"gradient {stage}")
+                 rec(seq, self._barrier_grad, f"  barrier gradient {stage}")
++            if 'x_fused' in _MEM:
++                rec(seq, kp.OpAlgoDispatch(update[stage]), f"update {stage}")
++                rec(seq, self._barrier_state, f"  barrier update {stage}")
++                if self.n_open:
++                    rec(seq, kp.OpAlgoDispatch(self._algo_tally), f"open tally {stage}")
++                    rec(seq, self._barrier_tally, f"  barrier tally {stage}")
++                continue
+             rec(seq, kp.OpAlgoDispatch(flux[stage]), f"flux {stage}")
+             rec(seq, self._barrier_flux, f"  barrier flux {stage}")
+             if self.n_open:
+@@ -908,6 +943,8 @@
+                 self.t_cell_edge_ptr,
+                 self.t_cell_edge_idx,
+             ]
++            if 's_nbr' in _MEM:
++                tensors = [*tensors, self.t_nbr, self.t_slen]
+             self._algo_source_list = self._mgr.algorithm(
+                 tensors,
+                 self._source_list_spv,
+diff -ru --exclude __pycache__ inundation/vulkan/shaders/resident.py inundation/vulkan/shaders/resident.py
+--- inundation/vulkan/shaders/resident.py	2026-12-09 09:45:58.611692303 +0100
++++ inundation/vulkan/shaders/resident.py	2026-12-09 10:39:23.291904136 +0100
+@@ -49,6 +49,10 @@
+     OPEN_GHOST_GLSL,
+ )
+ 
++_MEM = frozenset(filter(None, __import__("os").environ.get("INUNDATION_PROFILE", "").split(",")))
++_EFW = 8 if 'm_ef8' in _MEM else 6
++_SLOTS = 'm_slots' in _MEM
++
+ # Bindings 0-18 shared by every resident kernel. dt is declared as uint words.
+ _BINDINGS = """\
+ layout(set=0, binding=0)  buffer H      { float h[];      };
+@@ -104,9 +108,9 @@
+ 
+ // Per-edge words: mass flux; left momentum x, y; right momentum x, y (they
+ // differ by the hydrostatic correction); corrector CFL wave-speed term.
+-const uint EF_WORDS = 6u;
++const uint EF_WORDS = EFWu;
+ const uint EF_CFL = 5u;
+-"""
++""".replace('EFW', str(_EFW))
+ 
+ _FLUX_GHOST_ATOMIC = """\
+     if (cR < 0) {
+@@ -145,6 +149,11 @@
+         return;
+     }
+ """
++if _SLOTS:
++    _FLUX_GHOST_GATHER = _FLUX_GHOST_GATHER.replace(
++        'for (uint w = 0u; w < EF_WORDS; ++w) { ef[EF_WORDS * eid + w] = 0.0; }',
++        'for (uint w = 0u; w < 4u; ++w) { ef[4u * eslot[2u * eid] + w] = 0.0; }',
++    )
+ 
+ _FLUX_MASS_ATOMIC = """\
+     // A wall passes no mass (see FLUX_GLSL).
+@@ -175,6 +184,22 @@
+     ef[o + 4u] = Fhv * len + SR_g * ny_ * len;
+ """
+ 
++if _SLOTS:
++    _FLUX_ACCUM_GATHER = """\
++    touched[cL] = 1u;
++    if (cR >= 0) { touched[cR] = 1u; }
++    uint oL = 4u * eslot[2u * eid];
++    ef[oL]      = Fh  * len;
++    ef[oL + 1u] = Fhu * len + SL_g * nx_ * len;
++    ef[oL + 2u] = Fhv * len + SL_g * ny_ * len;
++    uint oR = 4u * eslot[2u * eid + 1u];
++    if (cR >= 0) {
++        ef[oR]      = -(Fh  * len);
++        ef[oR + 1u] = -(Fhu * len + SR_g * nx_ * len);
++        ef[oR + 2u] = -(Fhv * len + SR_g * ny_ * len);
++    }
++"""
++
+ _FLUX_CFL_ATOMIC = """\
+         atomicAdd(cfl_scratch[cL], contrib);
+         if (cR >= 0) { atomicAdd(cfl_scratch[cR], contrib); }
+@@ -183,6 +208,14 @@
+ _FLUX_CFL_GATHER = """\
+         ef[EF_WORDS * eid + EF_CFL] = contrib;
+ """
++if _SLOTS:
++    _FLUX_CFL_GATHER = """\
++        ef[oL + 3u] = contrib;
++        if (cR >= 0) { ef[oR + 3u] = contrib; }
++"""
++    _GATHER_BINDINGS_FLUX = _GATHER_BINDINGS + 'layout(set=0, binding=30) buffer ESLOT { uint eslot[]; };\n'
++else:
++    _GATHER_BINDINGS_FLUX = _GATHER_BINDINGS
+ 
+ 
+ # Linear reconstruction (``muscl`` on the solver), see
+@@ -251,7 +284,7 @@
+         + "\nlayout(local_size_x = 256) in;\n\n"
+         + _BINDINGS
+         + _ACTIVE_BINDINGS
+-        + (_GATHER_BINDINGS + OPEN_BINDINGS if gather else "")
++        + (_GATHER_BINDINGS_FLUX + OPEN_BINDINGS if gather else "")
+         + (_MUSCL_BINDINGS if muscl else "")
+         + """
+ layout(push_constant) uniform PC {
+@@ -512,6 +545,117 @@
+         if (pc.stage > 0.5) { lam += ef[o + EF_CFL]; }
+     }
+ """
++if _SLOTS:
++    _UPDATE_SUM_GATHER = """\
++    float sdh = 0.0, sdhu = 0.0, sdhv = 0.0, lam = 0.0;
++    uint kend = cptr[i];
++    if (touched[i] != 0u) {
++        touched[i] = 0u;
++        kend = cptr[i + 1u];
++    }
++    bool own_dry = hi < pc.dry_tol;
++    for (uint k = cptr[i]; k < kend; ++k) {
++        if (own_dry) {
++            NBLOAD
++            if (nb == -1) continue;
++            if (nb >= 0) {
++                bool pred = pc.stage > 0.5 && block_active(block_of(uint(nb)));
++                if ((pred ? h1[nb] : h[nb]) < pc.dry_tol) continue;
++            }
++        }
++        uint o = 4u * k;
++        sdh  += ef[o];
++        sdhu += ef[o + 1u];
++        sdhv += ef[o + 2u];
++        if (pc.stage > 0.5) { lam += ef[o + 3u]; }
++    }
++""".replace(
++        'NBLOAD',
++        'int nb = nbr[k];' if 'm_nbr' in _MEM else
++        'uint s = cidx[k]; uint e = s >> 1; int nb = ((s & 1u) != 0u) ? ecL[e] : ecR[e];',
++    )
++
++if 'x_fused' in _MEM:
++    _UPDATE_SUM_GATHER = """\
++    float sdh = 0.0, sdhu = 0.0, sdhv = 0.0, lam = 0.0;
++    uint kend = cptr[i + 1u];
++    for (uint k = cptr[i]; k < kend; ++k) {
++        uint s = cidx[k];
++        uint e = s >> 1;
++        bool right = (s & 1u) != 0u;
++        int cL = right ? ecL[e] : int(i);
++        int cR = right ? int(i) : ecR[e];
++        float nx_ = enx[e];
++        float ny_ = eny[e];
++        float len = elen[e];
++        float hL, huL, hvL, hR, huR, hvR;
++        if (right) {
++            load_state(cL, hL, huL, hvL);
++            hR = hi; huR = hui; hvR = hvi;
++        } else {
++            hL = hi; huL = hui; hvL = hvi;
++            if (cR == -1) {
++                hR  = hL;
++                huR = huL - 2.0 * (huL * nx_ + hvL * ny_) * nx_;
++                hvR = hvL - 2.0 * (huL * nx_ + hvL * ny_) * ny_;
++            } else if (cR < 0) {
++                open_ghost(cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
++            } else {
++                load_state(cR, hR, huR, hvR);
++            }
++        }
++        if (hL < pc.dry_tol && hR < pc.dry_tol && !open_forced(cR)) {
++            if (cR < -1) { ef[EF_WORDS * e] = 0.0; }
++            continue;
++        }
++        float dzL = edz[2u * e];
++        float dzR = edz[2u * e + 1u];
++        float hLs, hqnL, hqtL, hRs, hqnR, hqtR;
++        face_states(hL, huL, hvL, dzL, hR, huR, hvR, dzR, nx_, ny_,
++                    hLs, hqnL, hqtL, hRs, hqnR, hqtR);
++        float Fh, Fhn, Fht, Smax;
++        hllc(hLs, hqnL, hqtL, hRs, hqnR, hqtR, Fh, Fhn, Fht, Smax);
++""" + OPEN_FLUX_MASS_GLSL + """\
++        float Fhu = Fhn * nx_ - Fht * ny_;
++        float Fhv = Fhn * ny_ + Fht * nx_;
++        float SL_g = 0.5 * pc.g * (hL * hL - hLs * hLs);
++        float SR_g = 0.5 * pc.g * (hR * hR - hRs * hRs);
++        if (right) {
++            sdh  -= Fh  * len;
++            sdhu -= Fhu * len + SR_g * nx_ * len;
++            sdhv -= Fhv * len + SR_g * ny_ * len;
++        } else {
++            sdh  += Fh  * len;
++            sdhu += Fhu * len + SL_g * nx_ * len;
++            sdhv += Fhv * len + SL_g * ny_ * len;
++            if (cR < -1) { ef[EF_WORDS * e] = Fh * len; }
++        }
++        if (pc.stage > 0.5) { lam += Smax * len; }
++    }
++"""
++    from .flux import _FILM_CONST_GLSL as _FC
++
++    _FUSED_PRELUDE = (
++        OPEN_BINDINGS.replace("binding=19", "binding=31")
++        + HLLC_GLSL.replace(_FC, "", 1)
++        + OPEN_GHOST_GLSL
++        + """\
++void load_state(int c, out float h_, out float hu_, out float hv_) {
++    if (pc.stage > 0.5 && block_active(block_of(uint(c)))) {
++        h_  = h1[c];
++        hu_ = hu1[c];
++        hv_ = hv1[c];
++    } else {
++        h_  = h[c];
++        hu_ = hu[c];
++        hv_ = hv[c];
++    }
++}
++
++"""
++    )
++else:
++    _FUSED_PRELUDE = ""
+ 
+ 
+ # Compensated depth (``compensated`` on the solver): the depth of a cell is the
+@@ -575,6 +719,7 @@
+         + _ACTIVE_BINDINGS
+         + (_GATHER_BINDINGS if gather else "")
+         + (_COMP_BINDINGS if compensated else "")
++        + ('layout(set=0, binding=30) buffer NBR { int nbr[]; };\n' if _MEM & {'m_nbr', 'u_nbr'} else '')
+         + """\
+ layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
+ 
+@@ -591,6 +736,7 @@
+ """
+         + FILM_DRAG_GLSL
+         + (EFT_GLSL if compensated else "")
++        + (_FUSED_PRELUDE if gather else "")
+         + """
+ void main() {
+     uint i = gl_GlobalInvocationID.x;
+@@ -803,9 +949,9 @@
+ 
+ const uint BLK_WORDS = 3u;
+ const uint BLK_ACTIVE = 1u;
+-const uint EF_WORDS = 6u;
++const uint EF_WORDS = EFWu;
+ 
+-"""
++""".replace('EFW', str(_EFW))
+     + EFT_GLSL
+     + """
+ void main() {
+@@ -1439,6 +1585,206 @@
+ """
+ )
+ 
++
++# ---- Effort 43 timing variants (scratch tree only; never shipped) -----------------
++import os as _os
++
++_PROFILE = frozenset(filter(None, _os.environ.get("INUNDATION_PROFILE", "").split(",")))
++
++
++def _swap(src: str, old: str, new: str) -> str:
++    if src.count(old) != 1:
++        raise RuntimeError(f"profile needle found {src.count(old)} times: {old!r}")
++    return src.replace(old, new)
++
++
++_EF_READS = """\
++        if (right) {
++            sdh  -= ef[o];
++            sdhu -= ef[o + 3u];
++            sdhv -= ef[o + 4u];
++        } else {
++            sdh  += ef[o];
++            sdhu += ef[o + 1u];
++            sdhv += ef[o + 2u];
++        }
++"""
++_EF_FAKE = """\
++        float fake = float(o) * pc.dt_unused;
++        if (right) { sdh -= fake; sdhu -= fake; sdhv -= fake; }
++        else       { sdh += fake; sdhu += fake; sdhv += fake; }
++"""
++_LAM_READ = "        if (pc.stage > 0.5) { lam += ef[o + EF_CFL]; }\n"
++_AMIN_U = "            atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * A / lam));\n"
++_AMIN_S = "            atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * area[i] / lam));\n"
++_FRIC = "    if (h_new >= pc.dry_tol) {\n        float n  = n_mann[i];\n"
++
++
++def _profile_update(src: str) -> str:
++    p = _PROFILE
++    if "u_empty" in p:
++        src = _swap(src, "    if (!block_active(b)) return;\n", "    return;\n")
++    if "u_nogather" in p:
++        src = _swap(src, "        kend = cptr[i + 1u];\n", "        kend = cptr[i];\n")
++    if "u_noef" in p:
++        src = _swap(src, _EF_READS, _EF_FAKE)
++    if "u_nolam" in p:
++        src = _swap(src, _LAM_READ, "")
++    if "u_nocomp" in p:
++        src = _swap(src, _UPDATE_DEPTH_COMP, _UPDATE_DEPTH_PLAIN)
++        src = _swap(src, _UPDATE_STORE_COMP, _UPDATE_STORE_PLAIN)
++    if "u_nofilm" in p:
++        src = _swap(src, "float drag = film_drag(h_new, dt);", "float drag = 1.0;")
++    if "u_nofric" in p:
++        src = _swap(src, _FRIC, "    if (false) {\n        float n  = n_mann[i];\n")
++    if "u_nopow" in p:
++        src = _swap(src, "pow(h_new, 4.0 / 3.0)", "h_new")
++    if "u_noamin" in p:
++        src = _swap(src, _AMIN_U, "")
++    if "u_aminscratch" in p:
++        src = _swap(src, _AMIN_U, "            cfl_scratch[i] = pc.cfl_number * A / lam;\n")
++    if "u_testamin" in p:
++        src = _swap(
++            src,
++            _AMIN_U,
++            "            uint bits = floatBitsToUint(pc.cfl_number * A / lam);\n"
++            "            if (bits < dt_buf_u[1]) { atomicMin(dt_buf_u[1], bits); }\n",
++        )
++    return src
++
++
++def _profile_source(src: str) -> str:
++    p = _PROFILE
++    if "s_nobound" in p:
++        src = _swap(
++            src,
++            "        for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {\n            uint s = cidx[k];",
++            "        for (uint k = cptr[i]; k < cptr[i]; ++k) {\n            uint s = cidx[k];",
++        )
++    if "s_aminscratch" in p:
++        src = _swap(src, _AMIN_S, "            cfl_scratch[i] = pc.cfl_number * area[i] / lam;\n")
++    if "s_testamin" in p:
++        src = _swap(
++            src,
++            _AMIN_S,
++            "            uint bits = floatBitsToUint(pc.cfl_number * area[i] / lam);\n"
++            "            if (bits < dt_buf_u[1]) { atomicMin(dt_buf_u[1], bits); }\n",
++        )
++    return src
++
++
++UPDATE_RESIDENT_GATHER_COMP_GLSL = _profile_update(UPDATE_RESIDENT_GATHER_COMP_GLSL)
++SOURCE_RESIDENT_GLSL = _profile_source(SOURCE_RESIDENT_GLSL)
++_SUM_LOOP_HEAD = "    for (uint k = cptr[i]; k < kend; ++k) {\n        uint s = cidx[k];\n        uint e = s >> 1;\n        bool right = (s & 1u) != 0u;\n        if (own_dry) {"
++_SUM_LOOP = _UPDATE_SUM_GATHER[_UPDATE_SUM_GATHER.index("    for (uint k = cptr[i]; k < kend; ++k) {") :]
++
++
++def _unrolled(n: int) -> str:
++    # Loads of n edges first, then the adds in the same order as the shipped loop.
++    return f"""\
++    for (uint k = cptr[i]; k < kend; k += {n}u) {{
++        vec3 f[{n}];
++        float l[{n}];
++        bool use[{n}];
++        for (uint j = 0u; j < {n}u; ++j) {{
++            use[j] = false;
++            f[j] = vec3(0.0);
++            l[j] = 0.0;
++            if (k + j >= kend) continue;
++            uint s = cidx[k + j];
++            uint e = s >> 1;
++            bool right = (s & 1u) != 0u;
++            if (own_dry) {{
++                int nb = right ? ecL[e] : ecR[e];
++                if (nb == -1) continue;
++                if (nb >= 0) {{
++                    bool pred = pc.stage > 0.5 && block_active(block_of(uint(nb)));
++                    if ((pred ? h1[nb] : h[nb]) < pc.dry_tol) continue;
++                }}
++            }}
++            uint o = EF_WORDS * e;
++            f[j] = right ? -vec3(ef[o], ef[o + 3u], ef[o + 4u]) : vec3(ef[o], ef[o + 1u], ef[o + 2u]);
++            if (pc.stage > 0.5) {{ l[j] = ef[o + EF_CFL]; }}
++            use[j] = true;
++        }}
++        for (uint j = 0u; j < {n}u; ++j) {{
++            if (use[j]) {{
++                sdh += f[j].x;
++                sdhu += f[j].y;
++                sdhv += f[j].z;
++                if (pc.stage > 0.5) {{ lam += l[j]; }}
++            }}
++        }}
++    }}
++"""
++
++
++def _profile_update2(src: str) -> str:
++    for flag in _PROFILE:
++        if flag.startswith("u_cap"):
++            src = _swap(
++                src,
++                "        kend = cptr[i + 1u];\n",
++                f"        kend = min(cptr[i + 1u], cptr[i] + {int(flag[5:])}u);\n",
++            )
++        if flag.startswith("u_unroll"):
++            src = _swap(src, _SUM_LOOP, _unrolled(int(flag[8:])))
++    return src
++
++
++def _profile_source2(src: str) -> str:
++    for flag in _PROFILE:
++        if flag.startswith("s_cap"):
++            src = _swap(
++                src,
++                "        for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {\n            uint s = cidx[k];",
++                f"        for (uint k = cptr[i]; k < min(cptr[i + 1u], cptr[i] + {int(flag[5:])}u); ++k) {{\n            uint s = cidx[k];",
++            )
++    return src
++
++
++UPDATE_RESIDENT_GATHER_COMP_GLSL = _profile_update2(UPDATE_RESIDENT_GATHER_COMP_GLSL)
++SOURCE_RESIDENT_GLSL = _profile_source2(SOURCE_RESIDENT_GLSL)
++def _profile_flux(src: str) -> str:
++    if 'f_cfl0' in _PROFILE:
++        src = _swap(src, '    if (pc.stage > 0.5) {\n        float contrib = Smax * len;', '    {\n        float contrib = Smax * len;')
++    if 'f_honly' in _PROFILE:
++        src = _swap(src, '        hu_ = hu1[c];\n        hv_ = hv1[c];\n', '        hu_ = h_ * pc.dt_unused;\n        hv_ = h_ * pc.dt_unused;\n')
++        src = _swap(src, '        hu_ = hu[c];\n        hv_ = hv[c];\n', '        hu_ = h_ * pc.dt_unused;\n        hv_ = h_ * pc.dt_unused;\n')
++    if 'm_egeo' in _PROFILE:
++        src = _swap(src, 'layout(push_constant) uniform PC {\n    uint  num_edges;\n    float dt_unused;', 'layout(set=0, binding=31) buffer EGEO { uint eg[]; };\n\nlayout(push_constant) uniform PC {\n    uint  num_edges;\n    float dt_unused;')
++        src = _swap(
++            src,
++            '    int  cL   = ecL[eid];\n    int  cR   = ecR[eid];\n    float nx_ = enx[eid];\n    float ny_ = eny[eid];\n    float len = elen[eid];\n',
++            '    uint g8 = 8u * eid;\n    int  cL   = int(eg[g8]);\n    int  cR   = int(eg[g8 + 1u]);\n'
++            '    float nx_ = uintBitsToFloat(eg[g8 + 2u]);\n    float ny_ = uintBitsToFloat(eg[g8 + 3u]);\n    float len = uintBitsToFloat(eg[g8 + 4u]);\n',
++        )
++        src = _swap(
++            src,
++            '    float dzL = edz[2u * eid];\n    float dzR = edz[2u * eid + 1u];\n',
++            '    float dzL = uintBitsToFloat(eg[g8 + 5u]);\n    float dzR = uintBitsToFloat(eg[g8 + 6u]);\n',
++        )
++    return src
++
++
++FLUX_RESIDENT_GATHER_GLSL = _profile_flux(FLUX_RESIDENT_GATHER_GLSL)
++if 'f_notouch' in _PROFILE:
++    FLUX_RESIDENT_GATHER_GLSL = _swap(FLUX_RESIDENT_GATHER_GLSL, '    touched[cL] = 1u;\n    if (cR >= 0) { touched[cR] = 1u; }\n', '')
++    UPDATE_RESIDENT_GATHER_COMP_GLSL = UPDATE_RESIDENT_GATHER_COMP_GLSL if 'x_fused' in _PROFILE else _swap(
++        UPDATE_RESIDENT_GATHER_COMP_GLSL,
++        '    uint kend = cptr[i];\n    if (touched[i] != 0u) {\n        touched[i] = 0u;\n        kend = cptr[i + 1u];\n    }\n',
++        '    uint kend = cptr[i + 1u];\n',
++    )
++if 's_nbr' in _PROFILE:
++    SOURCE_RESIDENT_GLSL = _swap(SOURCE_RESIDENT_GLSL, 'layout(push_constant) uniform PC {\n    uint  num_sources;', 'layout(set=0, binding=27) buffer NBR  { int nbr[]; };\nlayout(set=0, binding=28) buffer SLEN { float slen[]; };\n\nlayout(push_constant) uniform PC {\n    uint  num_sources;')
++    SOURCE_RESIDENT_GLSL = _swap(SOURCE_RESIDENT_GLSL, '            uint s = cidx[k];\n            uint e = s >> 1;\n            int nb = ((s & 1u) != 0u) ? ecL[e] : ecR[e];\n', '            int nb = nbr[k];\n')
++    SOURCE_RESIDENT_GLSL = _swap(SOURCE_RESIDENT_GLSL, ' * c) * elen[e];', ' * c) * slen[k];')
++if 'f_full8' in _PROFILE:
++    FLUX_RESIDENT_GATHER_GLSL = _swap(FLUX_RESIDENT_GATHER_GLSL, '    ef[o + 4u] = Fhv * len + SR_g * ny_ * len;\n', '    ef[o + 4u] = Fhv * len + SR_g * ny_ * len;\n    ef[o + 6u] = 0.0;\n    ef[o + 7u] = 0.0;\n')
++if 'u_nbr' in _PROFILE:
++    UPDATE_RESIDENT_GATHER_COMP_GLSL = _swap(UPDATE_RESIDENT_GATHER_COMP_GLSL, '            int nb = right ? ecL[e] : ecR[e];\n', '            int nb = nbr[k];\n')
++# ---- end of effort 43 timing variants ------------------------------------------------
++
+ __all__ = [
+     "BLOCK_DILATE_GLSL",
+     "BLOCK_MARK_GLSL",
