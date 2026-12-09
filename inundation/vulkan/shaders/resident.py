@@ -175,13 +175,20 @@ _FLUX_ACCUM_GATHER = """\
     ef[o + 4u] = Fhv * len + SR_g * ny_ * len;
 """
 
+# Corrector only: the next step's CFL bound, from the wave speeds this stage's flux assumed.
 _FLUX_CFL_ATOMIC = """\
+    if (pc.stage > 0.5) {
+        float contrib = Smax * len;
         atomicAdd(cfl_scratch[cL], contrib);
         if (cR >= 0) { atomicAdd(cfl_scratch[cR], contrib); }
+    }
 """
 
+# Written in both stages though only the corrector's is read: a record written whole
+# costs the flux a quarter less than one with a word left out
+# (docs/implementation/43-update-pass-profile/results.md).
 _FLUX_CFL_GATHER = """\
-        ef[EF_WORDS * eid + EF_CFL] = contrib;
+    ef[o + EF_CFL] = Smax * len;
 """
 
 
@@ -337,15 +344,9 @@ void main() {
         + """
 """
         + (_FLUX_ACCUM_GATHER if gather else _FLUX_ACCUM_ATOMIC)
-        + """
-    // Corrector only: accumulate the next step's CFL bound from the wave
-    // speeds this stage's flux assumed.
-    if (pc.stage > 0.5) {
-        float contrib = Smax * len;
-"""
+        + "\n"
         + (_FLUX_CFL_GATHER if gather else _FLUX_CFL_ATOMIC)
         + """\
-    }
 }
 
 """
@@ -492,7 +493,7 @@ _UPDATE_SUM_GATHER = """\
         uint e = s >> 1;
         bool right = (s & 1u) != 0u;
         if (own_dry) {
-            int nb = right ? ecL[e] : ecR[e];
+            int nb = cnbr[k];
             if (nb == -1) continue;  // a wall mirrors this dry cell
             if (nb >= 0) {
                 bool pred = pc.stage > 0.5 && block_active(block_of(uint(nb)));
@@ -524,6 +525,15 @@ _UPDATE_SUM_GATHER = """\
 _COMP_BINDINGS = """\
 layout(set=0, binding=28) buffer HLO    { float h_lo[];   };
 layout(set=0, binding=29) buffer H1LO   { float h1_lo[];  };
+"""
+
+# The cell across each entry of the per-cell CSR, as the flux kernel sees it (-1 a wall,
+# -2 - k open edge k), and that edge's length. A loop over a cell's edges that needs the
+# neighbour reads it here in one step instead of cidx, then ecL or ecR: the reads of a row
+# wait for one another, and a building cell has hundreds of entries
+# (docs/implementation/43-update-pass-profile/results.md).
+_NBR_BINDING = """\
+layout(set=0, binding=30) buffer CNBR   { int   cnbr[];   };
 """
 
 _UPDATE_DEPTH_PLAIN = """\
@@ -573,7 +583,7 @@ def _update_resident(gather: bool, compensated: bool = False) -> str:
         "#version 450\n\nlayout(local_size_x = 256) in;\n\n"
         + _BINDINGS
         + _ACTIVE_BINDINGS
-        + (_GATHER_BINDINGS if gather else "")
+        + (_GATHER_BINDINGS + _NBR_BINDING if gather else "")
         + (_COMP_BINDINGS if compensated else "")
         + """\
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
@@ -835,7 +845,8 @@ void main() {
 # Sources as a compact list: binding 19 holds (cell index, dh/dt) word pairs,
 # the rate as float bits. A source can wet a cell in an inactive block, so it
 # marks that block for the next step. With ``compensate`` set the increment
-# goes into the (h, h_lo) pair (h_lo at binding 24 here).
+# goes into the (h, h_lo) pair (h_lo at binding 24 here). Bindings 26 and 27 hold the
+# neighbour and the edge length of each entry of the per-cell CSR (see _NBR_BINDING).
 SOURCE_RESIDENT_GLSL = (
     """\
 #version 450
@@ -849,7 +860,8 @@ layout(local_size_x = 256) in;
 layout(set=0, binding=19) buffer SRC    { uint src_u[]; };
 layout(set=0, binding=24) buffer HLO    { float h_lo[]; };
 layout(set=0, binding=25) buffer CPTR   { uint  cptr[];  };
-layout(set=0, binding=26) buffer CIDX   { uint  cidx[];  };
+layout(set=0, binding=26) buffer CNBR   { int   cnbr[];  };
+layout(set=0, binding=27) buffer CLEN   { float clen[];  };
 
 layout(push_constant) uniform PC {
     uint  num_sources;
@@ -891,11 +903,9 @@ void main() {
         float c = sqrt(pc.g * h_new);
         float lam = 0.0;
         for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
-            uint s = cidx[k];
-            uint e = s >> 1;
-            int nb = ((s & 1u) != 0u) ? ecL[e] : ecR[e];
+            int nb = cnbr[k];
             bool dry_side = nb >= 0 && h[nb] < pc.dry_tol;
-            lam += (u + (dry_side ? 2.0 : 1.0) * c) * elen[e];
+            lam += (u + (dry_side ? 2.0 : 1.0) * c) * clen[k];
         }
         if (lam > 1e-30 && area[i] > 1e-10) {
             atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * area[i] / lam));

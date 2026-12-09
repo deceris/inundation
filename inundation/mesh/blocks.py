@@ -44,6 +44,22 @@ def remap_cell_edges(
     return ((new_id[signed >> 1] << 1) | (signed & 1)).astype(np.uint32)
 
 
+def cell_row_neighbours(
+    cell_edges: NDArray[np.uint32],
+    edge_cell_l: NDArray[np.int32],
+    edge_cell_r: NDArray[np.int32],
+) -> NDArray[np.int32]:
+    """The cell across each entry of the per-cell CSR.
+
+    ``cell_edges`` holds ``(edge << 1) | is_right`` (see ``remap_cell_edges``). An entry
+    on an edge's right side faces the edge's left cell, and the other way round, so a
+    boundary edge gives its ``edge_cell_r`` code (-1 a wall, -2 - k open edge k).
+    """
+    edge = (cell_edges >> 1).astype(np.int64)
+    right = (cell_edges & 1) != 0
+    return np.where(right, edge_cell_l[edge], edge_cell_r[edge]).astype(np.int32)
+
+
 def edge_workgroup_block_ranges(
     sorted_cell_l: NDArray[np.int32], workgroup: int, block_cells: int
 ) -> NDArray[np.uint32]:

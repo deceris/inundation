@@ -46,6 +46,7 @@ from ..links import link_ends, link_words
 from ..mesh.blocks import (
     block_adjacency,
     block_two_ring,
+    cell_row_neighbours,
     edge_order_by_block,
     edge_workgroup_block_ranges,
     num_blocks,
@@ -385,8 +386,18 @@ class SWESolverGpuResidentBatch(SWESolver):
         # and the per-cell marks of live edges.
         self.t_edge_flux = self._mgr.tensor(np.zeros(_EDGE_FLUX_WORDS * self.E, dtype=np.float32))
         self.t_cell_edge_ptr = self._mgr.tensor(_f32_bits(geom.cell_edge_ptr.astype(np.uint32)))
-        self.t_cell_edge_idx = self._mgr.tensor(
-            _f32_bits(remap_cell_edges(geom.cell_edge_idx_signed, order))
+        cell_edges = remap_cell_edges(geom.cell_edge_idx_signed, order)
+        self.t_cell_edge_idx = self._mgr.tensor(_f32_bits(cell_edges))
+        # Per entry of that CSR: the cell across the edge, with the base class's codes for
+        # a wall and an open edge, and the edge's length. The update's dry-cell test and
+        # the source's dt bound read these instead of going through the edge.
+        marked_cell_r = sorted_cell_r.copy()
+        marked_cell_r[open_edges] = -2 - np.arange(open_edges.size, dtype=marked_cell_r.dtype)
+        self.t_cell_nbr = self._mgr.tensor(
+            cell_row_neighbours(cell_edges, sorted_geom.edge_cellL, marked_cell_r).view(np.float32)
+        )
+        self.t_cell_len = self._mgr.tensor(
+            np.ascontiguousarray(sorted_geom.edge_len[cell_edges >> 1], dtype=np.float32)
         )
         self.t_touched = self._mgr.tensor(_f32_bits(np.zeros(self.N, dtype=np.uint32)))
         self._gather_extra = [
@@ -400,12 +411,13 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.t_h1_lo = self._mgr.tensor(np.zeros(self.N, dtype=np.float32))
         self._comp_extra = [self.t_h_lo, self.t_h1_lo]
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
-        # 24-27, compensated depth at 28-29.
+        # 24-27, compensated depth at 28-29, the per-entry neighbour at 30.
         self._active_tensors = [
             *self._update_tensors,
             *self._active_extra,
             *self._gather_extra,
             *self._comp_extra,
+            self.t_cell_nbr,
         ]
         # Open edges: the base class's (condition, value) words, read where the
         # update kernels read the clamp mass, and each stretch's edges and tally.
@@ -447,6 +459,8 @@ class SWESolverGpuResidentBatch(SWESolver):
                     *self._gather_extra,
                     *self._comp_extra,
                     *self._open_extra,
+                    self.t_cell_nbr,
+                    self.t_cell_len,
                 ]
             )
         ).eval()
@@ -938,14 +952,16 @@ class SWESolverGpuResidentBatch(SWESolver):
         if self._algo_source_list is None or cells.size != self._source_count:
             self.t_source_list = self._mgr.tensor(_f32_bits(packed))
             # Bindings 0-18, the source list at 19, active set at 20-23, the
-            # compensated low word at 24, the per-cell edge CSR at 25-26.
+            # compensated low word at 24, the per-cell row pointers at 25, each
+            # entry's neighbour at 26 and edge length at 27.
             tensors = [
                 *self._all_tensors,
                 self.t_source_list,
                 *self._active_extra,
                 self.t_h_lo,
                 self.t_cell_edge_ptr,
-                self.t_cell_edge_idx,
+                self.t_cell_nbr,
+                self.t_cell_len,
             ]
             self._algo_source_list = self._mgr.algorithm(
                 tensors,

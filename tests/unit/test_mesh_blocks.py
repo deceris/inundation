@@ -17,6 +17,7 @@ import pytest
 from inundation.mesh.blocks import (
     block_adjacency,
     block_two_ring,
+    cell_row_neighbours,
     dilate_blocks,
     edge_order_by_block,
     edge_workgroup_block_ranges,
@@ -196,3 +197,16 @@ class TestHalo:
             active = dilate_blocks(marked, ptr, idx)
             reach = _cell_dilate(_cell_dilate(wet, grid), grid)
             assert active[cell_block[reach]].all()
+
+
+def test_cell_row_neighbours_gives_the_cell_across_each_entry() -> None:
+    # Edge 0 joins cells 0 and 1, edge 1 is a wall of cell 0, edge 2 is open edge 0 of cell 1.
+    edge_cell_l = np.array([0, 0, 1], dtype=np.int32)
+    edge_cell_r = np.array([1, -1, -2], dtype=np.int32)
+    # Rows: cell 0 holds edges 1 and 0 from the left; cell 1 holds edge 0 from the right, then edge 2.
+    cell_edges = np.array([1 << 1, 0 << 1, (0 << 1) | 1, 2 << 1], dtype=np.uint32)
+
+    nbr = cell_row_neighbours(cell_edges, edge_cell_l, edge_cell_r)
+
+    assert nbr.dtype == np.int32
+    assert nbr.tolist() == [-1, 1, 0, -2]

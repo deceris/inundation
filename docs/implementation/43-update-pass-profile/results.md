@@ -212,13 +212,14 @@ it is also shown at free dt below.
 | # | Change | Step, measured | Bit-identical | Cost |
 | --- | --- | --- | --- | --- |
 | 1 | Flux writes the CFL word of every record in both stages | −4.3 % to −5.2 % | yes | one line in `_flux_resident` |
-| 2 | Update's dry-cell test reads the neighbour from a per-slot buffer | −3.3 % (0.23 M), −2.0 % (0.81 M), GTX only | yes | one buffer of 4 bytes per row entry (about 20 bytes per cell), one binding |
+| 2 | Update's dry-cell test reads the neighbour from a per-slot buffer | −3.3 % (0.23 M GTX), −2.0 % (0.81 M, both cards) | yes | one buffer of 4 bytes per row entry (about 20 bytes per cell), one binding |
 | 3 | Source's dt bound reads neighbour and edge length from per-slot buffers | −2.1 % to −3.3 % | yes | the buffer of 2 and one more of the same size, two bindings |
-| 4 | Drop the "touched" marks | −1.8 % to −2.2 % | yes here | removes a buffer; may cost in mostly dry models, measure one first |
+| 4 | Drop the "touched" marks | −1.8 % to −2.2 % | yes here | removes a buffer; may cost in mostly dry models, measure one first ([effort 44](../44-update-pass-fixes/results.md) did: it loses there) |
 | 5 | Bound the edge count of a cell, in pavé or in the solver | up to −19 % to −22 % (0.23 M), −9 % to −10 % (0.81 M) | no (mesh change) or yes (solver), see below | open |
 
-**1 to 3 together**, measured on the GTX 1660 SUPER (batch 8; the RTX 2060 was held by
-another session's job):
+**1 to 3 together**, measured on the GTX 1660 SUPER (batch 8). The RTX 2060 was held by
+another session's job for the 0.23 M mesh; on the 0.81 M mesh it gives 3.013 → 2.707 ms
+at free dt (−10.2 %) and −9.7 % at fixed dt, same state and 4 935 steps both:
 
 | 0.23 M | Update 0 / 1 | Flux 0 / 1 | Source | Step | State |
 | --- | --- | --- | --- | --- | --- |
@@ -270,7 +271,7 @@ branch has since moved to `7ffee0b`, which changes the pass timing code and not 
 kernels timed here). Everything is under
 `~/.cache/deceris/solver-snapshots/update-profile/`:
 
-- `run.log`: every run of the eight batches, 2026-12-09 09:49 to 11:08; the command of
+- `run.log`: every run of the eight batches, 2026-12-09 09:49 to 11:22; the command of
   each job is in `run.sh` (batches 1 to 3), `run_mem.sh` (4, 5, 7, 8) and `run_f.sh`
   (6, with the `nvidia-smi` sampling). `out/<batch>-<card>-<mesh>/gpurun.log` is each
   job's own log.
