@@ -57,12 +57,21 @@ def _sill(x: NDArray[np.float64]) -> NDArray[np.float64]:
     return np.where((x > 14 * DX) & (x < 16 * DX), 0.55, 0.0)
 
 
-def _write_mesh(path: Path, bed_of_x: Callable[[NDArray[np.float64]], NDArray[np.float64]]) -> Path:
-    """A grid of square cells whose file rows are in a scrambled order."""
+def _write_mesh(
+    path: Path,
+    bed_of_x: Callable[[NDArray[np.float64]], NDArray[np.float64]],
+    channel_row: int | None = None,
+) -> Path:
+    """A grid of square cells whose file rows are in a scrambled order.
+
+    With ``channel_row``, that row is cut down to 0.05 m wherever the bed is higher.
+    """
     i, j = np.meshgrid(np.arange(NX), np.arange(NY))
     order = np.random.default_rng(5).permutation(NX * NY)
     x, y = X0 + i.ravel()[order] * DX, Y0 + j.ravel()[order] * DX
     bed = bed_of_x(x + 0.5 * DX - X0)
+    if channel_row is not None:
+        bed = np.where(j.ravel()[order] == channel_row, np.minimum(bed, 0.05), bed)
     cells = [shapely.box(cx, cy, cx + DX, cy + DX) for cx, cy in zip(x, y, strict=True)]
     pq.write_table(
         pa.table(
@@ -311,5 +320,163 @@ def test_flagged_cells_of_the_mesh_file_are_the_source(tmp_path: Path) -> None:
                 source_cells=flags[:-1], output_dir=tmp_path / "bad", rise_rate_m_per_h=1.0
             ),
         )
-    with pytest.raises(ValueError, match="sources or source_cells"):
+    with pytest.raises(ValueError, match="sources, source_cells or source_groups"):
         LevelRiseConfig(output_dir=tmp_path / "none", rise_rate_m_per_h=1.0)
+
+
+def _two_basins(x: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Two basins apart behind a 5 m wall at columns 14 and 15.
+
+    West: a river at 0 m over columns 0-2, then ground rising to 1 m at column 13. East:
+    a lake at -0.3 m over columns 16-29, its river the last three, so it holds far more
+    water per metre of rise than the west. Deep enough that water entering its river
+    spreads over it within a window; a sheet a few centimetres deep would pile up on the
+    river cells at the tests' fast rise.
+    """
+    column = np.floor(x / DX)
+    west = np.maximum(0.0, (column - 2.0) / 11.0)
+    return np.where(column < 14, west, np.where(column < 16, 5.0, -0.3))
+
+
+def _file_columns(mesh: Path) -> NDArray[np.int64]:
+    cells = shapely.from_wkb(pq.read_table(mesh).column("geometry").to_numpy(zero_copy_only=False))
+    return np.floor((shapely.get_coordinates(shapely.centroid(cells))[:, 0] - X0) / DX).astype(
+        np.int64
+    )
+
+
+def _still_fill(mesh: Path, level: float) -> dict[str, object]:
+    """Water at rest at ``level``, in the file's row order."""
+    h = np.maximum(level - _file_bed(mesh), 0.0)
+    return {"h": h, "hu": np.zeros_like(h), "hv": np.zeros_like(h)}
+
+
+def _run_by(
+    mesh: Path, out: Path, fill: float, initial: dict[str, object] | None = None, **sources: Any
+) -> LevelRiseResult:
+    return run_level_rise(
+        _workflow(mesh, initial if initial is not None else _still_fill(mesh, fill)),
+        LevelRiseConfig(
+            output_dir=out,
+            rise_rate_m_per_h=RATE_M_PER_H,
+            level_step_m=STEP,
+            progress=False,
+            max_wall_s=120.0,
+            **sources,
+        ),
+    )
+
+
+def _levels_by_flags(out: Path, flags: NDArray[np.bool_], frame: dict[str, Any]) -> float:
+    surface = np.load(out / "bed.npy") + np.load(out / frame["file"])
+    return float(surface[flags].mean())
+
+
+def test_groups_apart_rise_together(tmp_path: Path) -> None:
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins)
+    column = _file_columns(mesh)
+    groups = np.where(column < 3, 1, np.where(column > 26, 2, 0)).astype(np.int8)
+    west, east = groups == 1, groups == 2
+
+    by_area = _run_by(mesh, tmp_path / "area", 0.1, source_cells=groups > 0, top_level_m=0.6)
+    by_group = _run_by(mesh, tmp_path / "groups", 0.1, source_groups=groups, top_level_m=0.6)
+
+    assert by_area.stop_reason == by_group.stop_reason == "top_level"
+    # Shared by area, the east with its floodplain falls behind the west.
+    last = read_frames(tmp_path / "area")[-1]
+    lag = _levels_by_flags(tmp_path / "area", west, last) - _levels_by_flags(
+        tmp_path / "area", east, last
+    )
+    assert lag > 0.2
+    # Split by group, the two rise together.
+    frames = read_frames(tmp_path / "groups")
+    assert frames[0]["trigger"] == "start"
+    assert frames[0]["group_levels_m"] == pytest.approx({"1": 0.1, "2": 0.1}, abs=1e-6)
+    for frame in frames:
+        assert frame["groups_joined"] is False
+        assert set(frame["group_shares"]) == {"1", "2"}
+        assert sum(frame["group_shares"].values()) == pytest.approx(1.0)
+        levels = frame["group_levels_m"]
+        assert levels["1"] == pytest.approx(_levels_by_flags(tmp_path / "groups", west, frame))
+        assert levels["2"] == pytest.approx(_levels_by_flags(tmp_path / "groups", east, frame))
+        assert abs(levels["1"] - levels["2"]) < 0.01
+        # The reference level stays the mean over every source cell.
+        assert frame["level_m"] == pytest.approx((levels["1"] + levels["2"]) / 2, abs=1e-5)
+    # The east, with more to fill, takes most of the water.
+    assert frames[0]["group_shares"]["2"] > 0.7
+    # What the sources put in is what was added to the fill.
+    start = frames[0]["volume_m3"]
+    assert by_group.volume_injected_m3 == pytest.approx(by_group.volume_final_m3 - start, rel=1e-4)
+    run = json.loads((tmp_path / "groups" / "run.json").read_text(encoding="utf-8"))
+    assert run["source_groups"] == {"1": 3 * NY, "2": 3 * NY}
+    assert run["source_cells"] == 6 * NY
+
+
+def test_groups_apart_rise_together_across_a_restart(tmp_path: Path) -> None:
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins)
+    column = _file_columns(mesh)
+    groups = np.where(column < 3, 1, np.where(column > 26, 2, 0)).astype(np.int8)
+    out = tmp_path / "run"
+
+    first = _run_by(mesh, out, 0.1, source_groups=groups, top_level_m=0.3)
+    second = _run_by(
+        mesh, out, 0.1, restart_state(out), source_groups=groups, top_level_m=0.6, continue_run=True
+    )
+
+    frames = read_frames(out)
+    assert second.stop_reason == "top_level"
+    assert second.frames == len(frames) > first.frames
+    assert [frame["frame"] for frame in frames] == list(range(len(frames)))
+    assert np.all(np.diff([frame["t_s"] for frame in frames]) > 0.0)
+    for frame in frames:
+        assert abs(frame["group_levels_m"]["1"] - frame["group_levels_m"]["2"]) < 0.01
+    # The fill is in the frames too: what the sources put in is what was added to it.
+    start = float(np.load(out / frames[0]["file"]).astype(np.float64).sum()) * DX * DX
+    assert second.volume_injected_m3 == pytest.approx(second.volume_final_m3 - start, rel=1e-3)
+
+
+def test_groups_joined_by_a_narrow_channel_still_rise_together(tmp_path: Path) -> None:
+    # A channel one cell wide joins the basins through the wall, wet from the start.
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins, channel_row=0)
+    column = _file_columns(mesh)
+    groups = np.where(column < 3, 1, np.where(column > 26, 2, 0)).astype(np.int8)
+    west, east = groups == 1, groups == 2
+
+    _run_by(mesh, tmp_path / "area", 0.1, source_cells=groups > 0, top_level_m=0.6)
+    by_group = _run_by(mesh, tmp_path / "groups", 0.1, source_groups=groups, top_level_m=0.6)
+
+    last = read_frames(tmp_path / "area")[-1]
+    lag = _levels_by_flags(tmp_path / "area", west, last) - _levels_by_flags(
+        tmp_path / "area", east, last
+    )
+    assert lag > 0.1
+    assert by_group.stop_reason == "top_level"
+    for frame in read_frames(tmp_path / "groups"):
+        assert frame["groups_joined"] is True
+        # Some of the west's water leaves through the channel, which no split knows
+        # beforehand; shared by area the gap reaches 0.19 m.
+        levels = frame["group_levels_m"]
+        assert abs(levels["1"] - levels["2"]) < 0.03
+
+
+def test_one_group_is_the_same_as_flagged_cells(tmp_path: Path) -> None:
+    mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
+    flags = _file_bed(mesh) == 0.0
+    groups = np.where(flags, 7, 0).astype(np.int32)
+
+    _run_by(mesh, tmp_path / "flags", 0.0, source_cells=flags, top_level_m=0.3)
+    _run_by(mesh, tmp_path / "group", 0.0, source_groups=groups, top_level_m=0.3)
+
+    flagged, grouped = read_frames(tmp_path / "flags"), read_frames(tmp_path / "group")
+    assert len(flagged) == len(grouped)
+    for flag_frame, group_frame in zip(flagged, grouped, strict=True):
+        assert group_frame["group_levels_m"] == {"7": pytest.approx(flag_frame["level_m"])}
+        assert group_frame["group_shares"] == {"7": pytest.approx(1.0)}
+        assert group_frame["groups_joined"] is False
+        np.testing.assert_array_equal(
+            np.load(tmp_path / "flags" / flag_frame["file"]),
+            np.load(tmp_path / "group" / group_frame["file"]),
+        )
+
+    with pytest.raises(ValueError, match="source_groups must be"):
+        _run_by(mesh, tmp_path / "bad", 0.0, source_groups=groups.astype(np.float64))

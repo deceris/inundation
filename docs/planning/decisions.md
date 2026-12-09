@@ -381,3 +381,24 @@ rise, so a wave cannot set it swinging. The price: ground that fills from behind
 rises faster than the step between two frames. Frames for that are an option
 (`local_rise_m`), off by default because their number is not known beforehand. Design and
 results: [`41-level-rise/`](../implementation/41-level-rise/results.md).
+
+## Level-rise source groups split the inflow by the volume each needs to the next level
+
+River systems that a level-rise mesh cuts apart, connected only outside it, are source
+groups. Before each climb of one level step every cell the climb covers (wet, or with
+its bed below the next multiple of the step) goes to the group nearest to it through
+such cells, and each group gets the volume its cells need to reach that multiple,
+spread over its source cells by area. Counting only the wet cells, as the offline rule
+did, left the group with more ground to flood 2.5 to 3 cm behind on every step of the
+test basins; counting that ground cut it to under 0.6 cm. Shared by area alone, the
+system with more floodplain lagged up to 0.4 m on Wyspa Pucka. Rejected: falling back to
+shares by area once the water of two groups touches, which left the east 0.8 m behind
+when the two met through a narrow channel; per-cell source weights set by the caller
+through a callback each step, which puts the rule in every caller and on Pucka meant
+legs that each made a new solver, until the NVIDIA driver refused new Vulkan instances
+after about 26; and feedback on each group's measured level, which can swing like
+feedback on the total. Water far below a group's river level, a polder filling through
+an outlet, can be left out of its need with an optional band (`group_band_m`); off by
+default, since the closed run kept its rivers within about 1 cm without it. The split is set once per step, from the state, so it
+cannot swing, and the reference level stays the mean over all source cells. Design and
+results: [`41-level-rise/`](../implementation/41-level-rise/results.md).

@@ -9,6 +9,11 @@ The reference level is the area-weighted mean water surface over the source cell
 A mean over a fixed body of water follows the volume in it, so a wave crossing the
 basin moves it far less than it moves any one cell.
 
+Source groups are river systems that connect only outside the mesh. Before each climb
+of one level step the inflow is split between them by the volume the ground nearest to
+each, wet or about to be, needs to reach the next level, so they rise together; see
+``LevelRiseConfig.source_groups``.
+
 Output, in ``LevelRiseConfig.output_dir``:
 
 - ``run.json``: the settings, the cell count and the file names.
@@ -73,6 +78,21 @@ class LevelRiseConfig:
                         mesh file's cell order, such as a column of the mesh. The
                         flagged cells take water in proportion to their areas, and
                         together count as one more source of share 1.
+    source_groups:      instead of ``sources`` and ``source_cells``: one integer per
+                        cell in the mesh file's cell order, 0 for no source, 1..k for
+                        the river system the cell belongs to. Before each climb of one
+                        level step every cell the climb covers (wet, or with its bed
+                        below the next level) goes to the group nearest to it through
+                        such cells, and each group gets the volume its cells need to
+                        reach the next level, spread over its source cells by
+                        area. A group that lags gets more, so all groups rise together,
+                        also where they touch through a narrow channel. One group is
+                        the same as ``source_cells``.
+    group_band_m:       with ``source_groups``, count toward a group's need only the
+                        cells whose surface is no more than this below the group's
+                        river level (the mean surface of its wet source cells), so a
+                        polder filling slowly far below the river does not pull the
+                        inflow to the group it touches. None counts every cell.
     output_dir:         where the frames go. Must hold no earlier run unless
                         ``continue_run`` is set.
     rise_rate_m_per_h:  how fast the reference level should rise.
@@ -101,6 +121,8 @@ class LevelRiseConfig:
     rise_rate_m_per_h: float
     sources: Sequence[Source] = ()
     source_cells: NDArray[np.bool_] | None = None
+    source_groups: NDArray[np.integer[Any]] | None = None
+    group_band_m: float | None = None
     level_step_m: float = 0.1
     top_level_m: float | None = None
     window_s: float | None = None
@@ -116,13 +138,17 @@ class LevelRiseConfig:
     progress: bool = True
 
     def __post_init__(self) -> None:
-        if not self.sources and self.source_cells is None:
-            raise ValueError("sources or source_cells are required")
+        if not self.sources and self.source_cells is None and self.source_groups is None:
+            raise ValueError("sources, source_cells or source_groups are required")
+        if self.source_groups is not None and (self.sources or self.source_cells is not None):
+            raise ValueError("source_groups go alone, without sources or source_cells")
+        if self.group_band_m is not None and self.source_groups is None:
+            raise ValueError("group_band_m needs source_groups")
         for name in ("rise_rate_m_per_h", "level_step_m", "wet_depth_m"):
             value = getattr(self, name)
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f"{name} must be positive, got {value}")
-        for name in ("window_s", "max_discharge_m3s", "max_sim_s", "max_wall_s"):
+        for name in ("window_s", "max_discharge_m3s", "max_sim_s", "max_wall_s", "group_band_m"):
             value = getattr(self, name)
             if value is not None and (not math.isfinite(value) or value <= 0.0):
                 raise ValueError(f"{name} must be positive, got {value}")
@@ -174,6 +200,138 @@ def restart_state(output_dir: str | os.PathLike[str]) -> dict[str, object]:
         return {key: state[key] for key in ("h", "hu", "hv")}
 
 
+def nearest_group(
+    group_of: NDArray[np.integer[Any]],
+    wet: NDArray[np.bool_],
+    edge_cell_l: NDArray[np.integer[Any]],
+    edge_cell_r: NDArray[np.integer[Any]],
+) -> NDArray[np.int64]:
+    """Per cell, the group nearest to it through wet cells sharing an edge; 0 for none.
+
+    A source cell belongs to its own group, wet or dry. The groups grow from their wet
+    source cells all at once, one ring of wet cells per round, so each wet cell goes to
+    the group that reaches it in the fewest edges; a tie goes to the smaller group id.
+    ``edge_cell_r`` is negative on a boundary edge. Each round looks only at the
+    neighbours of the last ring, so the whole search passes each wet edge twice.
+    """
+    owner = np.asarray(group_of, dtype=np.int64).copy()
+    left = np.asarray(edge_cell_l, dtype=np.int64)
+    right = np.asarray(edge_cell_r, dtype=np.int64)
+    inside = right >= 0
+    left, right = left[inside], right[inside]
+    both_wet = wet[left] & wet[right]
+    # The wet neighbours of each cell, grouped by cell.
+    source = np.concatenate([left[both_wet], right[both_wet]])
+    target = np.concatenate([right[both_wet], left[both_wet]])
+    order = np.argsort(source, kind="stable")
+    neighbour = target[order]
+    first = np.zeros(owner.size + 1, dtype=np.int64)
+    np.cumsum(np.bincount(source, minlength=owner.size), out=first[1:])
+    # Dry source cells hold their group but pass it on to no one.
+    ring = np.flatnonzero((owner > 0) & wet)
+    while ring.size:
+        counts = first[ring + 1] - first[ring]
+        total = int(counts.sum())
+        if total == 0:
+            break
+        offset = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
+        reached = neighbour[np.repeat(first[ring], counts) + offset]
+        by = np.repeat(owner[ring], counts)
+        free = owner[reached] == 0
+        reached, by = reached[free], by[free]
+        if not reached.size:
+            break
+        # The smallest group id reaching a cell takes it.
+        pick = np.lexsort((by, reached))
+        reached, by = reached[pick], by[pick]
+        new = np.ones(reached.size, dtype=bool)
+        new[1:] = reached[1:] != reached[:-1]
+        ring = reached[new]
+        owner[ring] = by[new]
+    return owner
+
+
+@dataclass(frozen=True)
+class GroupSplit:
+    """How the inflow of one climb is shared between source groups."""
+
+    # Share per cell, summing to 1; nonzero only on source cells.
+    cell_shares: NDArray[np.float64]
+    # Share per group id.
+    group_shares: dict[int, float]
+    # True when the wet water of two groups touches. The split is by need all the same:
+    # a narrow channel between them cannot carry enough to keep them level.
+    joined: bool
+
+
+def split_by_group(
+    group_of: NDArray[np.integer[Any]],
+    depth: NDArray[np.floating[Any]],
+    bed: NDArray[np.floating[Any]],
+    area: NDArray[np.floating[Any]],
+    edge_cell_l: NDArray[np.integer[Any]],
+    edge_cell_r: NDArray[np.integer[Any]],
+    target_level: float,
+    wet_depth: float,
+    band: float | None = None,
+) -> GroupSplit:
+    """The inflow split for the climb to ``target_level``.
+
+    group_of:   per cell, 0 for no source, else its group id.
+    depth, bed: per cell [m]; the water surface is their sum.
+    area:       per cell [m^2].
+
+    The cells the climb covers are the wet cells and the cells with their bed below the
+    target. Each of them that a group reaches through covered cells, and each source
+    cell, goes to its nearest group (``nearest_group``); ground the climb floods counts
+    from the start, so a group with more of it does not fall a step behind.
+    With ``band``, a group's cells whose surface lies more than ``band`` below its river
+    level (the mean surface of its wet source cells, or the target if none is wet) do
+    not count. Each group gets the volume its cells need to reach the target, plus 1 m^3 so that a
+    group already there keeps a trickle, spread over its source cells by area. A group
+    that lags needs more and gets more, so the levels pull together. One group gets
+    everything, spread by area as ``source_cells`` would be, to the last bit.
+    """
+    ids = [int(g) for g in np.unique(group_of) if g > 0]
+    area64 = np.asarray(area, dtype=np.float64)
+    cell_shares = np.zeros(group_of.shape, dtype=np.float64)
+    wet = depth > wet_depth
+    # Ground below the target that the water reaches floods during the climb.
+    covered = wet | (np.asarray(bed) < target_level)
+    owner = nearest_group(group_of, covered, edge_cell_l, edge_cell_r)
+    left = np.asarray(edge_cell_l, dtype=np.int64)
+    right = np.asarray(edge_cell_r, dtype=np.int64)
+    inside = right >= 0
+    owner_l, owner_r = owner[left[inside]], owner[right[inside]]
+    touching = wet[left[inside]] & wet[right[inside]] & (owner_l > 0) & (owner_r > 0)
+    joined = bool((owner_l[touching] != owner_r[touching]).any())
+    if len(ids) == 1:
+        is_source = group_of > 0
+        cell_shares[is_source] += area64[is_source] / area64[is_source].sum()
+        cell_shares /= cell_shares.sum()
+        return GroupSplit(cell_shares, {ids[0]: 1.0}, False)
+    surface = np.asarray(bed, dtype=np.float64) + np.asarray(depth, dtype=np.float64)
+    deficit = area64 * np.clip(target_level - surface, 0.0, None)
+    need: dict[int, float] = {}
+    for g in ids:
+        cells = owner == g
+        if band is not None:
+            river = (group_of == g) & wet
+            river_level = (
+                float((surface[river] * area64[river]).sum() / area64[river].sum())
+                if river.any()
+                else target_level
+            )
+            cells &= surface >= river_level - band
+        need[g] = float(deficit[cells].sum()) + 1.0
+    total = sum(need.values())
+    shares = {g: need[g] / total for g in ids}
+    for g in ids:
+        cells = group_of == g
+        cell_shares[cells] = area64[cells] / area64[cells].sum() * shares[g]
+    return GroupSplit(cell_shares, shares, joined)
+
+
 def _write_whole(path: Path, save: Callable[[BinaryIO], None]) -> int:
     """Write whole or not at all, so a reader never sees half a file. Returns its size."""
     partial = path.with_name(path.name + ".partial")
@@ -203,10 +361,28 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     shares = _build_phase_source_rate(geom, SimulationPhase(1.0, config.sources), valid).astype(
         np.float64
     )
+    flagged: NDArray[np.bool_] | None = None
     if config.source_cells is not None:
         flagged = np.asarray(config.source_cells)
         if flagged.dtype != np.bool_ or flagged.shape != (geom.N,):
             raise ValueError(f"source_cells must be {geom.N} booleans, one per cell of the mesh")
+    # Group per cell in solver order, 0 off the sources; all 0 without groups.
+    group_of = np.zeros(geom.N, dtype=np.int64)
+    group_ids: list[int] = []
+    if config.source_groups is not None:
+        groups = np.asarray(config.source_groups)
+        if (
+            not np.issubdtype(groups.dtype, np.integer)
+            or groups.shape != (geom.N,)
+            or (groups < 0).any()
+        ):
+            raise ValueError(
+                f"source_groups must be {geom.N} integers of 0 or more, one per cell of the mesh"
+            )
+        group_of = np.where(valid, groups[perm], 0).astype(np.int64)
+        group_ids = [int(g) for g in np.unique(group_of) if g > 0]
+        flagged = groups > 0
+    if flagged is not None:
         # Solver cell i is file row perm[i].
         flagged = flagged[perm] & valid
         if flagged.any():
@@ -220,6 +396,31 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
     def reference_level(depth: NDArray[np.float32]) -> float:
         surface = bed[source_cells] + depth[source_cells]
         return float((surface * area[source_cells]).sum() / source_area)
+
+    def group_levels(depth: NDArray[np.float32]) -> dict[str, float]:
+        """The reference level of each group alone, by group id."""
+        levels: dict[str, float] = {}
+        for g in group_ids:
+            cells = group_of == g
+            surface = bed[cells] + depth[cells]
+            levels[str(g)] = float((surface * area[cells]).sum() / area[cells].sum())
+        return levels
+
+    # The split of the climb under way; with fewer than two groups it never changes.
+    split: GroupSplit | None = None
+
+    def split_for(depth: NDArray[np.float32], target: float) -> GroupSplit:
+        return split_by_group(
+            group_of,
+            depth,
+            bed,
+            area,
+            geom.edge_cellL,
+            geom.edge_cellR,
+            target,
+            config.wet_depth_m,
+            config.group_band_m,
+        )
 
     def to_file_order(values: NDArray[Any]) -> NDArray[np.float32]:
         out = np.empty(geom.N, dtype=np.float32)
@@ -245,8 +446,13 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         settings = {
             key: value
             for key, value in asdict(config).items()
-            if key not in ("sources", "source_cells", "output_dir")
+            if key not in ("sources", "source_cells", "source_groups", "output_dir")
         }
+        group_cells = (
+            {str(g): int((group_of == g).sum()) for g in group_ids}
+            if config.source_groups is not None
+            else None
+        )
         (root / RUN_FILE).write_text(
             json.dumps(
                 {
@@ -258,6 +464,7 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
                     "frames_file": FRAMES_FILE,
                     "source_cells": int(source_cells.sum()),
                     "source_area_m2": source_area,
+                    "source_groups": group_cells,
                     "settings": settings,
                 },
                 indent=2,
@@ -328,6 +535,11 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
             "steps_total": int(getattr(solver, "steps_total", 0)),
             "wall_s": time.monotonic() - wall_start,
         }
+        if split is not None:
+            # The split of the climb from this frame on.
+            record["group_levels_m"] = group_levels(depth)
+            record["group_shares"] = {str(g): share for g, share in split.group_shares.items()}
+            record["groups_joined"] = split.joined
         if frame_depth is not None:
             # Rise since the last frame, over the cells that were wet then.
             was_wet = (frame_depth > config.wet_depth_m) & valid
@@ -341,9 +553,13 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         with frames_path.open("a", encoding="utf-8") as out:
             out.write(json.dumps(record) + "\n")
         if config.progress:
+            by_group = ""
+            if split is not None:
+                levels = " ".join(f"{g}:{v:.3f}" for g, v in record["group_levels_m"].items())
+                by_group = f" groups={levels}{' joined' if split.joined else ''}"
             sys.stdout.write(
                 f"[level-rise] frame {frame_index} level={level:.3f} m t={t_now:.0f} s "
-                f"Q={discharge:.1f} m3/s wet={record['wet_cells']}/{n_valid} "
+                f"Q={discharge:.1f} m3/s wet={record['wet_cells']}/{n_valid}{by_group} "
                 f"({trigger}, wall={record['wall_s']:.0f} s)\n"
             )
             sys.stdout.flush()
@@ -351,10 +567,14 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
 
     depth = h_start.astype(np.float32)
     level = reference_level(depth)
+    next_level = next_level_above(level)
+    if config.source_groups is not None:
+        split = split_for(depth, next_level)
+        if len(group_ids) > 1:
+            shares = split.cell_shares
     if not config.continue_run:
         write_frame(depth, None, level, 0.0, "start")
     frame_depth = depth
-    next_level = next_level_above(level)
     first_window = True
     # The solver's clock starts at zero on a run's first window, so a continued run
     # keeps it apart from the run's time.
@@ -426,9 +646,13 @@ def run_level_rise(workflow: SWEWorkflow, config: LevelRiseConfig) -> LevelRiseR
         if stop_reason and not trigger:
             trigger = "end"
         if trigger:
+            climb_to = max(next_level, next_level_above(level))
+            if split is not None and len(group_ids) > 1 and climb_to != next_level:
+                split = split_for(depth, climb_to)
+                shares = split.cell_shares
             write_frame(depth, frame_depth, level, discharge, trigger)
             frame_depth = depth
-            next_level = max(next_level, next_level_above(level))
+            next_level = climb_to
 
     return LevelRiseResult(
         output_dir=root,

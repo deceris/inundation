@@ -186,6 +186,48 @@ Not done:
   discarded buffer holds up to 200 steps and may have run in part, and the host would
   then repeat steps the device had already taken.
 
+## Source groups
+
+`LevelRiseConfig.source_groups` and `group_band_m`, as in [plan.md](plan.md#source-groups),
+with `nearest_group` and `split_by_group` in `inundation/level_rise.py`. Figures from
+MoltenVK on the local M1 Max.
+
+Host, `tests/unit/test_level_rise_groups.py`, 8 tests: nearest group through wet
+cells, ties and dry source cells; a winding path of 1 600 cells split evenly between
+its ends; shares by need for groups apart and touching; ground below the target
+counted up to a crest; the band; one group by area; the config refusals.
+
+GPU, `tests/unit/test_gpu_level_rise.py`, 4 more, on 30 by 6 cells, from a still fill
+at 0.1 m passed as `initial_state_source` in file order. West: a river and a slope.
+East: a lake 0.4 m deep with about three times the area. Gap between the two groups' levels
+(west minus east) at each 0.1 m frame up to 0.6 m:
+
+| Basins | By area (`source_cells`) | By group |
+|---|---|---|
+| Apart, behind a 5 m wall | 0.09 to 0.32 m | under 0.007 m |
+| Joined by a channel one cell wide | 0.08 to 0.19 m | 0.026 m at most, 0.002 m at the top |
+| Apart, stopped at 0.3 m and continued | — | under 0.01 m |
+
+- Through the channel some of the west's water drains east, which a split set at the
+  start of a step cannot know.
+- Counting only the wet cells, as the first offline rule did, left the west 2.5 to
+  3 cm behind on every step of the apart basins.
+- One group gives the frames of `source_cells` to the bit.
+
+Cost: no kernel changed, so a solver step costs what it did. The split runs on the
+host once per level step, with two groups or more. A 0.12 M-cell grid takes 31 ms when
+90 % wet; 2.1 M cells, 0.57 s, about 3 % of a level step of the Świnoujście run.
+Each round of the search costs about 13 µs, so a river 10 000 cells long adds about
+0.13 s. A first version that scanned every wet edge each round took 7 s at 0.12 M cells.
+`INUNDATION_GPU_TIMESTAMPS=1` gives no pass times for a level-rise run: each window
+is one graph, which it counts as warm-up.
+
+Limit: the split assumes the water spreads over a group's ground within a step. On a
+3 km basin with a sheet 5 cm deep at 3.6 m/h it cannot. The group with the sheet then
+gets its share, the water piles up on its river cells, and their level runs ahead (0.68
+against 0.33 m), while sharing by area leaves the sheet dry. At the 0.1 m/h of the
+Wyspa Pucka runs the offline split kept the rivers within about 1 cm.
+
 ## Open
 
 - A rivers-only fill keeps the land level with the rivers only if it is slower below

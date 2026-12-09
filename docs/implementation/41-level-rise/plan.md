@@ -40,6 +40,55 @@ take water in proportion to their areas and are the cells the reference level is
 over. It is on the driver and not a source kind of `SimulationPhase`, because only the
 workflow knows how file rows map to solver cells.
 
+## Source groups
+
+Some meshes cut a river into systems that connect only outside them: on Wyspa Pucka
+the Odra in the west and the Regaliczka and Rybny Kanał in the east. Shared by area,
+the system with more floodplain to fill falls behind, by up to 0.4 m there. In reality
+both follow one river level.
+
+`LevelRiseConfig.source_groups` takes one integer per cell in the mesh file's order: 0
+for no source, 1..k for the river system the cell belongs to. It goes alone, without
+`sources` or `source_cells`.
+
+- **Split.** Before each climb of one level step (at the start, and at each frame that
+  moves the next multiple up) every cell the climb covers goes to the group nearest to
+  it through such cells sharing an edge, and each group gets the volume its cells need
+  to reach that multiple: the area times the shortfall below it, plus 1 m³ so that a
+  group already there keeps a trickle. The climb covers the wet cells and the cells
+  with their bed below the multiple; a crest above it stops the search. A group's own
+  source cells are its own even when dry. Each
+  group's share is spread over its source cells by area, and the total discharge is the
+  same as without groups.
+- **Touching groups.** The split stays by need when the water of two groups touches.
+  A narrow channel between them cannot carry enough to keep them level; on Wyspa Pucka
+  falling back to shares by area once they touched at the north tip left the east 0.8 m
+  behind. Frames still say whether they touch (`groups_joined`).
+- **Band, optional.** With `group_band_m`, a group's cells whose surface lies more than
+  that below its river level (the mean surface of its wet source cells) do not count
+  toward its need. A polder filling slowly through an outlet sits far below the river
+  and would otherwise pull the inflow to the group it touches: on the open-outlet
+  Pucka run the east ended 0.16 m above the west at 1.0 m. Off by default; the closed
+  hero run matched its rivers within about 1 cm without it.
+- **Ground about to flood.** Counting only the wet cells, as the first offline rule
+  did, leaves out the ground a step floods. A group with more of it then falls behind
+  by that much each step and catches up the next: 2.5 to 3 cm on the test basins at
+  3.6 m/h, under 0.6 cm with that ground counted.
+- **Nearest.** All groups grow at once from their wet source cells, one ring of covered
+  cells per round, in numpy alone; a cell two groups reach in the same round goes to
+  the smaller id. Water or ground that no group reaches, such as a pond behind a levee
+  higher than the target, belongs to none.
+- **One group** is `source_cells`, to the last bit.
+- **Reference level.** Unchanged: the mean over all source cells, every group's.
+- **One call.** The split changes only the source rate between windows; the solver is
+  never made again, so a run needs one Vulkan instance however many steps it climbs.
+- **Restart.** The split depends only on the state, so `continue_run` computes it again
+  from the restart state.
+
+The split was first run outside the driver, in legs of one level step with a patched
+private source builder (`level_split.py` beside the Wyspa Pucka runs); this moves the
+same rule into the driver.
+
 ## Driver
 
 `run_level_rise(workflow, LevelRiseConfig)` in `inundation/level_rise.py`, on a prepared
@@ -91,6 +140,10 @@ A frame's record: `frame`, `file`, `level_m`, `t_s`, `trigger` (`start`, `level`
 `local`, `end`), `discharge_m3s` of its last window, `wet_cells`, `wet_area_m2`,
 `volume_m3`, `injected_m3`, `steps_total`, `wall_s`, and for the cells that were wet at
 the frame before: `newly_wet_cells`, `rise_max_m`, `rise_p99_m`, `rise_p999_m`.
+With `source_groups`, also `group_levels_m` (each group's mean water surface over its
+own source cells, by group id), and the split of the climb from this frame on:
+`group_shares` (by group id) and `groups_joined` (the water of two groups touches). `run.json` then holds
+`source_groups`: the source cell count of each group.
 
 A frame file is written under another name and renamed, so a reader never sees half of
 one. Water level at a cell is its depth plus its bed.

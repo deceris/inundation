@@ -424,7 +424,13 @@ result = run_level_rise(
 ```
 
 `source_cells` takes one flag per cell in the mesh file's order instead of
-`sources`, for a source that is a column of the mesh. The level is the mean water surface over the source cells, and the discharge
+`sources`, for a source that is a column of the mesh. `source_groups` takes one
+integer per cell instead (0 no source, 1..k a river system), for rivers that
+connect only outside the mesh: before each level step every group gets the
+volume the ground nearest to it, wet or about to flood, needs to reach the
+next level, so all of them rise together, and frames record `group_levels_m` and `groups_joined`.
+`group_band_m` leaves out water lying more than that below a group's river
+level, such as a polder filling slowly through an outlet. The level is the mean water surface over the source cells, and the discharge
 of each short window is the rise rate times the wet area; the sources'
 discharges are only shares of it. The run stops when every cell is wet, or at
 `top_level_m`, `max_sim_s` or `max_wall_s`. Frames go to `output_dir` as they
