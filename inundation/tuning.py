@@ -54,6 +54,12 @@ SIM_DT_MAX_TICKS = 1 << 24
 # workgroup. The resident kernels hard-code it as local_size_x and ``>> 8``.
 ACTIVE_BLOCK_CELLS = 256
 
+# Cells with more edges than this do not walk their row in the update kernel: a pass
+# before it, one thread per row entry, lays their contributions out for it
+# (docs/implementation/45-long-cell-gather/plan.md). A building is one cell with up to
+# hundreds of edges; 8 measured best of 8, 16 and 32.
+LONG_CELL_EDGES = 8
+
 # Backends whose run() returns hu and hv snapshots. The others accept the flag
 # for interface compatibility but return depth only, so the workflow refuses it.
 MOMENTUM_SNAPSHOT_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})

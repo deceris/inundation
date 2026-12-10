@@ -32,6 +32,7 @@ from inundation.vulkan.gpu_resident_batch import (
     _pc_block_mark,
     _pc_cfl_edge_gather,
     _pc_cfl_gather,
+    _pc_long_gather,
     _pc_source_resident,
     _pc_step_control,
 )
@@ -45,6 +46,7 @@ from inundation.vulkan.shaders import (
     FLUX_GLSL,
     FLUX_RESIDENT_GATHER_GLSL,
     FLUX_RESIDENT_GLSL,
+    LONG_GATHER_GLSL,
     SOURCE_RESIDENT_GLSL,
     STEP_CONTROL_GLSL,
     UPDATE_GLSL,
@@ -75,14 +77,17 @@ CFL = 55.0
 STAGE = 1.0  # must stay a valid stage: the shader branches on it
 TRACK_CLAMP = 1.0
 
-# GLSL field name -> the value the helper is expected to place there. The two
-# count fields and the unused-dt alias are spelled differently across shaders
-# but carry the same argument.
+# GLSL field name -> the value the helper is expected to place there. The count
+# fields and the unused-dt alias are spelled differently across shaders but carry
+# the same argument; the resident update kernels read the long-cell threshold from
+# the slot the host-driven one reads dt from.
 FIELD_VALUES = {
     "num_edges": COUNT_BITS,
     "num_cells": COUNT_BITS,
+    "num_entries": COUNT_BITS,
     "dt": DT,
     "dt_unused": DT,
+    "long_edges": DT,
     "g": G,
     "dry_tol": DRY_TOL,
     "cfl_number": CFL,
@@ -264,6 +269,11 @@ class TestResidentPushConstants:
     def test_cfl_gather_matches_the_shader_struct(self) -> None:
         assert _pc_cfl_gather(int(NUM_ELEMENTS), CFL) == expected_layout(CFL_GATHER_GLSL)
 
+    def test_long_gather_matches_the_shader_struct(self) -> None:
+        assert _pc_long_gather(int(NUM_ELEMENTS), DRY_TOL, int(STAGE)) == expected_layout(
+            LONG_GATHER_GLSL
+        )
+
 
 ALL_SHADERS = [
     FLUX_GLSL,
@@ -281,6 +291,7 @@ ALL_SHADERS = [
     SOURCE_RESIDENT_GLSL,
     BLOCK_MARK_GLSL,
     BLOCK_DILATE_GLSL,
+    LONG_GATHER_GLSL,
 ]
 
 
@@ -306,6 +317,7 @@ class TestCounts:
         assert self._decode(_pc_source_resident(self.BIG, DRY_TOL, True, G, CFL)[0]) == self.BIG
         assert self._decode(_pc_cfl_edge_gather(self.BIG, G, DRY_TOL)[0]) == self.BIG
         assert self._decode(_pc_cfl_gather(self.BIG, CFL)[0]) == self.BIG
+        assert self._decode(_pc_long_gather(self.BIG, DRY_TOL, 0)[0]) == self.BIG
         marks = _pc_block_mark(self.BIG, self.BIG - 1, DRY_TOL, True)
         assert (self._decode(marks[0]), self._decode(marks[1])) == (self.BIG, self.BIG - 1)
         assert self._decode(_pc_block_dilate(self.BIG, False)[0]) == self.BIG

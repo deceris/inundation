@@ -49,6 +49,7 @@ from ..mesh.blocks import (
     cell_row_neighbours,
     edge_order_by_block,
     edge_workgroup_block_ranges,
+    long_cell_rows,
     num_blocks,
     remap_cell_edges,
 )
@@ -58,6 +59,7 @@ from ..tuning import (
     CFL_DEFAULT,
     LINK_HELD_FRACTION,
     LINK_LEVEL_FRACTION,
+    LONG_CELL_EDGES,
     OPEN_INFLOW,
     OPEN_STAGE,
     compute_workgroups,
@@ -258,6 +260,16 @@ def _pc_cfl_gather(nc: int, cfl: float) -> list[float]:
     return [uint_as_float_bits(nc), cfl]
 
 
+def _pc_long_gather(n_entries: int, dry_tol: float, stage: int) -> list[float]:
+    return [uint_as_float_bits(n_entries), dry_tol, float(stage)]
+
+
+# Threshold the update kernels get when no cell is long: no edge count exceeds it.
+_NO_LONG_CELLS = 3.0e38
+# Words per row entry of the long cells' layout: mass, momentum x and y, CFL term.
+_LONG_WORDS = 4
+
+
 # Flag words per block in the active-set buffer: wet, active, forced.
 _BLOCK_FLAG_WORDS = 3
 _BLOCK_FORCED = 2
@@ -299,9 +311,21 @@ class SWESolverGpuResidentBatch(SWESolver):
     # number is the only knob.
     cfl_safety: float = 1.0
 
-    def __init__(self, *args: Any, muscl: bool = False, **kwargs: Any) -> None:
-        """``muscl`` adds linear reconstruction; the first-order kernels are not touched."""
+    def __init__(
+        self,
+        *args: Any,
+        muscl: bool = False,
+        long_cell_edges: int = LONG_CELL_EDGES,
+        **kwargs: Any,
+    ) -> None:
+        """``muscl`` adds linear reconstruction; the first-order kernels are not touched.
+
+        Cells with more than ``long_cell_edges`` edges take their fluxes through the
+        long-cell pass (``LONG_GATHER_GLSL``); zero turns it off. Results are the same
+        either way.
+        """
         self.muscl = muscl
+        self._long_cell_edges = long_cell_edges
         # Culvert links; none until set_links().
         self._n_links = 0
         self._n_link_ends = 0
@@ -410,14 +434,33 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.t_h_lo = self._mgr.tensor(np.zeros(self.N, dtype=np.float32))
         self.t_h1_lo = self._mgr.tensor(np.zeros(self.N, dtype=np.float32))
         self._comp_extra = [self.t_h_lo, self.t_h1_lo]
+        # Long cells: their row entries laid end to end, each cell's first entry there,
+        # and what the update adds per entry. The values hold at least one cell's worth of
+        # entries from position zero, where every other cell's first entry points: a
+        # compiler may run the update's long branch for a cell that does not take it, and
+        # on Metal a read past a buffer's end loses the whole command buffer (seen as "no
+        # time progress" on meshes with no long cell, 45-long-cell-gather/results.md).
+        long_entries, long_start = long_cell_rows(geom.cell_edge_ptr, self._long_cell_edges)
+        self._n_long = int(long_entries.shape[0])
+        max_edges = int(np.diff(geom.cell_edge_ptr).max())
+        self.t_long_start = self._mgr.tensor(_f32_bits(long_start))
+        self.t_long_flux = self._mgr.tensor(
+            np.zeros(_LONG_WORDS * max(self._n_long, max_edges), dtype=np.float32)
+        )
+        self.t_long_list = self._mgr.tensor(
+            _f32_bits(long_entries.ravel() if self._n_long else np.zeros(2, dtype=np.uint32))
+        )
+        self._long_extra = [self.t_long_start, self.t_long_flux, self.t_long_list]
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
-        # 24-27, compensated depth at 28-29, the per-entry neighbour at 30.
+        # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
+        # cells at 31-33.
         self._active_tensors = [
             *self._update_tensors,
             *self._active_extra,
             *self._gather_extra,
             *self._comp_extra,
             self.t_cell_nbr,
+            *self._long_extra,
         ]
         # Open edges: the base class's (condition, value) words, read where the
         # update kernels read the clamp mass, and each stretch's edges and tally.
@@ -461,6 +504,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     *self._open_extra,
                     self.t_cell_nbr,
                     self.t_cell_len,
+                    *self._long_extra,
                 ]
             )
         ).eval()
@@ -516,6 +560,17 @@ class SWESolverGpuResidentBatch(SWESolver):
         }
         self._wg_c = wg_c
         self._build_update_algos()
+        self._algo_long_gather = [
+            self._mgr.algorithm(
+                self._active_tensors,
+                spv["long_gather"],
+                workgroup=(max(1, math.ceil(self._n_long / self._work_group_size)), 1, 1),
+                spec_consts=[],
+                push_consts=_pc_long_gather(self._n_long, dry_tol, stage),
+            )
+            for stage in (0, 1)
+        ]
+        self._barrier_long = kp.OpComputeBarrier([self.t_long_flux])
         self._build_cfl_algos(spv, N, E, wg_e, wg_c, g, dry_tol)
         self._algo_cfl_edge_gather = self._mgr.algorithm(
             self._flux_tensors,
@@ -639,8 +694,15 @@ class SWESolverGpuResidentBatch(SWESolver):
                     spv,
                     workgroup=self._wg_c,
                     spec_consts=[],
+                    # The second word is the long-cell threshold in the resident kernels.
                     push_consts=_pc_update(
-                        self.N, 0.0, stage, self._g, self._dry_tol, self._cfl, self.track_clamp
+                        self.N,
+                        float(self._long_cell_edges) if self._n_long else _NO_LONG_CELLS,
+                        stage,
+                        self._g,
+                        self._dry_tol,
+                        self._cfl,
+                        self.track_clamp,
                     ),
                 )
                 for stage in (0, 1)
@@ -883,6 +945,9 @@ class SWESolverGpuResidentBatch(SWESolver):
             if self.n_open:
                 rec(seq, kp.OpAlgoDispatch(self._algo_tally), f"open tally {stage}")
                 rec(seq, self._barrier_tally, f"  barrier tally {stage}")
+            if self._n_long and self.deterministic:
+                rec(seq, kp.OpAlgoDispatch(self._algo_long_gather[stage]), f"long gather {stage}")
+                rec(seq, self._barrier_long, f"  barrier long gather {stage}")
             rec(seq, kp.OpAlgoDispatch(update[stage]), f"update {stage}")
             rec(seq, self._barrier_state, f"  barrier update {stage}")
         if use_source:

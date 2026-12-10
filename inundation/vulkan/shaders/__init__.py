@@ -27,6 +27,7 @@ from .resident import (
     LINK_BOUND_GLSL,
     LINK_FLOW_GLSL,
     LINK_GATHER_GLSL,
+    LONG_GATHER_GLSL,
     SOURCE_RESIDENT_GLSL,
     STEP_CONTROL_GLSL,
     TALLY_RESIDENT_GLSL,
@@ -102,6 +103,7 @@ def compile_all() -> dict[str, bytes]:
         "link_flow": compile_glsl(LINK_FLOW_GLSL, "link_flow_kernel"),
         "link_gather": compile_glsl(LINK_GATHER_GLSL, "link_gather_kernel"),
         "link_bound": compile_glsl(LINK_BOUND_GLSL, "link_bound_kernel"),
+        "long_gather": compile_glsl(LONG_GATHER_GLSL, "long_gather_kernel"),
     }
 
 
@@ -123,6 +125,7 @@ __all__ = [
     "LINK_BOUND_GLSL",
     "LINK_FLOW_GLSL",
     "LINK_GATHER_GLSL",
+    "LONG_GATHER_GLSL",
     "SOURCE_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",

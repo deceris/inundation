@@ -60,6 +60,29 @@ def cell_row_neighbours(
     return np.where(right, edge_cell_l[edge], edge_cell_r[edge]).astype(np.int32)
 
 
+def long_cell_rows(
+    cell_edge_ptr: NDArray[np.int32], long_edges: int
+) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:
+    """The CSR entries of every cell with more than ``long_edges`` edges, laid end to end.
+
+    Returns ``(entries, start)``: ``entries[j] = (row position, cell)`` for entry ``j`` of
+    the layout, cell after cell in cell order and each cell's entries in row order, and
+    ``start[cell]``, the layout position of a long cell's first entry (zero for the rest).
+    ``long_edges <= 0`` means no cell is long.
+    """
+    ptr = np.asarray(cell_edge_ptr, dtype=np.int64)
+    degree = np.diff(ptr)
+    cells = np.flatnonzero(degree > long_edges) if long_edges > 0 else np.zeros(0, np.int64)
+    counts = degree[cells]
+    first = np.cumsum(counts) - counts
+    start = np.zeros(degree.size, dtype=np.uint32)
+    start[cells] = first
+    cell_of = np.repeat(cells, counts)
+    within = np.arange(int(counts.sum())) - np.repeat(first, counts)
+    entries = np.column_stack([ptr[cell_of] + within, cell_of]).astype(np.uint32)
+    return entries, start
+
+
 def edge_workgroup_block_ranges(
     sorted_cell_l: NDArray[np.int32], workgroup: int, block_cells: int
 ) -> NDArray[np.uint32]:

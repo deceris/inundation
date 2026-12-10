@@ -488,6 +488,20 @@ _UPDATE_SUM_GATHER = """\
         kend = cptr[i + 1u];
     }
     bool own_dry = hi < pc.dry_tol;
+    // A long cell's contributions were laid out by LONG_GATHER_GLSL, in row order, a
+    // skipped entry as +0.0: these sums start at +0.0 and so are never -0.0, which
+    // adding +0.0 would change.
+    if (float(kend - cptr[i]) > pc.long_edges) {
+        uint j0 = lstart[i];
+        uint jend = j0 + (kend - cptr[i]);
+        for (uint j = j0; j < jend; ++j) {
+            sdh  += lef[4u * j];
+            sdhu += lef[4u * j + 1u];
+            sdhv += lef[4u * j + 2u];
+            if (pc.stage > 0.5) { lam += lef[4u * j + 3u]; }
+        }
+        kend = cptr[i];
+    }
     for (uint k = cptr[i]; k < kend; ++k) {
         uint s = cidx[k];
         uint e = s >> 1;
@@ -534,6 +548,20 @@ layout(set=0, binding=29) buffer H1LO   { float h1_lo[];  };
 # (docs/implementation/43-update-pass-profile/results.md).
 _NBR_BINDING = """\
 layout(set=0, binding=30) buffer CNBR   { int   cnbr[];   };
+"""
+
+# Long cells (more than ``LONG_CELL_EDGES`` edges, see tuning.py). A thread that walks a
+# row of hundreds of entries holds the update pass open: every entry costs it the index,
+# the neighbour, the neighbour's depth and the edge record, one read after another. So
+# LONG_GATHER_GLSL, one thread per row entry of the long cells, writes what the update's
+# loop would add for that entry into binding 32, four words per entry (mass, momentum x
+# and y with the side's sign, CFL term), and the update adds a long cell's entries from
+# there, in row order. Binding 31 is each long cell's first entry in that layout,
+# binding 33 each entry's (row position, cell). The update takes the threshold as a push
+# constant, so a mesh without long cells, or a solver with them off, passes a huge one.
+_LONG_BINDINGS = """\
+layout(set=0, binding=31) buffer LSTART { uint  lstart[]; };
+layout(set=0, binding=32) buffer LEF    { float lef[];    };
 """
 
 _UPDATE_DEPTH_PLAIN = """\
@@ -583,14 +611,14 @@ def _update_resident(gather: bool, compensated: bool = False) -> str:
         "#version 450\n\nlayout(local_size_x = 256) in;\n\n"
         + _BINDINGS
         + _ACTIVE_BINDINGS
-        + (_GATHER_BINDINGS + _NBR_BINDING if gather else "")
+        + (_GATHER_BINDINGS + _NBR_BINDING + _LONG_BINDINGS if gather else "")
         + (_COMP_BINDINGS if compensated else "")
         + """\
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
 
 layout(push_constant) uniform PC {
     uint  num_cells;
-    float dt_unused;
+    float long_edges;
     float g;
     float dry_tol;
     float cfl_number;
@@ -700,6 +728,66 @@ UPDATE_RESIDENT_GLSL = _update_resident(gather=False)
 UPDATE_RESIDENT_GATHER_GLSL = _update_resident(gather=True)
 UPDATE_RESIDENT_COMP_GLSL = _update_resident(gather=False, compensated=True)
 UPDATE_RESIDENT_GATHER_COMP_GLSL = _update_resident(gather=True, compensated=True)
+
+# One invocation per row entry of the long cells: the value the update's loop would add
+# for it, under the same tests on the same bits (the cell's mark, its own depth, the
+# neighbour's depth), so a value not written this stage is never read here either.
+LONG_GATHER_GLSL = (
+    "#version 450\n\nlayout(local_size_x = 256) in;\n\n"
+    + _BINDINGS
+    + _ACTIVE_BINDINGS
+    + _GATHER_BINDINGS
+    + _NBR_BINDING
+    + _LONG_BINDINGS
+    + """\
+layout(set=0, binding=33) buffer LLIST  { uint  llist[];  };
+
+layout(push_constant) uniform PC {
+    uint  num_entries;
+    float dry_tol;
+    float stage;
+} pc;
+
+void main() {
+    uint j = gl_GlobalInvocationID.x;
+    if (j >= pc.num_entries) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint k = llist[2u * j];
+    uint i = llist[2u * j + 1u];
+    if (!block_active(block_of(i))) return;
+
+    vec4 v = vec4(0.0);
+    if (touched[i] != 0u) {
+        float hi = (pc.stage < 0.5) ? h[i] : h1[i];
+        bool skip = false;
+        if (hi < pc.dry_tol) {
+            int nb = cnbr[k];
+            if (nb == -1) {
+                skip = true;  // a wall mirrors this dry cell
+            } else if (nb >= 0) {
+                bool pred = pc.stage > 0.5 && block_active(block_of(uint(nb)));
+                if ((pred ? h1[nb] : h[nb]) < pc.dry_tol) { skip = true; }
+            }
+        }
+        if (!skip) {
+            uint s = cidx[k];
+            uint o = EF_WORDS * (s >> 1);
+            if ((s & 1u) != 0u) {
+                v.xyz = vec3(-ef[o], -ef[o + 3u], -ef[o + 4u]);
+            } else {
+                v.xyz = vec3(ef[o], ef[o + 1u], ef[o + 2u]);
+            }
+            if (pc.stage > 0.5) { v.w = ef[o + EF_CFL]; }
+        }
+    }
+    lef[4u * j]      = v.x;
+    lef[4u * j + 1u] = v.y;
+    lef[4u * j + 2u] = v.z;
+    lef[4u * j + 3u] = v.w;
+}
+
+"""
+)
 
 # Prologue CFL bound for the gather path: each edge's wave-speed term (as in
 # CFL_ACCUM_GLSL) into binding 24, then each cell sums its edges in CSR order
@@ -1464,6 +1552,7 @@ __all__ = [
     "LINK_BOUND_GLSL",
     "LINK_FLOW_GLSL",
     "LINK_GATHER_GLSL",
+    "LONG_GATHER_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",
     "UPDATE_RESIDENT_COMP_GLSL",

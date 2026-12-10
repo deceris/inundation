@@ -127,15 +127,32 @@ image the harnesses do not start: the staged tree had no EA benchmark dataset.
   and `dambreak_building` on the after tree hung for an hour in the second (the machine
   had been asleep; the cluster was unreachable in the same half hour) and was run again.
 
-**Speed on the Mac is not established.** The suite's median wall times, after against
-before: `floodplain_depressions` +6.9 %, `flood_propagation` +5.0 %, `dambreak` +3.5 %
-and −0.9 %, `radial_dambreak` +2.5 %, `momentum_obstruction` +2.0 %, `parabolic_bowl`
-−4.2 %, and the `open_boundary` cases between −35 % and +33 %. The two trees ran half an
-hour to two hours apart, with other sessions on the same GPU part of the time, and
-[effort 42](../42-parallel-open-tally/results.md#wall-time-of-the-small-cases) found
-differences of this size between two runs of one tree. The mid-sized cases all lean
-slower, though, so the gain measured on the NVIDIA cards may not hold on MoltenVK. An
-A/B in turn, as in effort 42, would settle it; it has not been run.
+### Speed on the Mac
+
+The suite's median wall times leaned slower after the change (`floodplain_depressions`
++6.9 %, `flood_propagation` +5.0 %, `dambreak` +3.5 % and −0.9 %, `radial_dambreak`
++2.5 %, `momentum_obstruction` +2.0 %, `parabolic_bowl` −4.2 %, the `open_boundary`
+cases between −35 % and +33 %), with the two trees run half an hour to two hours apart.
+So the three trees were then run in turn, three rounds, on the same evening: the two
+Szczecin meshes with 6 min of rain and pass timing, and two gate cases with one repeat.
+Other sessions used the GPU during it, and one tree's runs differ by 15 % to 30 %:
+
+| Mean of 3 rounds | `7ffee0b` | Effort 44 | Effort 45 |
+| --- | --- | --- | --- |
+| Szczecin 0.23 M, ms per step | 1.72 (1.61 to 1.85) | 1.71 (1.52 to 1.92) | 1.51 (1.37 to 1.63) |
+| Szczecin 0.81 M, ms per step | 3.67 (3.56 to 3.85) | 3.77 (3.38 to 4.44) | 3.74 (3.32 to 4.01) |
+| `floodplain_depressions`, s | 42.5 (35.9 to 52.4) | 45.1 (40.7 to 50.4) | 40.7 (34.4 to 46.3) |
+| `flood_propagation`, s | 49.1 (44.4 to 55.3) | 35.8 (32.8 to 41.0) | 40.1 (34.0 to 50.5) |
+
+- The change of this effort makes no measurable difference on MoltenVK, either way:
+  every figure of its column is inside the spread of the column before it, and the gate
+  cases that leaned slower in the suite go both ways here. The 5 % the whole-record flux
+  write gains on the NVIDIA cards does not show on the Mac.
+- All nine runs of a mesh give the same state hash and step count across the three
+  trees: the results are bit-identical on MoltenVK as well.
+- Effort 45's column is discussed in [its results](../45-long-cell-gather/results.md).
+
+Log: `~/.cache/deceris/solver-snapshots/ab45/ab.log`.
 
 ## Files
 

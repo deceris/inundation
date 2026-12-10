@@ -21,6 +21,7 @@ from inundation.mesh.blocks import (
     dilate_blocks,
     edge_order_by_block,
     edge_workgroup_block_ranges,
+    long_cell_rows,
     num_blocks,
     remap_cell_edges,
 )
@@ -210,3 +211,25 @@ def test_cell_row_neighbours_gives_the_cell_across_each_entry() -> None:
 
     assert nbr.dtype == np.int32
     assert nbr.tolist() == [-1, 1, 0, -2]
+
+
+def test_long_cell_rows_lays_the_long_cells_entries_end_to_end() -> None:
+    # Edge counts 3, 5, 2, 4: with a threshold of 3 the cells 1 and 3 are long.
+    ptr = np.array([0, 3, 8, 10, 14], dtype=np.int32)
+
+    entries, start = long_cell_rows(ptr, 3)
+
+    assert entries.dtype == np.uint32 and start.dtype == np.uint32
+    assert entries[:, 0].tolist() == [3, 4, 5, 6, 7, 10, 11, 12, 13]
+    assert entries[:, 1].tolist() == [1, 1, 1, 1, 1, 3, 3, 3, 3]
+    assert start.tolist() == [0, 0, 0, 5]
+
+
+@pytest.mark.parametrize("long_edges", [0, 5])
+def test_long_cell_rows_is_empty_when_off_or_when_no_cell_is_long(long_edges: int) -> None:
+    ptr = np.array([0, 3, 8, 10, 14], dtype=np.int32)
+
+    entries, start = long_cell_rows(ptr, long_edges)
+
+    assert entries.shape == (0, 2)
+    assert start.tolist() == [0, 0, 0, 0]
