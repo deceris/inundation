@@ -19,6 +19,7 @@ from .atmosphere import Atmosphere, forcing_fields
 from .links import LinkReport, LinkTable, empty_links, links_sidecar, read_links
 from .mesh.boundaries import conveyance_split, select_boundary_edges
 from .mesh.cache import (
+    check_mesh_matches_cache,
     geometry_cache_key,
     load_geometry_cache,
     load_geometry_cache_artifact,
@@ -26,11 +27,13 @@ from .mesh.cache import (
 )
 from .mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
 from .mesh.loader import (
+    load_mesh_cells,
     load_mesh_file,
     load_mesh_ids,
     load_mesh_infiltration,
     load_mesh_infiltration_decay,
 )
+from .mesh.roof_rain import RoofCatchment, roof_catchment
 from .tuning import (
     ATMOSPHERE_BACKENDS,
     DRY_TOL_DEFAULT,
@@ -208,8 +211,11 @@ class WorkflowConfig:
     """Runtime configuration for SWEWorkflow.
 
     ``mesh_source`` is required unless ``geometry_cache_source`` points at a
-    prebuilt geometry-cache artifact (see ``inundation.mesh.build_geometry_cache``),
-    in which case the mesh file is never opened.
+    prebuilt geometry-cache artifact (see ``inundation.mesh.build_geometry_cache``).
+    With the artifact alone the mesh file is never opened. With both, the geometry
+    comes from the artifact and the mesh file is read only for its per-cell columns
+    (``id`` for links, ``infiltration_mm_h``, ``building_id`` for roof rain), after a
+    check that its cells are the artifact's.
     """
 
     # None is only valid together with geometry_cache_source.
@@ -263,6 +269,10 @@ class WorkflowConfig:
     # Infiltration: the loss rate of each cell is the mesh file's ``infiltration_mm_h``
     # column (docs/implementation/36-infiltration/plan.md). False runs without it.
     use_infiltration: bool = True
+    # Rain on a building cell falls on the ground beside it (inundation/roof_rain.py,
+    # docs/implementation/47-roof-rain-beside-cache/plan.md). Needs mesh_source for the
+    # mesh's building_id; a mesh without that column rains on every cell as before.
+    route_roof_rain: bool = False
     steps_per_graph: int | None = None
     # GPU-resident only: fixed-order flux sums (bit-identical repeat runs)
     # instead of float atomics. None keeps the backend default (on).
@@ -283,6 +293,10 @@ class WorkflowConfig:
             raise ValueError(
                 "mesh_source is required unless geometry_cache_source points at a "
                 "prebuilt geometry-cache artifact"
+            )
+        if self.route_roof_rain and self.mesh_source is None:
+            raise ValueError(
+                "route_roof_rain reads the mesh's building_id, so it needs mesh_source"
             )
         if self.manning_n <= 0:
             raise ValueError(f"manning_n must be positive, got {self.manning_n}")
@@ -824,8 +838,13 @@ def _build_phase_source_rate(
     geom: MeshGeometry,
     phase: SimulationPhase,
     valid_cell: NDArray[np.bool_],
+    rain_area: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float32]:
-    """Build per-cell source array [m^3/s] for one phase."""
+    """Build per-cell source array [m^3/s] for one phase.
+
+    Rain falls on ``rain_area`` [m^2] per cell (solver order) when given, a roof's rain
+    moved to the ground beside it, else on each cell's own area.
+    """
     src = np.zeros(geom.N, dtype=np.float32)
     origin_x, origin_y = geom.origin.tolist()
     for source in phase.sources:
@@ -854,7 +873,8 @@ def _build_phase_source_rate(
             continue
         src[mask] += np.float32(source.discharge_m3s) * (cell_area / area_sum)
     if phase.rain_m_per_s > 0.0:
-        src += (geom.area * valid_cell * phase.rain_m_per_s).astype(np.float32)
+        area = geom.area if rain_area is None else rain_area
+        src += (area * valid_cell * phase.rain_m_per_s).astype(np.float32)
     return src
 
 
@@ -890,6 +910,10 @@ class SWEWorkflow:
         self.infiltration_final: NDArray[np.float32] | None = None
         self.infiltration_scale_m: NDArray[np.float32] | None = None
         self.link_report: LinkReport | None = None
+        # With route_roof_rain, the area [m^2] each cell rains over in solver order, and
+        # the catchment it came from (file order); None when rain falls on every cell.
+        self.rain_area: NDArray[np.float64] | None = None
+        self.roof_catchment: RoofCatchment | None = None
         self.faces_flat: NDArray[np.int32] | None = None
         self.face_offsets: NDArray[np.int32] | None = None
         self.zb_from_file: NDArray[np.float32] | None = None
@@ -1011,6 +1035,33 @@ class SWEWorkflow:
 
         if perm is None:
             raise RuntimeError("perm was not set alongside geom — internal prepare() bug")
+
+        # The mesh's own cells, when its per-cell columns are read beside a cache (checked
+        # to be the cache's cells first) or roof rain needs the polygons.
+        mesh_cells: tuple[NDArray[Any], NDArray[np.bool_] | None] | None = None
+        if mesh_source is not None and (cache_source is not None or self.config.route_roof_rain):
+            mesh_cells = load_mesh_cells(mesh_source)
+            if cache_source is not None:
+                check_mesh_matches_cache(mesh_source, mesh_cells[0], geom, perm)
+                _log(f"mesh file {mesh_source} matches the cache, read for its cell columns")
+
+        rain_area: NDArray[np.float64] | None = None
+        catchment: RoofCatchment | None = None
+        if self.config.route_roof_rain:
+            if mesh_cells is None:
+                raise RuntimeError("route_roof_rain without mesh cells — internal prepare() bug")
+            polygons, building = mesh_cells
+            if building is None:
+                _log("roof rain: the mesh has no building_id, rain falls on every cell")
+            else:
+                catchment = roof_catchment(polygons, building)
+                if catchment.area_m2.size != geom.N:
+                    raise ValueError(
+                        f"roof rain: {catchment.area_m2.size} cells in {mesh_source} for "
+                        f"{geom.N} in the geometry"
+                    )
+                rain_area = catchment.area_m2[perm]
+                _log(catchment.summary())
 
         links, link_report = empty_links(), None
         if links_path is not None:
@@ -1147,6 +1198,8 @@ class SWEWorkflow:
         if links.n:
             cast("Any", solver).set_links(links)
         self.infiltration_rate = infiltration_rate
+        self.rain_area = rain_area
+        self.roof_catchment = catchment
         self.infiltration_final = infiltration_final
         self.infiltration_scale_m = infiltration_scale_m
         if infiltration_rate is not None:
@@ -1198,7 +1251,7 @@ class SWEWorkflow:
                 raise ValueError(f"Phase {phase_index} has non-positive duration.")
 
             t_end = t_current + phase.duration_s
-            src = _build_phase_source_rate(self.geom, phase, valid_cell)
+            src = _build_phase_source_rate(self.geom, phase, valid_cell, self.rain_area)
             if self._open_stretches:
                 self.solver.set_open_conditions(
                     *_build_phase_open_conditions(
@@ -1270,7 +1323,8 @@ class SWEWorkflow:
             else h_final.astype(np.float64)
         )
         volume_final_m3 = float((h_precise * area.astype(np.float64)).sum())
-        rained_area_m2 = float(area[valid_cell].astype(np.float64).sum())
+        rain_area = area.astype(np.float64) if self.rain_area is None else self.rain_area
+        rained_area_m2 = float(rain_area[valid_cell].sum())
         volume_injected_m3 = float(
             sum(
                 phase.duration_s

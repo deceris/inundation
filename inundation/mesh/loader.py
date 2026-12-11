@@ -115,6 +115,51 @@ def load_mesh_ids(path: str) -> NDArray[np.int64]:
     return ids.astype(np.int64)
 
 
+def load_mesh_cells(path: str) -> tuple[NDArray[Any], NDArray[np.bool_] | None]:
+    """The mesh file's cell polygons (shapely) in the order ``load_mesh_file`` keeps, and
+    which of them carry a ``building_id`` (``None`` when the file has no such column).
+
+    GIS formats only: the per-cell columns read beside a geometry cache live there.
+    """
+    import os as _os
+
+    ext = _os.path.splitext(path)[1].lower()
+    if not _os.path.isfile(path):
+        raise FileNotFoundError(f"Mesh file not found: {path}")
+    if ext in (".parquet", ".geoparquet"):
+        import pyarrow.parquet as pq
+        from shapely import from_wkb, is_missing
+
+        names = pq.read_schema(path).names
+        has_buildings = "building_id" in names
+        table = pq.read_table(
+            path, columns=["geometry", *(["building_id"] if has_buildings else [])]
+        )
+        geoms = from_wkb(table.column("geometry").to_numpy(zero_copy_only=False))
+        not_null = ~is_missing(geoms)
+        building = (
+            ~table.column("building_id").is_null().to_numpy(zero_copy_only=False)[not_null]
+            if has_buildings
+            else None
+        )
+        return np.asarray(geoms[not_null]), building
+    if ext in (".gpkg", ".shp"):
+        import geopandas as gpd
+
+        gdf = gpd.read_file(path)
+        valid = gdf.geometry.notna()
+        building = (
+            gdf.loc[valid, "building_id"].notna().to_numpy()
+            if "building_id" in gdf.columns
+            else None
+        )
+        return np.asarray(gdf.geometry[valid]), building
+    raise ValueError(
+        f"Mesh file '{path}': per-cell columns are read from .parquet, .geoparquet, .gpkg "
+        "or .shp only"
+    )
+
+
 def _read_number_column(
     path: str, name: str
 ) -> tuple[NDArray[np.float64], NDArray[np.bool_] | None] | None:

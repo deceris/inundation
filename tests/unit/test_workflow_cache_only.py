@@ -98,7 +98,9 @@ def test_prepare_uses_cache_artifact_without_mesh_file(
 def test_cache_artifact_takes_precedence_over_mesh_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With both inputs set the artifact wins and the mesh path is never used."""
+    """With both inputs set the geometry comes from the artifact and the mesh file is
+    read only for its per-cell columns, never loaded as geometry; a mesh file that is
+    not there is refused (tests/unit/test_mesh_beside_cache.py covers the columns)."""
     mesh_path = tmp_path / "mesh.obj"
     _write_quad_obj(mesh_path)
     artifact = build_geometry_cache(mesh_path, tmp_path / "mesh.geometry.npz")
@@ -106,14 +108,9 @@ def test_cache_artifact_takes_precedence_over_mesh_source(
     stub_solver_backends(monkeypatch)
     forbid_mesh_reads(monkeypatch)
 
-    # A path that does not exist: hashing or loading it would fail loudly.
     config = _config(mesh_source=str(tmp_path / "absent.obj"), artifact=artifact)
-    workflow = SWEWorkflow(config)
-    workflow.prepare()
-
-    assert workflow.geom is not None
-    assert workflow.perm is not None
-    np.testing.assert_array_equal(workflow.perm, load_geometry_cache_artifact(artifact)[1])
+    with pytest.raises(FileNotFoundError, match=r"absent\.obj"):
+        SWEWorkflow(config).prepare()
 
 
 def test_prepare_rejects_artifact_from_another_cache_version(tmp_path: Path) -> None:

@@ -130,6 +130,16 @@ WIND_STRESS_FULL_DEPTH_M = 0.1
 # Backends whose run() keeps the clock the forcing ramps on.
 ATMOSPHERE_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})
 
+# Roof rain (docs/implementation/47-roof-rain-beside-cache/plan.md): with route_roof_rain
+# the rain on a building cell falls on the ground cells whose centroid lies within this
+# reach of the roof, shared by their area; a roof with none drains to its nearest ground
+# centroid.
+ROOF_DRAIN_REACH_M = 2.0
+# A mesh file read beside a geometry cache must put every cell's centroid within this
+# distance [m] of the cache's centroid for the same cell (the cache keeps float32
+# centroids relative to the origin).
+MESH_CACHE_CENTROID_TOL_M = 0.01
+
 
 # ── Workflow (workflow.py) ────────────────────────────────────────────────────
 MIN_NDIM_NPY_INPUT = 2

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from ..tuning import MESH_CACHE_CENTROID_TOL_M
 from .geometry import MeshGeometry, build_geometry, hilbert_reorder
 from .loader import load_mesh_file
 
@@ -165,6 +166,35 @@ def build_geometry_cache(
         use_hilbert_reorder=use_hilbert_reorder,
     )
     return _write_geometry_npz(Path(out_path), geom, perm, meta)
+
+
+def check_mesh_matches_cache(
+    path: str,
+    polygons: NDArray[Any],
+    geom: MeshGeometry,
+    perm: NDArray[np.int32],
+) -> None:
+    """Refuse a mesh file whose cells are not the geometry cache's, row for row.
+
+    The per-cell columns read from it (ids, infiltration, buildings) are permuted with the
+    cache's ``perm``, so a different or reordered mesh would put them on the wrong cells
+    while the run still completes.
+    """
+    import shapely
+
+    if polygons.size != geom.N:
+        raise ValueError(
+            f"mesh_source {path} has {polygons.size} cells and the geometry cache {geom.N}: "
+            "they are not the same mesh"
+        )
+    centroids = shapely.get_coordinates(shapely.centroid(polygons))
+    off = np.hypot(*(centroids[perm] - geom.world_centroid).T)
+    worst = int(np.argmax(off))
+    if off[worst] > MESH_CACHE_CENTROID_TOL_M:
+        raise ValueError(
+            f"mesh_source {path} is not the geometry cache's mesh: file row {int(perm[worst])} "
+            f"has its centroid {off[worst]:.3f} m from the cache's cell {worst}"
+        )
 
 
 def load_geometry_cache_artifact(

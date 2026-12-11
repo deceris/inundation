@@ -424,3 +424,15 @@ local barometric lift. A series that already holds it must have it taken out. Wa
 0.1 m takes the wind stress in proportion to its depth, so a film near the dry tolerance
 does not gain `dt tau / h` of speed every step. Evidence:
 [`46-atmospheric-forcing/`](../implementation/46-atmospheric-forcing/results.md#review-fixes).
+
+## A run from a geometry cache reads per-cell columns from its mesh file, and roof rain is a config option
+
+A run from a geometry cache lost the mesh's per-cell columns. Rather than carry them in
+the cache (a new cache version that invalidates every cache already built), the
+workflow takes `mesh_source` beside `geometry_cache_source` and reads only the columns
+from it. It first checks that the mesh's cells are the cache's, cell for cell by
+centroid, because a wrong mesh would put links, rates and roofs on the wrong cells while
+the run still completes. Roof rain moves from a caller-side override of the phase
+source into `WorkflowConfig.route_roof_rain`, off by default so every other run is
+unchanged. Design and results:
+[`47-roof-rain-beside-cache/`](../implementation/47-roof-rain-beside-cache/results.md).
