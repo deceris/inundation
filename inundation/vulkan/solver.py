@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..tuning import (
+    ATMOSPHERE_CELL_WORDS,
+    ATMOSPHERE_HEAD_WORDS,
     CFL_EPSILON_MIN,
     CFL_HOST_DRIVEN,
     CFL_SANITY_MAX,
@@ -54,8 +56,11 @@ if TYPE_CHECKING:
 
     from ..mesh.geometry import MeshGeometry
 
-# Words per open edge: condition, value (OPEN_WORDS in the shaders).
-_OPEN_WORDS = 2
+# Words per open edge: condition, value, rate (OPEN_WORDS in the shaders).
+_OPEN_WORDS = 3
+# Binding 17 word holding the clock of the open ghosts and the forcing: seconds
+# from the run's start to the start of the step (run_clock in the shaders).
+_RUN_CLOCK_WORD = 2
 # Words per open edge of the flux kernels' volume: out (hi, lo), in (hi, lo).
 _OPEN_VOLUME_WORDS = 4
 
@@ -160,8 +165,11 @@ class SWESolver:
         cfl: float | None = None,
         workgroup_size: int = 256,
         open_edges: Sequence[NDArray[np.int64]] = (),
+        atmosphere: bool = False,
     ) -> None:
         self.geom = geom
+        # Room for wind and air pressure on every cell; set_atmosphere() fills it.
+        self.atmosphere = atmosphere
         self._open_stretches = [np.asarray(edges, dtype=np.int64) for edges in open_edges]
         # (stretches, 2) volume out of and into the mesh at every snapshot of a run.
         self.open_volume_snapshots: list[NDArray[np.float64]] = []
@@ -250,7 +258,8 @@ class SWESolver:
         self.t_hu1 = g(np.zeros(self.N, dtype=np.float32))
         self.t_hv1 = g(np.zeros(self.N, dtype=np.float32))
         self.t_nmann = g(n0)
-        self.t_dtbuf = g(np.array([self._SENTINEL_F], dtype=np.float32))
+        # Word 0: CFL dt; word 2: the open ghosts' clock (_RUN_CLOCK_WORD).
+        self.t_dtbuf = g(np.array([self._SENTINEL_F, 0.0, 0.0, 0.0], dtype=np.float32))
         # Dedicated CFL scratch buffer (binding 18) — decouples CFL from flux dh[]
         self.t_cfl_scratch = g(np.zeros(self.N, dtype=np.float32))
         # Per-cell positivity-clamp mass, only written when the diagnostic is
@@ -284,15 +293,28 @@ class SWESolver:
         # Appending to _all_tensors instead would silently renumber whichever
         # tensor a subclass appends for its own binding 19.
         self._update_tensors = [*self._all_tensors, self.t_clamp_mass]
-        # Binding 19 of the flux and CFL kernels: (condition, value) words per open
+        # Binding 19 of the flux and CFL kernels: (condition, value, rate) words per open
         # edge. Binding 20 of the flux kernels: each open edge's volume out (hi, lo)
         # and in (hi, lo). Kompute rejects empty tensors: pad a mesh with no open edges.
         n_words = max(self.n_open, 1)
         self.t_open = g(np.zeros(_OPEN_WORDS * n_words, dtype=np.float32))
         self.t_open_volume = g(np.zeros(_OPEN_VOLUME_WORDS * n_words, dtype=np.float32))
-        self._flux_tensors = [*self._all_tensors, self.t_open, self.t_open_volume]
+        # Binding 21 of the flux kernel and 20 of the update kernel: wind and air
+        # pressure (ATMOSPHERE_GLSL), the header word alone without them.
+        atm_words = ATMOSPHERE_HEAD_WORDS + (
+            ATMOSPHERE_CELL_WORDS * self.N if self.atmosphere else 0
+        )
+        self.t_atmosphere = g(np.zeros(atm_words, dtype=np.float32))
+        self._flux_tensors = [
+            *self._all_tensors,
+            self.t_open,
+            self.t_open_volume,
+            self.t_atmosphere,
+        ]
         self._mgr.sequence().record(
-            kp.OpTensorSyncDevice([*self._update_tensors, self.t_open, self.t_open_volume])
+            kp.OpTensorSyncDevice(
+                [*self._update_tensors, self.t_open, self.t_open_volume, self.t_atmosphere]
+            )
         ).eval()
 
     def _build_algorithms(self, spv: dict[str, bytes]) -> None:
@@ -308,7 +330,7 @@ class SWESolver:
             push_consts=_pc_flux(E, 0.0, g, dt, self._cfl, 0),
         )
         self._algo_update = self._mgr.algorithm(
-            self._update_tensors,
+            [*self._update_tensors, self.t_atmosphere],
             spv["update"],
             workgroup=wg_c,
             spec_consts=[],
@@ -334,8 +356,9 @@ class SWESolver:
         dt: float,
     ) -> None:
         """Build the CFL accumulation + reduction algorithms (shared by all variants)."""
+        # Binding 19: the open edges' words; 20: wind and air pressure.
         self._algo_cfl_accum = self._mgr.algorithm(
-            [*self._all_tensors, self.t_open],
+            [*self._all_tensors, self.t_open, self.t_atmosphere],
             spv["cfl_accum"],
             workgroup=wg_e,
             spec_consts=[],
@@ -424,17 +447,58 @@ class SWESolver:
         """Restore the initial condition, momentum included, for a fresh run."""
         self.reset(self._h0, self._hu0, self._hv0)
 
-    def set_open_conditions(self, kinds: NDArray[np.uint32], values: NDArray[np.float32]) -> None:
-        """Set every open edge's condition (``OPEN_*``), in stretch order, before a run."""
-        if kinds.size != self.n_open or values.size != self.n_open:
+    def set_open_conditions(
+        self,
+        kinds: NDArray[np.uint32],
+        values: NDArray[np.float32],
+        rates: NDArray[np.float32] | None = None,
+    ) -> None:
+        """Set every open edge's condition (``OPEN_*``), in stretch order, before a run.
+
+        ``rates`` [value per s] move a stage's depth from the start of the run
+        that follows; zero, the default, holds it.
+        """
+        if rates is None:
+            rates = np.zeros(self.n_open, dtype=np.float32)
+        if kinds.size != self.n_open or values.size != self.n_open or rates.size != self.n_open:
             raise ValueError(
-                f"expected {self.n_open} open edges, got {kinds.size} kinds and "
-                f"{values.size} values"
+                f"expected {self.n_open} open edges, got {kinds.size} kinds, "
+                f"{values.size} values and {rates.size} rates"
             )
         words = np.empty(_OPEN_WORDS * self.n_open, dtype=np.uint32)
-        words[0::2] = kinds
-        words[1::2] = values.astype(np.float32).view(np.uint32)
+        words[0::_OPEN_WORDS] = kinds
+        words[1::_OPEN_WORDS] = values.astype(np.float32).view(np.uint32)
+        words[2::_OPEN_WORDS] = rates.astype(np.float32).view(np.uint32)
         self._upload(self.t_open, words.view(np.float32))
+
+    def set_atmosphere(
+        self,
+        values: NDArray[np.float32] | None,
+        rates: NDArray[np.float32] | None = None,
+    ) -> None:
+        """Set the wind and air pressure on every cell before a run, or ``None`` for none.
+
+        ``values`` is ``(N, 3)`` in solver order: the kinematic wind stress
+        tau / rho_w in x and y [m^2/s^2] and the pressure head [m] at the start of
+        the run that follows; ``rates`` [per s] move them linearly from there.
+        """
+        words = np.zeros(np.asarray(self.t_atmosphere.data()).size, dtype=np.float32)
+        if values is not None:
+            if not self.atmosphere:
+                raise RuntimeError("this solver was built without atmosphere=True")
+            shape = (self.N, ATMOSPHERE_CELL_WORDS // 2)
+            fields = np.asarray(values, dtype=np.float32)
+            moves = np.zeros(shape, np.float32) if rates is None else np.asarray(rates, np.float32)
+            if fields.shape != shape or moves.shape != shape:
+                raise ValueError(
+                    f"expected values and rates of shape {shape}, got {fields.shape} and "
+                    f"{moves.shape}"
+                )
+            if not (np.isfinite(fields).all() and np.isfinite(moves).all()):
+                raise ValueError("the atmosphere has a non-finite value")
+            words[0] = 1.0
+            words[ATMOSPHERE_HEAD_WORDS:] = np.hstack([fields, moves]).ravel()
+        self._upload(self.t_atmosphere, words)
 
     def download_open_volumes(self) -> NDArray[np.float64]:
         """``(stretches, 2)`` volume [m^3] out of and into the mesh since the start."""
@@ -618,6 +682,11 @@ class SWESolver:
 
         while t_sim < t_end:
             dt = min(dt, t_end - t_sim, dt_max)
+            if self.n_open or self.atmosphere:
+                # The open ghosts' and the forcing's clock, before the CFL estimate
+                # reads it too.
+                np.asarray(self.t_dtbuf.data())[_RUN_CLOCK_WORD] = t_sim - _t_offset
+                self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_dtbuf])).eval()
 
             # ── CFL estimate (only every cfl_interval steps) ──────────────────
             if step % cfl_interval == 0:

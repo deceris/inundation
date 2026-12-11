@@ -17,7 +17,13 @@ the flux divergence telescopes to zero over a closed domain:
 so 0.5*(C0 + C1) is precisely the volume the clamp added over the step.
 """
 
-from .flux import FILM_DRAG_GLSL
+from .flux import (
+    ATMOSPHERE_GLSL,
+    ATMOSPHERE_UPDATE_GLSL,
+    FILM_DRAG_GLSL,
+    RUN_CLOCK_HOST_GLSL,
+    atmosphere_binding,
+)
 
 UPDATE_GLSL = (
     """\
@@ -45,6 +51,9 @@ layout(set=0, binding=16) buffer NMANN  { float n_mann[]; };
 layout(set=0, binding=17) buffer DTBUF  { float dt_buf[]; };
 layout(set=0, binding=18) buffer CFLSC  { float cfl_scratch[]; };
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
+"""
+    + atmosphere_binding(20)
+    + """
 
 layout(push_constant) uniform PC {
     uint  num_cells;
@@ -58,6 +67,8 @@ layout(push_constant) uniform PC {
 
 """
     + FILM_DRAG_GLSL
+    + RUN_CLOCK_HOST_GLSL
+    + ATMOSPHERE_GLSL
     + """\
 void main() {
     uint i = gl_GlobalInvocationID.x;
@@ -89,6 +100,9 @@ void main() {
         clamp_mass[i] += 0.5 * A * (h_new - h_raw);
     }
     if (h_new < pc.dry_tol) { hu_new = 0.0; hv_new = 0.0; }
+"""
+    + ATMOSPHERE_UPDATE_GLSL
+    + """\
     // Keep the stored momentum consistent with the film velocity the flux sees.
     if (h_new >= pc.dry_tol) {
         float drag = film_drag(h_new, dt);

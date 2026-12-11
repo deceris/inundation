@@ -9,7 +9,12 @@ same arithmetic.
 
 import sys
 
-from ...tuning import FILM_DEPTHS
+from ...tuning import (
+    ATMOSPHERE_CELL_WORDS,
+    ATMOSPHERE_HEAD_WORDS,
+    FILM_DEPTHS,
+    WIND_STRESS_FULL_DEPTH_M,
+)
 
 _BINDINGS = """\
 layout(set=0, binding=0)  buffer H      { float h[];      };
@@ -186,13 +191,81 @@ float wave_bound(float hL, float huL, float hvL, float dzL,
 
 # Open edges: the ghost state beyond edge ``-2 - cR`` and its mass flux. A
 # boundary edge's bed steps are zero, so the ghost needs no reconstruction. Words
-# per edge: condition, then its value (see the docstring of ``open_ghost``).
+# per edge: condition, its value, and the value's rate of change [unit/s] (see
+# the docstring of ``open_ghost``). Only OPEN_STAGE reads the rate: its ghost
+# depth is ``value + rate * run_clock() - pressure_head(cL)``, so a phase can
+# ramp the level linearly, consecutive phases join into a piecewise-linear
+# hydrograph, and under a low the level beyond the edge stands at the inverse
+# barometer level of the cell inside, as the water at rest inside it does.
 OPEN_BINDINGS = """\
 layout(set=0, binding=19) buffer OPEN   { uint open_u[]; };
 """
 
+# Time [s] since the run's (phase's) start, for the kernels that include
+# OPEN_GHOST_GLSL or ATMOSPHERE_GLSL. Binding 17 word 2 holds the time at the
+# start of the step; the corrector of a Heun step sees the end of the step,
+# where its predictor state lives. The CFL kernels see the start of the step.
+RUN_CLOCK_HOST_GLSL = """\
+float run_clock() { return dt_buf[2] + pc.stage * pc.dt; }
+"""
+RUN_CLOCK_HOST_CFL_GLSL = """\
+float run_clock() { return dt_buf[2]; }
+"""
+
+
+def atmosphere_binding(binding: int) -> str:
+    """The forcing buffer of ``ATMOSPHERE_GLSL``, at the binding a kernel's tensor list gives it."""
+    return f"layout(set=0, binding={binding}) buffer ATMO   {{ float atm[]; }};\n"
+
+
+# Wind and air pressure (docs/implementation/46-atmospheric-forcing/plan.md). Word 0
+# is 1 when the run has forcing; a run without it binds that word alone. Each cell
+# then holds, from ATM_HEAD on: the kinematic wind stress tau / rho_w in x and y
+# [m^2/s^2], the pressure head (p - p_ref) / (rho_w g) [m], and the three rates [per
+# s], so a phase moves every field linearly, as a ramped stage does. Needs run_clock.
+ATMOSPHERE_GLSL = f"""\
+const uint ATM_HEAD = {ATMOSPHERE_HEAD_WORDS}u;
+const uint ATM_WORDS = {ATMOSPHERE_CELL_WORDS}u;
+
+bool atm_on() {{ return atm[0] != 0.0; }}
+
+float atm_now(uint c, uint k) {{
+    uint o = ATM_HEAD + ATM_WORDS * c + k;
+    return atm[o] + atm[o + 3u] * run_clock();
+}}
+
+// Air pressure acts on the water as a bed raised by its head would: the momentum
+// source -g h grad(p / (rho_w g)) has the form of the bed-slope term.
+float pressure_head(int c) {{ return atm_on() ? atm_now(uint(c), 2u) : 0.0; }}
+
+vec2 wind_stress(uint c) {{ return vec2(atm_now(c, 0u), atm_now(c, 1u)); }}
+
+// The edge's steps on the bed raised by the pressure head (Audusse 2004 on
+// z + psi): still water then settles to the inverse-barometer level and stays
+// there, which a cell-centred pressure gradient would not keep. The steps hold
+// the bed difference across the edge, as dzL - dzR; a boundary edge has none.
+void pressure_steps(int cL, int cR, inout float dzL, inout float dzR) {{
+    if (cR < 0 || !atm_on()) return;
+    float across = dzL - dzR + pressure_head(cR) - pressure_head(cL);
+    dzL = max(across, 0.0);
+    dzR = max(-across, 0.0);
+}}
+"""
+
+# Wind stress on the momentum a stage has after its fluxes, before film drag and
+# friction take their share. A dry cell takes none, and water shallower than
+# WIND_STRESS_FULL_DEPTH_M takes its share in proportion to its depth: the whole
+# stress on a film near dry_tol would add dt tau / h to its velocity every step.
+ATMOSPHERE_UPDATE_GLSL = f"""\
+    if (h_new >= pc.dry_tol && atm_on()) {{
+        vec2 tau = wind_stress(i) * min(h_new / {WIND_STRESS_FULL_DEPTH_M!r}, 1.0);
+        hu_new += dt * tau.x;
+        hv_new += dt * tau.y;
+    }}
+"""
+
 OPEN_GHOST_GLSL = """\
-const uint OPEN_WORDS = 2u;
+const uint OPEN_WORDS = 3u;
 const uint OPEN_WALL = 0u;
 const uint OPEN_FREE = 1u;
 const uint OPEN_NORMAL = 2u;
@@ -202,6 +275,7 @@ const uint OPEN_NEWTON_STEPS = 4u;
 
 uint open_kind(int cR) { return open_u[OPEN_WORDS * uint(-2 - cR)]; }
 float open_value(int cR) { return uintBitsToFloat(open_u[OPEN_WORDS * uint(-2 - cR) + 1u]); }
+float open_rate(int cR) { return uintBitsToFloat(open_u[OPEN_WORDS * uint(-2 - cR) + 2u]); }
 
 // Inflow keeps its edge live while dry, or its volume would be lost.
 bool open_forced(int cR) { return cR < -1 && open_kind(cR) == OPEN_INFLOW && open_value(cR) > 0.0; }
@@ -255,10 +329,22 @@ void ghost_state(uint kind, float value, float hL, float huL, float hvL, float n
     hvG = hG * (un * ny_ + ut * nx_);
 }
 
-void open_ghost(int cR, float hL, float huL, float hvL, float nx_, float ny_,
+// The ghost of an open edge now. A stage's depth moves at its rate from the
+// phase's start (run_clock, which each including kernel defines), and a level
+// below the bed is a dry ghost. The stage is the level in calm air at the
+// reference pressure: beyond the edge it stands lower by the pressure head of
+// the cell inside (pressure_head, which each including kernel defines), so
+// still water at the inverse-barometer level stays at rest next to it. The
+// boundary edge has no pressure step, so the ghost shares the cell's head.
+void open_ghost(int cL, int cR, float hL, float huL, float hvL, float nx_, float ny_,
                 out float hG, out float huG, out float hvG)
 {
-    ghost_state(open_kind(cR), open_value(cR), hL, huL, hvL, nx_, ny_, hG, huG, hvG);
+    uint kind = open_kind(cR);
+    float value = open_value(cR);
+    if (kind == OPEN_STAGE) {
+        value = max(value + open_rate(cR) * run_clock() - pressure_head(cL), 0.0);
+    }
+    ghost_state(kind, value, hL, huL, hvL, nx_, ny_, hG, huG, hvG);
 }
 
 bool outflow_only(int cR) {
@@ -370,7 +456,7 @@ void main() {
         huR = huL - 2.0 * (huL * nx_ + hvL * ny_) * nx_;
         hvR = hvL - 2.0 * (huL * nx_ + hvL * ny_) * ny_;
     } else if (cR < 0) {
-        open_ghost(cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
+        open_ghost(cL, cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
     } else {
         if (pc.stage < 0.5) {
             hR  = h[cR];
@@ -385,6 +471,7 @@ void main() {
 
     // Early exit: skip fully-dry edges, except an inflow that wets its cell.
     if (hL < pc.dry_tol && hR < pc.dry_tol && !open_forced(cR)) return;
+    pressure_steps(cL, cR, dzL, dzR);
 
     float hLs, hqnL, hqtL, hRs, hqnR, hqtR;
     face_states(hL, huL, hvL, dzL, hR, huR, hvR, dzR, nx_, ny_,
@@ -444,6 +531,7 @@ FLUX_GLSL = (
     + _BINDINGS
     + OPEN_BINDINGS
     + OPEN_VOLUME_BINDINGS
+    + atmosphere_binding(21)
     + """
 layout(push_constant) uniform PC {
     uint  num_edges;
@@ -458,6 +546,8 @@ layout(push_constant) uniform PC {
 
 """
     + HLLC_GLSL
+    + RUN_CLOCK_HOST_GLSL
+    + ATMOSPHERE_GLSL
     + OPEN_GHOST_GLSL
     + EFT_GLSL
     + _FLUX_MAIN

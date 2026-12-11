@@ -245,8 +245,21 @@ wall unless `WorkflowConfig.open_boundaries` names a stretch of it as an
 `boundary_volumes_m3` reports the volume out of and into each stretch at every
 output window. `inflow_phases` turns a stretch's measured outflow into the inflow
 of the next basin. The exchange is one way, so backwater cannot cross a cut.
+A `Stage` with an `end_elevation_m` moves its level linearly over the phase, and
+`stage_phases` turns a series of levels (a tide or a storm surge at a river
+mouth) into phases that follow it without steps, so the water it pushes
+upstream comes in without the false bores a stepped level sends ahead.
 Open boundaries run on `gpu_resident_batch` (with `deterministic` on) and
 `baseline`; the other backends raise.
+
+With `WorkflowConfig.atmosphere` on, a phase's `atmosphere` (wind 10 m up and
+air pressure, one value or one per cell) drags the surface and lifts it under a
+low, and `end_atmosphere` ramps it over the phase. `StormTrack` gives a
+hurricane's fields from its track through a Holland vortex, and
+`stage_phases(..., atmospheres=...)` moves them in step with the surge level. A
+`Stage` is then the level in calm air: under a low its edge stands at the
+inverse-barometer level of the cell inside, as still water does.
+See [`46-atmospheric-forcing/`](docs/implementation/46-atmospheric-forcing/plan.md).
 
 A culvert link moves water between two cells that share no edge, through a pipe
 the mesh does not show. pavé writes the links of a mesh to `<name>.links.csv`

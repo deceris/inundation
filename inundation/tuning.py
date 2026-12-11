@@ -107,6 +107,29 @@ MM_PER_HOUR = 1.0 / 3.6e6
 # Backends with the infiltration kernel.
 INFILTRATION_BACKENDS = frozenset({"gpu_resident_batch"})
 
+# Wind and air pressure (docs/implementation/46-atmospheric-forcing/plan.md). The
+# forcing buffer: a header word that switches it on, then per cell the kinematic wind
+# stress x and y, the pressure head, and their rates (ATMOSPHERE_GLSL).
+ATMOSPHERE_HEAD_WORDS = 4
+ATMOSPHERE_CELL_WORDS = 6
+# Densities [kg/m^3]: sea water, as a surge brings it, and air near the surface.
+RHO_WATER = 1025.0
+RHO_AIR = 1.15
+# The pressure the heads are measured from [Pa]: a standard atmosphere, so the
+# head is near zero away from a storm and float32 keeps its low bits.
+PRESSURE_REFERENCE_PA = 101325.0
+# Drag coefficient of the sea surface, Garratt (1977): (0.75 + 0.067 W) 1e-3 with W
+# the wind speed 10 m up [m/s], capped where it levels off in hurricane winds
+# (Powell, Vickery and Reinhold 2003).
+DRAG_GARRATT_A = 0.75e-3
+DRAG_GARRATT_B = 0.067e-3
+DRAG_COEFFICIENT_MAX = 2.5e-3
+# Depth [m] from which water takes the whole wind stress; shallower water takes it in
+# proportion to its depth, so a film near the dry tolerance gains no runaway speed.
+WIND_STRESS_FULL_DEPTH_M = 0.1
+# Backends whose run() keeps the clock the forcing ramps on.
+ATMOSPHERE_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})
+
 
 # ── Workflow (workflow.py) ────────────────────────────────────────────────────
 MIN_NDIM_NPY_INPUT = 2

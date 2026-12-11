@@ -1,6 +1,13 @@
 """CFL and time-control shader sources for SWE solver."""
 
-from .flux import HLLC_GLSL, OPEN_BINDINGS, OPEN_GHOST_GLSL
+from .flux import (
+    ATMOSPHERE_GLSL,
+    HLLC_GLSL,
+    OPEN_BINDINGS,
+    OPEN_GHOST_GLSL,
+    RUN_CLOCK_HOST_CFL_GLSL,
+    atmosphere_binding,
+)
 
 CFL_ACCUM_GLSL = (
     """\
@@ -30,6 +37,7 @@ layout(set=0, binding=17) buffer DTBUF  { float dt_buf[]; };
 layout(set=0, binding=18) buffer CFLSC  { float cfl_scratch[]; };
 """
     + OPEN_BINDINGS
+    + atmosphere_binding(20)
     + """
 layout(push_constant) uniform PC {
     uint  num_edges;
@@ -41,6 +49,8 @@ layout(push_constant) uniform PC {
 
 """
     + HLLC_GLSL
+    + RUN_CLOCK_HOST_CFL_GLSL
+    + ATMOSPHERE_GLSL
     + OPEN_GHOST_GLSL
     + """\
 void main() {
@@ -60,7 +70,7 @@ void main() {
         huR = huL - 2.0 * (huL * nx_ + hvL * ny_) * nx_;
         hvR = hvL - 2.0 * (huL * nx_ + hvL * ny_) * ny_;
     } else if (cR < 0) {
-        open_ghost(cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
+        open_ghost(cL, cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
     } else {
         hR = h[cR]; huR = hu[cR]; hvR = hv[cR];
     }
@@ -70,6 +80,8 @@ void main() {
 
     float dzL = edz[2u * eid];
     float dzR = edz[2u * eid + 1u];
+    // The steps the flux sees: the bed raised by the pressure head.
+    pressure_steps(cL, cR, dzL, dzR);
     float contrib = wave_bound(hL, huL, hvL, dzL, hR, huR, hvR, dzR, nx_, ny_) * len;
     atomicAdd(cfl_scratch[cL], contrib);
     if (cR >= 0) { atomicAdd(cfl_scratch[cR], contrib); }
@@ -154,13 +166,17 @@ layout(set=0, binding=18) buffer CFLSC  { float cfl_scratch[]; };
 
 layout(push_constant) uniform PC {
     float sentinel;
-    float _pad0;
+    float clock;
     float _pad1;
     float _pad2;
 } pc;
 
 void main() {
     dt_buf_u[0] = floatBitsToUint(pc.sentinel);
+    // The open ghosts' and the forcing's clock for the CFL kernels that follow:
+    // zero at the start of a run, the time reached when a stall recomputes the
+    // bound mid-run. step_control keeps it from there.
+    dt_buf_u[2] = floatBitsToUint(pc.clock);
 }
 
 """

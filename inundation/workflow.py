@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
+from .atmosphere import Atmosphere, forcing_fields
 from .links import LinkReport, LinkTable, empty_links, links_sidecar, read_links
 from .mesh.boundaries import conveyance_split, select_boundary_edges
 from .mesh.cache import (
@@ -31,6 +32,7 @@ from .mesh.loader import (
     load_mesh_infiltration_decay,
 )
 from .tuning import (
+    ATMOSPHERE_BACKENDS,
     DRY_TOL_DEFAULT,
     GRAVITY_G,
     INFILTRATION_BACKENDS,
@@ -54,7 +56,7 @@ from .vulkan.shaders import SOURCE_GLSL, compile_all, compile_glsl
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from numpy.typing import NDArray
+    from numpy.typing import ArrayLike, NDArray
 
     from .vulkan.baseline import SWESolverBaseline
     from .vulkan.fixed_dt_batch_barrier import SWESolverFixedDtBatchBarrier
@@ -148,9 +150,21 @@ class NormalDepth:
 
 @dataclass(frozen=True)
 class Stage:
-    """A water level beyond the boundary [m, same datum as the bed]."""
+    """A water level beyond the boundary [m, same datum as the bed].
+
+    With ``end_elevation_m`` the level moves linearly from ``elevation_m`` at
+    the phase's start to ``end_elevation_m`` at its end, so phases whose levels
+    join make a continuous piecewise-linear hydrograph (``stage_phases``), such
+    as a tide or a storm surge at a river mouth. Without it the level holds.
+
+    With ``WorkflowConfig.atmosphere`` the level is the one in calm air at the
+    reference pressure: beyond the edge it stands at the inverse-barometer level
+    of the cell inside, as still water there does. A series that already holds
+    the inverse barometer needs it taken out.
+    """
 
     elevation_m: float
+    end_elevation_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -176,10 +190,17 @@ class SimulationPhase:
     )
     # Rain on every cell [m/s of depth], on top of the sources. 90 mm/h is 2.5e-5.
     rain_m_per_s: float = 0.0
+    # Wind and air pressure at the phase's start (WorkflowConfig.atmosphere runs
+    # only), and with end_atmosphere the fields it moves to, linearly, by its end.
+    # None is calm air at the reference pressure.
+    atmosphere: Atmosphere | None = None
+    end_atmosphere: Atmosphere | None = None
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.rain_m_per_s) or self.rain_m_per_s < 0.0:
             raise ValueError("rain_m_per_s must be finite and not negative")
+        if self.end_atmosphere is not None and self.atmosphere is None:
+            raise ValueError("end_atmosphere needs an atmosphere to ramp from")
 
 
 @dataclass(frozen=True)
@@ -226,6 +247,10 @@ class WorkflowConfig:
     open_boundaries: Sequence[OpenBoundary] = ()
     # "first_order", or "muscl" for linear reconstruction on gpu_resident_batch.
     reconstruction: str = "first_order"
+    # Wind stress and air pressure on the water, from each phase's atmosphere
+    # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
+    # it costs six words per cell.
+    atmosphere: bool = False
     # Culvert links (docs/implementation/35-culvert-links/plan.md), gpu_resident_batch
     # only. None reads ``<mesh name>.links.csv`` beside the mesh when it is there, which
     # is where pavé writes it; a path names another file.
@@ -295,6 +320,11 @@ class WorkflowConfig:
             names = [boundary.name for boundary in self.open_boundaries]
             if len(set(names)) != len(names):
                 raise ValueError(f"open boundary names repeat: {sorted(names)}")
+        if self.atmosphere and self.solver_impl not in ATMOSPHERE_BACKENDS:
+            raise ValueError(
+                f"atmosphere is not supported by solver_impl {self.solver_impl!r}; "
+                f"use one of {sorted(ATMOSPHERE_BACKENDS)}"
+            )
 
 
 @dataclass
@@ -505,7 +535,8 @@ def _open_conditions(
 ) -> tuple[int, NDArray[np.float32]]:
     """Condition code and per-edge value of one stretch; see ``open_ghost`` in the kernels."""
     cells = geom.edge_cellL[edges]
-    if not np.isfinite(astuple(condition)).all():
+    numbers = [field for field in astuple(condition) if field is not None]
+    if not np.isfinite(numbers).all():
         raise ValueError(f"open boundary {boundary.name!r} has a non-finite value: {condition}")
     if isinstance(condition, Wall):
         return OPEN_WALL, np.zeros(edges.size, dtype=np.float32)
@@ -516,8 +547,12 @@ def _open_conditions(
             raise ValueError(f"open boundary {boundary.name!r} needs a positive energy slope")
         return OPEN_NORMAL, (np.sqrt(condition.energy_slope) / manning[cells]).astype(np.float32)
     if isinstance(condition, Stage):
+        # A level below the bed stays as it is: the kernel adds the ramp's rise and
+        # the pressure head and clamps the sum, so the ghost wets the edge only when
+        # the level beyond it reaches the bed. Clamped here, a low would lift a
+        # level that is below the bed off zero instead.
         depth = condition.elevation_m - geom.zb[cells].astype(np.float64)
-        return OPEN_STAGE, np.maximum(depth, 0.0).astype(np.float32)
+        return OPEN_STAGE, depth.astype(np.float32)
     if condition.energy_slope <= 0.0:
         raise ValueError(f"open boundary {boundary.name!r} needs a positive energy slope")
     if condition.discharge_m3s < 0.0:
@@ -537,8 +572,8 @@ def _build_phase_open_conditions(
     boundaries: Sequence[OpenBoundary],
     stretches: Sequence[NDArray[np.int64]],
     phase: SimulationPhase,
-) -> tuple[NDArray[np.uint32], NDArray[np.float32]]:
-    """Per-edge condition codes and values of one phase, in stretch order."""
+) -> tuple[NDArray[np.uint32], NDArray[np.float32], NDArray[np.float32]]:
+    """Per-edge condition codes, values and rates [per s] of one phase, in stretch order."""
     names = {boundary.name for boundary in boundaries}
     if set(phase.boundaries) != names:
         raise ValueError(
@@ -547,13 +582,83 @@ def _build_phase_open_conditions(
         )
     kinds: list[NDArray[np.uint32]] = []
     values: list[NDArray[np.float32]] = []
+    rates: list[NDArray[np.float32]] = []
     for boundary, edges in zip(boundaries, stretches, strict=True):
-        kind, value = _open_conditions(
-            geom, manning, boundary, phase.boundaries[boundary.name], edges
-        )
+        condition = phase.boundaries[boundary.name]
+        kind, value = _open_conditions(geom, manning, boundary, condition, edges)
         kinds.append(np.full(edges.size, kind, dtype=np.uint32))
         values.append(value)
-    return np.concatenate(kinds), np.concatenate(values)
+        rates.append(np.full(edges.size, _stage_rate(condition, phase), dtype=np.float32))
+    return np.concatenate(kinds), np.concatenate(values), np.concatenate(rates)
+
+
+def _build_phase_atmosphere(
+    n_cells: int, phase: SimulationPhase
+) -> tuple[NDArray[np.float32] | None, NDArray[np.float32] | None]:
+    """Each cell's wind stress and pressure head at the phase's start, and their rates [per s]."""
+    if phase.atmosphere is None:
+        return None, None
+    start = forcing_fields(phase.atmosphere, n_cells)
+    if phase.end_atmosphere is None:
+        return start.astype(np.float32), None
+    end = forcing_fields(phase.end_atmosphere, n_cells)
+    rates = (end - start) / phase.duration_s
+    return start.astype(np.float32), rates.astype(np.float32)
+
+
+def _stage_rate(condition: BoundaryCondition, phase: SimulationPhase) -> float:
+    """How fast [m/s] a ramped stage moves over its phase; zero for any other condition."""
+    if not isinstance(condition, Stage) or condition.end_elevation_m is None:
+        return 0.0
+    if phase.duration_s <= 0.0:
+        raise ValueError("a ramped stage needs a phase of positive duration")
+    return (condition.end_elevation_m - condition.elevation_m) / phase.duration_s
+
+
+def stage_phases(
+    times_s: ArrayLike,
+    levels_m: ArrayLike,
+    boundary: str,
+    other_boundaries: Mapping[str, BoundaryCondition] | None = None,
+    sources: Sequence[PointSource] = (),
+    rain_m_per_s: float = 0.0,
+    atmospheres: Sequence[Atmosphere] | None = None,
+) -> list[SimulationPhase]:
+    """Phases that follow a water-level series on one stretch, linearly between samples.
+
+    ``times_s`` rise strictly from the first sample, which is the run's start;
+    ``levels_m`` are the levels at those times [m, same datum as the bed]. One
+    phase per interval, its ``Stage`` ramping from one sample to the next, so the
+    level at ``boundary`` is continuous: a storm surge or tide pushes water up
+    the river without the false bores of a stepped level. ``other_boundaries``
+    holds the conditions of every other stretch, for every phase. ``atmospheres``,
+    one per sample, move the wind and air pressure in step with the level, as a
+    storm model writes both at the same times (``StormTrack.atmosphere``).
+    """
+    times = np.asarray(times_s, dtype=np.float64)
+    levels = np.asarray(levels_m, dtype=np.float64)
+    if times.ndim != 1 or times.shape != levels.shape or times.size < 2:
+        raise ValueError("stage_phases needs two or more times and as many levels")
+    if not (np.isfinite(times).all() and np.isfinite(levels).all()):
+        raise ValueError("stage_phases needs finite times and levels")
+    if not (np.diff(times) > 0.0).all():
+        raise ValueError("stage_phases needs strictly increasing times")
+    others = dict(other_boundaries or {})
+    if boundary in others:
+        raise ValueError(f"{boundary!r} is set by the series, not by other_boundaries")
+    if atmospheres is not None and len(atmospheres) != times.size:
+        raise ValueError("stage_phases needs one atmosphere per time")
+    return [
+        SimulationPhase(
+            float(times[k + 1] - times[k]),
+            sources,
+            {**others, boundary: Stage(float(levels[k]), float(levels[k + 1]))},
+            rain_m_per_s,
+            None if atmospheres is None else atmospheres[k],
+            None if atmospheres is None else atmospheres[k + 1],
+        )
+        for k in range(times.size - 1)
+    ]
 
 
 def _as_1d_float32(name: str, values: object, n_expected: int) -> NDArray[np.float32]:
@@ -1013,6 +1118,8 @@ class SWEWorkflow:
         )
         if self.config.reconstruction == "muscl":
             open_args["muscl"] = True
+        if self.config.atmosphere:
+            open_args["atmosphere"] = True
         solver = solver_cls(
             geom,
             spv,
@@ -1101,6 +1208,13 @@ class SWEWorkflow:
                         self._open_stretches,
                         phase,
                     )
+                )
+
+            if self.config.atmosphere:
+                self.solver.set_atmosphere(*_build_phase_atmosphere(self.geom.N, phase))
+            elif phase.atmosphere is not None:
+                raise ValueError(
+                    f"phase {phase_index} has an atmosphere, but WorkflowConfig.atmosphere is off"
                 )
 
             # Backend-specific extra: the barrier backend switches snapshot

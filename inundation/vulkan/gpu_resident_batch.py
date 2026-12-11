@@ -80,7 +80,7 @@ if TYPE_CHECKING:
     from ..links import LinkTable
     from ..mesh.geometry import MeshGeometry
 
-# Host mirror of the CTRL block in STEP_CONTROL_GLSL (std430, 48 bytes).
+# Host mirror of the CTRL block in STEP_CONTROL_GLSL (std430, 56 bytes).
 RESIDENT_CTRL_DTYPE = np.dtype(
     [
         ("now_ticks", "<u8"),
@@ -92,6 +92,7 @@ RESIDENT_CTRL_DTYPE = np.dtype(
         ("last_raw", "<f4"),
         ("cfl_safety", "<f4"),
         ("_pad", "<u4"),
+        ("origin_ticks", "<u8"),
     ]
 )
 
@@ -100,7 +101,7 @@ STEPS_PER_GRAPH_DEFAULT = 200
 STALL_RETRIES = 3
 # Written over the bound before a retry; no CFL bound is negative.
 STALL_MARKER = -1.0
-_GRAD_WORDS = 6
+_GRAD_WORDS = 8
 _DT_BINDING = 17
 # Debug pass timing; see the module docstring.
 TIMESTAMPS_ENV = "INUNDATION_GPU_TIMESTAMPS"
@@ -453,7 +454,7 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._long_extra = [self.t_long_start, self.t_long_flux, self.t_long_list]
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
         # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
-        # cells at 31-33.
+        # cells at 31-33, wind and air pressure at 34.
         self._active_tensors = [
             *self._update_tensors,
             *self._active_extra,
@@ -461,8 +462,9 @@ class SWESolverGpuResidentBatch(SWESolver):
             *self._comp_extra,
             self.t_cell_nbr,
             *self._long_extra,
+            self.t_atmosphere,
         ]
-        # Open edges: the base class's (condition, value) words, read where the
+        # Open edges: the base class's (condition, value, rate) words, read where the
         # update kernels read the clamp mass, and each stretch's edges and tally.
         # Kompute rejects empty tensors: pad a mesh with no open edges.
         sizes = [edges.size for edges in self._open_stretches]
@@ -481,6 +483,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             *self._active_extra,
             *self._gather_extra,
             *self._comp_extra,
+            self.t_atmosphere,
         ]
         self._muscl_tensors: list[Any] = []
         if self.muscl:
@@ -883,14 +886,25 @@ class SWESolverGpuResidentBatch(SWESolver):
         volumes = np.column_stack([words[:, 0] + words[:, 1], words[:, 2] + words[:, 3]])
         return volumes, words[:, 4:6].copy(), words[:, 6].astype(np.int64)
 
-    def set_open_conditions(self, kinds: NDArray[np.uint32], values: NDArray[np.float32]) -> None:
+    def set_open_conditions(
+        self,
+        kinds: NDArray[np.uint32],
+        values: NDArray[np.float32],
+        rates: NDArray[np.float32] | None = None,
+    ) -> None:
         """Set every open edge's condition, in stretch order, before a run or a phase.
 
         A block with an edge that can bring water in from outside stays active
-        for as long as these conditions hold.
+        for as long as these conditions hold: an inflow, or a stage above its
+        bed or rising towards it. With forcing every stage counts: a low lifts the
+        level beyond the edge by its pressure head, which can wet a dry one.
         """
-        super().set_open_conditions(kinds, values)
-        brings_water = np.isin(kinds, (OPEN_INFLOW, OPEN_STAGE)) & (values > 0.0)
+        super().set_open_conditions(kinds, values, rates)
+        rising = np.zeros(kinds.size, dtype=bool) if rates is None else rates > 0.0
+        rising |= self.atmosphere
+        brings_water = (kinds == OPEN_INFLOW) & (values > 0.0) | (kinds == OPEN_STAGE) & (
+            (values > 0.0) | rising
+        )
         flags = np.zeros(_BLOCK_FLAG_WORDS * self.n_blocks, dtype=np.uint32)
         forced = self._open_cells[brings_water] // ACTIVE_BLOCK_CELLS
         flags[_BLOCK_FLAG_WORDS * forced + _BLOCK_FORCED] = 1
@@ -1047,13 +1061,17 @@ class SWESolverGpuResidentBatch(SWESolver):
             raise RuntimeError("source list not built (call _set_sources first)")
         return self._algo_source_list
 
-    def _record_prologue(self) -> kp.Sequence:  # pyright: ignore[reportAttributeAccessIssue]
-        """CFL bound of the current state, then plan the first step."""
+    def _record_prologue(self, clock_s: float = 0.0) -> kp.Sequence:  # pyright: ignore[reportAttributeAccessIssue]
+        """CFL bound of the current state, then plan the first step.
+
+        ``clock_s`` is the time since the run's start the open ghosts and the
+        forcing are read at: zero at the start, the time reached on a stall retry.
+        """
         N, E, g, dry_tol = self.N, self.E, self._g, self._dry_tol
         seq = self._mgr.sequence()
         seq.record(kp.OpTensorSyncDevice([self.t_ctrl]))
         self._record_block_setup(seq)
-        seq.record(kp.OpAlgoDispatch(self._algo_dt_reset, [self._SENTINEL_F, 0.0, 0.0, 0.0]))
+        seq.record(kp.OpAlgoDispatch(self._algo_dt_reset, [self._SENTINEL_F, clock_s, 0.0, 0.0]))
         seq.record(self._barrier_dt)
         if self.deterministic:
             seq.record(kp.OpAlgoDispatch(self._algo_cfl_edge_gather))
@@ -1195,6 +1213,8 @@ class SWESolverGpuResidentBatch(SWESolver):
 
         ctrl = self._ctrl
         ctrl["now_ticks"] = start_ticks
+        # The open ghosts' clock counts from here: a phase's rates start with it.
+        ctrl["origin_ticks"] = start_ticks
         ctrl["steps"] = 0
         ctrl["dt_ticks"] = 0
         ctrl["dt_max_ticks"] = dt_max_ticks
@@ -1261,7 +1281,10 @@ class SWESolverGpuResidentBatch(SWESolver):
                         # that comes back means the device did not run it at all.
                         ctrl["last_raw"] = STALL_MARKER
                         self._sync_ctrl_to_device()
-                        self._record_prologue().eval()
+                        # The bound of the state now: the ghosts and the forcing at
+                        # the time reached, not at the run's start.
+                        since = now_ticks - int(ctrl["origin_ticks"][0])
+                        self._record_prologue(ticks_to_seconds(since)).eval()
                         self._read_ctrl()
                         if float(ctrl["last_raw"][0]) == STALL_MARKER:
                             raise RuntimeError(

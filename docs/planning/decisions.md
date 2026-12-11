@@ -402,3 +402,25 @@ an outlet, can be left out of its need with an optional band (`group_band_m`); o
 default, since the closed run kept its rivers within about 1 cm without it. The split is set once per step, from the state, so it
 cannot swing, and the reference level stays the mean over all source cells. Design and
 results: [`41-level-rise/`](../implementation/41-level-rise/results.md).
+
+## Air pressure is reconstructed with the bed, and the forcing is per-cell fields per phase
+
+The pressure gradient enters as part of the bed in the hydrostatic reconstruction, on
+`z + psi` with `psi` the pressure head, and not as a cell-centred source. This way still
+water under a low stays at the inverse-barometer level, which a cell-centred gradient would
+let drift. Wind stress is a cell source before friction. Both are per-cell fields that ramp
+linearly within a phase on the stage ramp's clock. They are not a parametric vortex
+evaluated in the shader, so a Holland storm, a reanalysis grid or a coupled model all feed
+the same buffer, and the resident backend still needs the host once per phase only. A moving
+storm is a run of short phases. Coriolis is left out for now. Design and results:
+[`46-atmospheric-forcing/`](../implementation/46-atmospheric-forcing/results.md).
+
+## A stage is the level in calm air, and shallow water takes a share of the wind
+
+Under forcing, a `Stage` boundary stands at the inverse-barometer level of the cell inside
+it, `stage - psi`, and not at the bare stage level. The bare level made still water under a
+low flow through the edge, and a stage series from tides and wind setup does not hold the
+local barometric lift. A series that already holds it must have it taken out. Water under
+0.1 m takes the wind stress in proportion to its depth, so a film near the dry tolerance
+does not gain `dt tau / h` of speed every step. Evidence:
+[`46-atmospheric-forcing/`](../implementation/46-atmospheric-forcing/results.md#review-fixes).

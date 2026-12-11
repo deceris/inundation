@@ -9,6 +9,9 @@ pick its own dt on device. Binding 17 holds two dt words, read as raw bits:
 - ``dt_buf_u[1]``: the CFL-limited dt for the next step, reduced by
   ``atomicMin`` over cells in the corrector update. Positive floats order like
   their bit patterns, so the integer minimum is the float minimum.
+- ``dt_buf_u[2]``: seconds from the run's start (``ctrl.origin_ticks``) to the
+  start of this step, as float bits, written by ``step_control``. Open ghosts
+  read it as their clock (``run_clock``), so a stage can ramp within a phase.
 
 Simulated time is a uint64 tick count (2^-20 s) in the control block that
 ``step_control`` owns. dt is always a whole number of ticks no larger than
@@ -41,13 +44,27 @@ block flag stores) do not depend on order.
 
 from ...tuning import LINK_ORIFICE_CH, LINK_WEIR_CB
 from .flux import (
+    ATMOSPHERE_GLSL,
+    ATMOSPHERE_UPDATE_GLSL,
     EFT_GLSL,
     FILM_DRAG_GLSL,
     HLLC_GLSL,
     OPEN_BINDINGS,
     OPEN_FLUX_MASS_GLSL,
     OPEN_GHOST_GLSL,
+    atmosphere_binding,
 )
+
+# Clock of the open ghosts (see RUN_CLOCK_HOST_GLSL in flux.py): the step's
+# start from binding 17 word 2, plus dt in the corrector.
+_RUN_CLOCK_GLSL = """\
+float run_clock() {
+    return uintBitsToFloat(dt_buf_u[2]) + pc.stage * uintBitsToFloat(dt_buf_u[0]);
+}
+"""
+_RUN_CLOCK_CFL_GLSL = """\
+float run_clock() { return uintBitsToFloat(dt_buf_u[2]); }
+"""
 
 # Bindings 0-18 shared by every resident kernel. dt is declared as uint words.
 _BINDINGS = """\
@@ -71,6 +88,11 @@ layout(set=0, binding=16) buffer NMANN  { float n_mann[]; };
 layout(set=0, binding=17) buffer DTBUF  { uint  dt_buf_u[]; };
 layout(set=0, binding=18) buffer CFLSC  { float cfl_scratch[]; };
 """
+
+# Wind and air pressure (ATMOSPHERE_GLSL): after the compensated depth in the
+# flux and gradient kernels' tensor lists, after the long cells in the update's.
+_ATMOSPHERE_BINDING = atmosphere_binding(30)
+_ATMOSPHERE_BINDING_UPDATE = atmosphere_binding(34)
 
 # Active-set bindings; binding 19 stays per-kernel (clamp mass, source list,
 # open-edge conditions). BLK_FORCED is set by the host for a block an open edge
@@ -129,7 +151,7 @@ _FLUX_GHOST_GATHER = """\
         huR = huL - 2.0 * (huL * nx_ + hvL * ny_) * nx_;
         hvR = hvL - 2.0 * (huL * nx_ + hvL * ny_) * ny_;
     } else if (cR < 0) {
-        open_ghost(cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
+        open_ghost(cL, cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
     } else {
         load_state(cR, hR, huR, hvR);
     }
@@ -193,29 +215,31 @@ _FLUX_CFL_GATHER = """\
 
 
 # Linear reconstruction (``muscl`` on the solver), see
-# ``docs/implementation/34-muscl/plan.md``. Binding 30 holds each cell's limited
-# gradients of level, x velocity and y velocity for this stage, 31 the offset from each
-# side's centroid to the edge midpoint, 32 each cell's bed gradient, which never changes.
+# ``docs/implementation/34-muscl/plan.md``. Binding 31 holds each cell's limited
+# gradients of level, x velocity and y velocity for this stage, then the gradient of
+# its pressure head (zero without forcing), 32 the offset from each side's centroid to
+# the edge midpoint, 33 each cell's bed gradient, which never changes. The level is
+# the water's plus the pressure head, so still water under a low has none.
 # Below MUSCL_DEPTHS dry tolerances a cell has no gradient, so fronts stay first order.
 _MUSCL_BINDINGS = """\
-layout(set=0, binding=30) buffer GRAD   { float grad[];  };
-layout(set=0, binding=31) buffer EOFF   { float eoff[];  };
-layout(set=0, binding=32) buffer GBED   { float gbed[];  };
+layout(set=0, binding=31) buffer GRAD   { float grad[];  };
+layout(set=0, binding=32) buffer EOFF   { float eoff[];  };
+layout(set=0, binding=33) buffer GBED   { float gbed[];  };
 
-const uint GRAD_WORDS = 6u;
+const uint GRAD_WORDS = 8u;
 const float MUSCL_DEPTHS = 10.0;
 const float MUSCL_FACE_CHANGE = 0.25;
 """
 
 # Moves one side's state from the centroid to the edge midpoint, and returns how far the
-# bed rose on the way. A face far from the cell's depth keeps the cell's own state: on a
+# bed, raised by the pressure head, rose on the way. A face far from the cell's depth keeps the cell's own state: on a
 # steep bed it could ask a shallow cell for more than it holds, which the clamp would then
 # create. The level stays consistent across the edge either way, so a lake stays at rest.
 _MUSCL_FACE_GLSL = """\
 float muscl_face(int c, float rx, float ry, inout float h_, inout float hu_, inout float hv_) {
     if (h_ < MUSCL_DEPTHS * pc.dry_tol) return 0.0;
     uint o = GRAD_WORDS * uint(c);
-    float rise = gbed[2u * uint(c)] * rx + gbed[2u * uint(c) + 1u] * ry;
+    float rise = (gbed[2u * uint(c)] + grad[o + 6u]) * rx + (gbed[2u * uint(c) + 1u] + grad[o + 7u]) * ry;
     float face = h_ + grad[o] * rx + grad[o + 1u] * ry - rise;
     if (abs(face - h_) > MUSCL_FACE_CHANGE * h_) return 0.0;
     float u_ = safe_vel(h_, hu_) + grad[o + 2u] * rx + grad[o + 3u] * ry;
@@ -259,6 +283,7 @@ def _flux_resident(gather: bool, muscl: bool = False) -> str:
         + _BINDINGS
         + _ACTIVE_BINDINGS
         + (_GATHER_BINDINGS + OPEN_BINDINGS if gather else "")
+        + _ATMOSPHERE_BINDING
         + (_MUSCL_BINDINGS if muscl else "")
         + """
 layout(push_constant) uniform PC {
@@ -272,6 +297,8 @@ layout(push_constant) uniform PC {
 
 """
         + HLLC_GLSL
+        + _RUN_CLOCK_GLSL
+        + ATMOSPHERE_GLSL
         + (OPEN_GHOST_GLSL if gather else "")
         + (_MUSCL_FACE_GLSL if muscl else "")
         + """\
@@ -325,6 +352,8 @@ void main() {
 """
         + (_FLUX_MUSCL_GATHER if muscl else "")
         + """
+    pressure_steps(cL, cR, dzL, dzR);
+
     float hLs, hqnL, hqtL, hRs, hqnR, hqtR;
     face_states(hL, huL, hvL, dzL, hR, huR, hvR, dzR, nx_, ny_,
                 hLs, hqnL, hqtL, hRs, hqnR, hqtR);
@@ -371,6 +400,7 @@ layout(local_size_x = 256) in;
     + _BINDINGS
     + _ACTIVE_BINDINGS
     + _GATHER_BINDINGS
+    + _ATMOSPHERE_BINDING
     + _MUSCL_BINDINGS
     + """
 layout(push_constant) uniform PC {
@@ -384,6 +414,8 @@ layout(push_constant) uniform PC {
 
 """
     + HLLC_GLSL
+    + _RUN_CLOCK_GLSL
+    + ATMOSPHERE_GLSL
     + """\
 void load_state(uint c, out float h_, out float hu_, out float hv_) {
     if (pc.stage > 0.5 && block_active(block_of(c))) {
@@ -411,7 +443,8 @@ void main() {
     load_state(i, hi, hui, hvi);
     bool usable = hi >= wet;
 
-    vec2 ge = vec2(0.0), gu = vec2(0.0), gv = vec2(0.0);
+    vec2 ge = vec2(0.0), gu = vec2(0.0), gv = vec2(0.0), gp = vec2(0.0);
+    float psi = pressure_head(int(i));
     vec3 low = vec3(0.0), high = vec3(0.0);
     float ui = safe_vel(hi, hui), vi = safe_vel(hi, hvi);
     uint kend = cptr[i + 1u];
@@ -425,7 +458,8 @@ void main() {
         load_state(uint(nb), hn, hun, hvn);
         if (hn < wet) { usable = false; break; }
         float rise = right ? edz[2u * e + 1u] - edz[2u * e] : edz[2u * e] - edz[2u * e + 1u];
-        vec3 diff = vec3(hn - hi + rise, safe_vel(hn, hun) - ui, safe_vel(hn, hvn) - vi);
+        float push = pressure_head(nb) - psi;
+        vec3 diff = vec3(hn - hi + rise + push, safe_vel(hn, hun) - ui, safe_vel(hn, hvn) - vi);
         low = min(low, diff);
         high = max(high, diff);
         float side = right ? -0.5 * elen[e] : 0.5 * elen[e];
@@ -433,6 +467,7 @@ void main() {
         ge += diff.x * n;
         gu += diff.y * n;
         gv += diff.z * n;
+        gp += push * n;
     }
     if (!usable) {
         for (uint w = 0u; w < GRAD_WORDS; ++w) { grad[o + w] = 0.0; }
@@ -441,6 +476,7 @@ void main() {
     ge /= area[i];
     gu /= area[i];
     gv /= area[i];
+    gp /= area[i];
     float pe = 1.0, pu = 1.0, pv = 1.0;
     for (uint k = cptr[i]; k < kend; ++k) {
         uint s = cidx[k];
@@ -457,6 +493,10 @@ void main() {
     grad[o + 3u] = pu * gu.y;
     grad[o + 4u] = pv * gv.x;
     grad[o + 5u] = pv * gv.y;
+    // Unlimited: a face takes its pressure head from it and the level from the
+    // limited gradient above, and both sides agree on their sum at rest.
+    grad[o + 6u] = gp.x;
+    grad[o + 7u] = gp.y;
 }
 """
 )
@@ -613,6 +653,7 @@ def _update_resident(gather: bool, compensated: bool = False) -> str:
         + _ACTIVE_BINDINGS
         + (_GATHER_BINDINGS + _NBR_BINDING + _LONG_BINDINGS if gather else "")
         + (_COMP_BINDINGS if compensated else "")
+        + _ATMOSPHERE_BINDING_UPDATE
         + """\
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
 
@@ -628,6 +669,8 @@ layout(push_constant) uniform PC {
 
 """
         + FILM_DRAG_GLSL
+        + _RUN_CLOCK_GLSL
+        + ATMOSPHERE_GLSL
         + (EFT_GLSL if compensated else "")
         + """
 void main() {
@@ -671,6 +714,9 @@ void main() {
         clamp_mass[i] += 0.5 * A * (h_new - h_raw);
     }
     if (h_new < pc.dry_tol) { hu_new = 0.0; hv_new = 0.0; }
+"""
+        + ATMOSPHERE_UPDATE_GLSL
+        + """\
     // Keep the stored momentum consistent with the film velocity the flux sees.
     if (h_new >= pc.dry_tol) {
         float drag = film_drag(h_new, dt);
@@ -804,6 +850,7 @@ layout(local_size_x = 256) in;
     + _ACTIVE_BINDINGS
     + _GATHER_BINDINGS
     + OPEN_BINDINGS
+    + _ATMOSPHERE_BINDING
     + """\
 layout(push_constant) uniform PC {
     uint  num_edges;
@@ -813,6 +860,8 @@ layout(push_constant) uniform PC {
 
 """
     + HLLC_GLSL
+    + _RUN_CLOCK_CFL_GLSL
+    + ATMOSPHERE_GLSL
     + OPEN_GHOST_GLSL
     + """\
 void main() {
@@ -830,7 +879,7 @@ void main() {
         huR = huL - 2.0 * (huL * nx_ + hvL * ny_) * nx_;
         hvR = hvL - 2.0 * (huL * nx_ + hvL * ny_) * ny_;
     } else if (cR < 0) {
-        open_ghost(cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
+        open_ghost(cL, cR, hL, huL, hvL, nx_, ny_, hR, huR, hvR);
     } else {
         hR = h[cR]; huR = hu[cR]; hvR = hv[cR];
     }
@@ -838,6 +887,7 @@ void main() {
     if (hL >= pc.dry_tol || hR >= pc.dry_tol) {
         float dzL = edz[2u * eid];
         float dzR = edz[2u * eid + 1u];
+        pressure_steps(cL, cR, dzL, dzR);
         contrib = wave_bound(hL, huL, hvL, dzL, hR, huR, hvR, dzR, nx_, ny_) * elen[eid];
     }
     ef[EF_WORDS * eid + EF_CFL] = contrib;
@@ -1440,7 +1490,7 @@ void main() {
 
 # Control block layout; the host mirrors it as a numpy structured dtype
 # (``RESIDENT_CTRL_DTYPE`` in gpu_resident_batch.py). Host-written fields:
-# stop_ticks, dt_max_ticks, dry_dt_ticks, cfl_safety. Mode 0 (start of a run)
+# stop_ticks, dt_max_ticks, dry_dt_ticks, cfl_safety, origin_ticks. Mode 0 (start of a run)
 # takes the CFL bound from a prologue reduction in dt slot 0; mode 1 (after a
 # step) advances the clock and takes the bound from slot 1; mode 2 (new output
 # window) re-plans from the last bound without advancing.
@@ -1464,6 +1514,7 @@ layout(std430, set=0, binding=19) buffer CTRL {
     float    last_raw;
     float    cfl_safety;
     uint     _pad;
+    uint64_t origin_ticks;
 } ctrl;
 
 layout(push_constant) uniform PC {
@@ -1513,6 +1564,14 @@ void main() {
     ctrl.dt_ticks = ticks;
     dt_buf_u[0] = floatBitsToUint(float(ticks) / TICKS_PER_SECOND);
     dt_buf_u[1] = floatBitsToUint(DT_SENTINEL);
+    // The open ghosts' clock, in float32: ~1e-7 relative, plenty for a level's
+    // ramp. Split in 32-bit halves, so no 64-bit float or conversion is needed
+    // (MoltenVK has no float64).
+    uint64_t since =
+        (ctrl.now_ticks > ctrl.origin_ticks) ? ctrl.now_ticks - ctrl.origin_ticks : 0ul;
+    float since_s = (float(uint(since >> 32)) * 4294967296.0 + float(uint(since & 0xFFFFFFFFul)))
+                    / TICKS_PER_SECOND;
+    dt_buf_u[2] = floatBitsToUint(since_s);
 }
 
 """

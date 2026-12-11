@@ -54,7 +54,12 @@ layout(set=0, binding=2) buffer RESULT { float results[]; };
 layout(push_constant) uniform PC {
     float g;
     float dry_tol;
+    float clock;
+    float psi;
 } pc;
+
+float run_clock() { return pc.clock; }
+float pressure_head(int c) { return pc.psi; }
 
 """
     + HLLC_GLSL
@@ -65,7 +70,7 @@ void main() {
     int cR = -2 - int(k);
     uint o = 6u * k;
     float hG, huG, hvG;
-    open_ghost(cR, cases[o], cases[o + 1u], cases[o + 2u], cases[o + 3u], cases[o + 4u],
+    open_ghost(0, cR, cases[o], cases[o + 1u], cases[o + 2u], cases[o + 3u], cases[o + 4u],
                hG, huG, hvG);
     results[4u * k]      = hG;
     results[4u * k + 1u] = huG;
@@ -85,21 +90,31 @@ def _ghost(
     *,
     normal: tuple[float, float] = (1.0, 0.0),
     hllc_flux: float = 0.0,
+    rate: float = 0.0,
+    clock: float = 0.0,
+    psi: float = 0.0,
 ) -> tuple[float, ...]:
-    return _ghosts([(h, hu, hv, kind, value, normal, hllc_flux)])[0]
+    return _ghosts(
+        [(h, hu, hv, kind, value, normal, hllc_flux)], rates=[rate], clock=clock, psi=psi
+    )[0]
 
 
 def _ghosts(
     cases: Sequence[tuple[float, float, float, int, float, tuple[float, float], float]],
+    *,
+    rates: Sequence[float] | None = None,
+    clock: float = 0.0,
+    psi: float = 0.0,
 ) -> NDArray[np.float32]:
     import kp
 
     inputs = np.array(
         [[h, hu, hv, n[0], n[1], flux] for h, hu, hv, _, _, n, flux in cases], dtype=np.float32
     )
-    words = np.zeros((len(cases), 2), dtype=np.uint32)
+    words = np.zeros((len(cases), 3), dtype=np.uint32)
     words[:, 0] = [case[3] for case in cases]
     words[:, 1] = np.array([case[4] for case in cases], dtype=np.float32).view(np.uint32)
+    words[:, 2] = np.array(rates or [0.0] * len(cases), dtype=np.float32).view(np.uint32)
     manager = kp.Manager()
     tensors = [
         manager.tensor(inputs.ravel()),
@@ -110,7 +125,7 @@ def _ghosts(
         tensors,
         compile_glsl(_PROBE_GLSL, "open_ghost_probe"),
         workgroup=(len(cases), 1, 1),
-        push_consts=[GRAVITY_G, DRY_TOL],
+        push_consts=[GRAVITY_G, DRY_TOL, clock, psi],
     )
     sequence = manager.sequence()
     sequence.record(kp.OpTensorSyncDevice(tensors))
@@ -178,6 +193,46 @@ def test_a_stage_over_a_dry_cell_enters_as_a_dam_break() -> None:
     assert _ghost(0.0, 0.0, 0.0, OPEN_STAGE, depth)[:2] == pytest.approx(
         (depth, depth * un), rel=1e-5
     )
+
+
+def test_a_stage_depth_moves_at_its_rate() -> None:
+    h, depth, rate, clock = 1.0, 0.5, 1e-3, 600.0
+    now = depth + rate * clock
+    un = 2.0 * (math.sqrt(GRAVITY_G * h) - math.sqrt(GRAVITY_G * now))
+    ghost = _ghost(h, 0.0, 0.0, OPEN_STAGE, depth, rate=rate, clock=clock)
+    assert ghost[:2] == pytest.approx((now, now * un), rel=1e-5)
+
+
+def test_a_stage_below_the_bed_is_a_dry_ghost_until_it_rises() -> None:
+    falling = _ghost(0.0, 0.0, 0.0, OPEN_STAGE, -0.4, rate=1e-3, clock=100.0)
+    assert falling[:3] == pytest.approx((0.0, 0.0, 0.0), abs=1e-7)
+    risen = _ghost(0.0, 0.0, 0.0, OPEN_STAGE, -0.4, rate=1e-3, clock=900.0)
+    assert risen[0] == pytest.approx(0.5, rel=1e-5)
+
+
+def test_a_stage_stands_at_the_inverse_barometer_level_of_its_cell() -> None:
+    # Under a low (negative head) the ghost stands higher by the head; a cell
+    # already at that level sees a ghost of its own depth, so nothing moves.
+    depth, psi = 1.0, -0.3
+    ghost = _ghost(depth - psi, 0.0, 0.0, OPEN_STAGE, depth, psi=psi)
+    assert ghost[:3] == pytest.approx((depth - psi, 0.0, 0.0), abs=1e-6)
+    # High pressure can lower a shallow stage below the bed: a dry ghost.
+    dry = _ghost(0.0, 0.0, 0.0, OPEN_STAGE, 0.1, psi=0.2)
+    assert dry[:3] == pytest.approx((0.0, 0.0, 0.0), abs=1e-7)
+
+
+def test_only_a_stage_reads_the_pressure_head() -> None:
+    q = 0.25
+    base = _ghost(1.0, 0.0, 0.0, OPEN_INFLOW, q)
+    lifted = _ghost(1.0, 0.0, 0.0, OPEN_INFLOW, q, psi=-0.3)
+    assert lifted == pytest.approx(base, rel=1e-6)
+
+
+def test_only_a_stage_reads_the_rate() -> None:
+    q = 0.25
+    base = _ghost(1.0, 0.0, 0.0, OPEN_INFLOW, q)
+    ramped = _ghost(1.0, 0.0, 0.0, OPEN_INFLOW, q, rate=5.0, clock=100.0)
+    assert ramped == pytest.approx(base, rel=1e-6)
 
 
 def test_a_wall_kind_mirrors_and_passes_nothing() -> None:

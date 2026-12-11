@@ -30,6 +30,7 @@ from inundation.workflow import (
     _build_phase_open_conditions,
     _open_stretch_edges,
     inflow_phases,
+    stage_phases,
 )
 
 if TYPE_CHECKING:
@@ -174,12 +175,14 @@ def test_an_edge_selected_twice_raises() -> None:
         _open_stretch_edges(_grid(), [OpenBoundary("a", line, 1.0), OpenBoundary("b", line, 1.0)])
 
 
-def _conditions(**boundaries: Any) -> tuple[NDArray[np.uint32], NDArray[np.float32]]:
+def _conditions(
+    duration_s: float = 1.0, **boundaries: Any
+) -> tuple[NDArray[np.uint32], NDArray[np.float32], NDArray[np.float32]]:
     geom = _grid()
     stretch = OpenBoundary("a", _east_line(), 1.0)
     edges = _open_stretch_edges(geom, [stretch])
     manning = np.full(geom.N, 0.04, dtype=np.float32)
-    phase = SimulationPhase(1.0, [], boundaries)
+    phase = SimulationPhase(duration_s, [], boundaries)
     return _build_phase_open_conditions(geom, manning, [stretch], edges, phase)
 
 
@@ -210,21 +213,74 @@ def test_bad_condition_values_raise(condition: Any) -> None:
 
 
 def test_condition_values_reach_the_kernels() -> None:
-    kinds, values = _conditions(a=NormalDepth(1e-2))
+    kinds, values, rates = _conditions(a=NormalDepth(1e-2))
     assert (kinds == 2).all()
     np.testing.assert_allclose(values, 0.1 / 0.04)
+    assert (rates == 0.0).all()
     assert (_conditions(a=FreeOutflow())[0] == 1).all()
     assert (_conditions(a=Wall())[0] == 0).all()
 
 
-def test_a_stage_gives_depth_over_each_cell_bed_and_never_below_it() -> None:
+def test_a_stage_gives_depth_over_each_cell_bed_and_keeps_it_below_the_bed() -> None:
+    # The kernel clamps the depth after adding the pressure head, so a low cannot
+    # lift a level below the bed off zero.
     geom = _grid()
     cells = geom.edge_cellL[select_boundary_edges(geom, _east_line(), 1.0)]
     level = float(geom.zb[cells].mean())
     values = _conditions(a=Stage(level))[1]
-    expected = np.maximum(level - geom.zb[cells].astype(np.float64), 0.0)
-    np.testing.assert_allclose(values, expected, atol=1e-6)
-    assert (values == 0.0).any()
+    np.testing.assert_allclose(values, level - geom.zb[cells].astype(np.float64), atol=1e-6)
+    assert (values < 0.0).any()
+
+
+def test_a_ramped_stage_keeps_depth_below_the_bed_and_moves_at_its_rate() -> None:
+    geom = _grid()
+    cells = geom.edge_cellL[select_boundary_edges(geom, _east_line(), 1.0)]
+    level = float(geom.zb[cells].mean())
+    _, values, rates = _conditions(600.0, a=Stage(level, level + 1.5))
+    np.testing.assert_allclose(values, level - geom.zb[cells].astype(np.float64), atol=1e-6)
+    assert (values < 0.0).any()
+    np.testing.assert_allclose(rates, 1.5 / 600.0, rtol=1e-6)
+
+
+def test_a_held_stage_has_no_rate() -> None:
+    assert (_conditions(a=Stage(1.0))[2] == 0.0).all()
+    assert (_conditions(a=Stage(1.0, 1.0))[2] == 0.0).all()
+
+
+def test_a_ramped_stage_with_a_bad_end_raises() -> None:
+    with pytest.raises(ValueError, match="open boundary 'a'"):
+        _conditions(a=Stage(1.0, float("inf")))
+
+
+def test_stage_phases_ramp_between_samples() -> None:
+    phases = stage_phases(
+        [0.0, 300.0, 900.0], [8.0, 8.5, 9.0], "down", {"up": Wall()}, rain_m_per_s=1e-6
+    )
+    assert [phase.duration_s for phase in phases] == [300.0, 600.0]
+    assert [phase.boundaries["down"] for phase in phases] == [Stage(8.0, 8.5), Stage(8.5, 9.0)]
+    assert all(phase.boundaries["up"] == Wall() for phase in phases)
+    assert all(phase.rain_m_per_s == 1e-6 for phase in phases)
+
+
+@pytest.mark.parametrize(
+    ("times", "levels", "match"),
+    [
+        ([0.0], [1.0], "two or more"),
+        ([0.0, 1.0], [1.0], "two or more"),
+        ([0.0, 0.0], [1.0, 2.0], "strictly increasing"),
+        ([0.0, 1.0], [1.0, float("nan")], "finite"),
+    ],
+)
+def test_stage_phases_refuse_a_bad_series(
+    times: list[float], levels: list[float], match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        stage_phases(times, levels, "down")
+
+
+def test_stage_phases_refuse_setting_the_series_stretch_twice() -> None:
+    with pytest.raises(ValueError, match="set by the series"):
+        stage_phases([0.0, 1.0], [1.0, 2.0], "down", {"down": Wall()})
 
 
 def _upstream() -> WorkflowResult:
