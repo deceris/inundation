@@ -53,9 +53,7 @@ A review of the commit found four gaps, fixed after it:
 - **Stage under a low.** A stage ghost held the bare level, so still water at the
   inverse-barometer level next to a stage edge flowed in or out. The ghost now stands lower
   by the head of the cell inside. New test: still water under the 20 hPa gradient next to a
-  stage stays at rest on all three variants (it fails without the change). The resident
-  backend keeps every stage edge's block active when forcing is on, since a low can wet a
-  stage below its bed.
+  stage stays at rest on all three variants (it fails without the change).
 - **CFL without the pressure steps.** Both CFL kernels (host and the resident prologue)
   now apply `pressure_steps`, as the flux does.
 - **Clock on a stall retry.** `dt_reset` zeroed the clock, so a stall retry mid-phase took
@@ -63,6 +61,23 @@ A review of the commit found four gaps, fixed after it:
   time reached.
 - **Thin films.** Water under 0.1 m takes the wind stress in proportion to its depth. New
   test: a 1 cm film under 50 m/s gains no more momentum than a tenth of the stress gives.
+
+A second review found four more, fixed in the same commit:
+
+- **Held stage below the bed under a low.** The host clamped a held stage's depth at zero
+  before the kernel subtracted the pressure head, so a low lifted a level below the bed off
+  zero and water came in. Every stage now sends its depth below the bed as it is, and the
+  kernel clamps the sum. New test: a held stage 0.5 m below the bed under a 30 hPa low lets
+  nothing in on all three variants (about 25 000 m³ came in without the change).
+- **Forced blocks under forcing.** The resident backend kept every stage edge's block active
+  when forcing was on. It now forces one only when the level beyond the edge, less the
+  pressure head of the cell inside, stands above the bed, or when the stage or the falling
+  head may raise it there.
+- **Baseline clock.** The baseline wrote the clock to the device every step on any mesh with
+  open edges. It now writes it only while a stage ramps or the forcing moves, and with the
+  CFL sentinel on a step that takes an estimate.
+- **Storm track.** `StormTrack` checked the central pressure, the radius of maximum wind and
+  Holland's B only when a run reached a sample; it now checks every sample when built.
 
 ## Speed
 

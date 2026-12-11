@@ -170,6 +170,11 @@ class SWESolver:
         self.geom = geom
         # Room for wind and air pressure on every cell; set_atmosphere() fills it.
         self.atmosphere = atmosphere
+        # Whether a stage ramps or the forcing moves in the run that follows: only
+        # then do the kernels read the clock (run_clock), and only then does run()
+        # write it each step.
+        self._open_ramps = False
+        self._atmosphere_ramps = False
         self._open_stretches = [np.asarray(edges, dtype=np.int64) for edges in open_edges]
         # (stretches, 2) volume out of and into the mesh at every snapshot of a run.
         self.open_volume_snapshots: list[NDArray[np.float64]] = []
@@ -470,6 +475,7 @@ class SWESolver:
         words[1::_OPEN_WORDS] = values.astype(np.float32).view(np.uint32)
         words[2::_OPEN_WORDS] = rates.astype(np.float32).view(np.uint32)
         self._upload(self.t_open, words.view(np.float32))
+        self._open_ramps = bool((rates != 0.0).any())
 
     def set_atmosphere(
         self,
@@ -483,6 +489,7 @@ class SWESolver:
         the run that follows; ``rates`` [per s] move them linearly from there.
         """
         words = np.zeros(np.asarray(self.t_atmosphere.data()).size, dtype=np.float32)
+        ramps = False
         if values is not None:
             if not self.atmosphere:
                 raise RuntimeError("this solver was built without atmosphere=True")
@@ -498,7 +505,9 @@ class SWESolver:
                 raise ValueError("the atmosphere has a non-finite value")
             words[0] = 1.0
             words[ATMOSPHERE_HEAD_WORDS:] = np.hstack([fields, moves]).ravel()
+            ramps = bool((moves != 0.0).any())
         self._upload(self.t_atmosphere, words)
+        self._atmosphere_ramps = ramps
 
     def download_open_volumes(self) -> NDArray[np.float64]:
         """``(stretches, 2)`` volume [m^3] out of and into the mesh since the start."""
@@ -682,14 +691,16 @@ class SWESolver:
 
         while t_sim < t_end:
             dt = min(dt, t_end - t_sim, dt_max)
-            if self.n_open or self.atmosphere:
+            estimate = step % cfl_interval == 0
+            if self._open_ramps or self._atmosphere_ramps:
                 # The open ghosts' and the forcing's clock, before the CFL estimate
-                # reads it too.
+                # reads it too; a step with an estimate syncs it with the sentinel.
                 np.asarray(self.t_dtbuf.data())[_RUN_CLOCK_WORD] = t_sim - _t_offset
-                self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_dtbuf])).eval()
+                if not estimate:
+                    self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_dtbuf])).eval()
 
             # ── CFL estimate (only every cfl_interval steps) ──────────────────
-            if step % cfl_interval == 0:
+            if estimate:
                 np.asarray(self.t_dtbuf.data())[0] = self._SENTINEL_F
                 self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_dtbuf])).eval()
                 self._mgr.sequence().record(

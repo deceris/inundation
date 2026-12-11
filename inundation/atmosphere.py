@@ -182,6 +182,17 @@ class StormTrack:
                 raise ValueError(f"{name} needs one finite value per time")
         if not (np.isfinite(times).all() and (np.diff(times) > 0.0).all()):
             raise ValueError("a storm track's times must be finite and rise strictly")
+        # holland_atmosphere's checks, on every sample: an interpolated value lies
+        # between two that pass them, so it passes them too.
+        pressure = np.asarray(self.central_pressure_pa, dtype=np.float64)
+        if not (np.isfinite(self.ambient_pressure_pa) and np.isfinite(self.latitude_deg)):
+            raise ValueError("a storm track's ambient pressure and latitude must be finite")
+        if not ((pressure > 0.0) & (pressure < self.ambient_pressure_pa)).all():
+            raise ValueError("the central pressure must be positive and below the ambient one")
+        radius = np.asarray(self.radius_max_wind_m, dtype=np.float64)
+        holland_b = np.asarray(self.holland_b, dtype=np.float64)
+        if (radius <= 0.0).any() or (holland_b <= 0.0).any():
+            raise ValueError("the radius of maximum wind and Holland's B must be positive")
 
     def atmosphere(self, t_s: float, x_m: ArrayLike, y_m: ArrayLike) -> Atmosphere:
         """The storm's wind and pressure at points at time ``t_s``."""

@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 import pytest
 
+from inundation.atmosphere import Atmosphere
 from inundation.bench.open_boundary import Channel, _write_mesh
-from inundation.tuning import OPEN_INFLOW
+from inundation.tuning import OPEN_INFLOW, OPEN_STAGE
 from inundation.vulkan.shaders.resident import TALLY_WORKGROUP
 from inundation.workflow import (
     FreeOutflow,
@@ -278,6 +279,52 @@ def test_inflow_only_forces_blocks_while_it_flows(tmp_path: Path) -> None:
     kinds = np.full(solver.n_open, OPEN_INFLOW, dtype=np.uint32)
     solver.set_open_conditions(kinds, np.zeros(solver.n_open, dtype=np.float32))
     assert solver.download_block_flags()[:, 2].sum() == 0
+
+
+def test_a_low_forces_only_the_stage_blocks_it_can_wet(tmp_path: Path) -> None:
+    # Every edge's level 0.5 m below its bed: a 0.3 m head leaves it dry, 0.6 m wets it,
+    # and so may a head that keeps falling.
+    workflow = _workflow(tmp_path, atmosphere=True)
+    solver = cast("Any", workflow.solver)
+    kinds = np.full(solver.n_open, OPEN_STAGE, dtype=np.uint32)
+    solver.set_open_conditions(kinds, np.full(solver.n_open, -0.5, dtype=np.float32))
+    calm = np.zeros((solver.N, 3), dtype=np.float32)
+
+    def forced(head: float, head_rate: float = 0.0) -> int:
+        fields, rates = calm.copy(), calm.copy()
+        fields[:, 2], rates[:, 2] = head, head_rate
+        solver.set_atmosphere(fields, rates)
+        return int(solver.download_block_flags()[:, 2].sum())
+
+    assert forced(-0.3) == 0
+    assert forced(-0.6) > 0
+    assert forced(-0.3, -1e-4) > 0
+    solver.set_atmosphere(None)
+    assert int(solver.download_block_flags()[:, 2].sum()) == 0
+    solver.set_open_conditions(
+        kinds,
+        np.full(solver.n_open, -0.5, dtype=np.float32),
+        np.full(solver.n_open, 1e-4, dtype=np.float32),
+    )
+    assert int(solver.download_block_flags()[:, 2].sum()) > 0
+
+
+def test_the_baseline_keeps_the_clock_only_while_something_ramps(tmp_path: Path) -> None:
+    workflow = _workflow(tmp_path, solver_impl="baseline", atmosphere=True)
+    solver = cast("Any", workflow.solver)
+    workflow.run([_phase(Stage(7.5), Wall(), 5.0)])
+    assert not (solver._open_ramps or solver._atmosphere_ramps)
+    workflow.run([_phase(Stage(7.5, 8.0), Wall(), 5.0)])
+    assert solver._open_ramps
+    calm, windy = Atmosphere(), Atmosphere(10.0, 0.0)
+    workflow.run(
+        [
+            SimulationPhase(
+                5.0, [], {"up": Stage(7.5), "down": Wall()}, atmosphere=calm, end_atmosphere=windy
+            )
+        ]
+    )
+    assert solver._atmosphere_ramps and not solver._open_ramps
 
 
 def test_a_wall_stretch_behaves_like_no_stretch(tmp_path: Path) -> None:

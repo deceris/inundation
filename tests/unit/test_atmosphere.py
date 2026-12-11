@@ -150,6 +150,24 @@ def test_a_track_refuses_misaligned_or_unordered_samples() -> None:
         _track(times_s=[0.0, 0.0])
 
 
+@pytest.mark.parametrize(
+    ("changes", "match"),
+    [
+        ({"radius_max_wind_m": [30e3, 0.0]}, "radius of maximum wind"),
+        ({"holland_b": [1.3, -1.0]}, "Holland's B"),
+        ({"central_pressure_pa": [96000.0, 102000.0]}, "below the ambient"),
+        ({"central_pressure_pa": [0.0, 94000.0]}, "positive"),
+        ({"ambient_pressure_pa": float("nan")}, "finite"),
+    ],
+)
+def test_a_track_refuses_a_bad_sample_when_it_is_built(
+    changes: dict[str, object], match: str
+) -> None:
+    # Not only when a run reaches it: the last sample here is an hour in.
+    with pytest.raises(ValueError, match=match):
+        _track(**changes)
+
+
 def test_a_phase_ramps_the_fields_over_its_duration() -> None:
     phase = SimulationPhase(
         100.0, [], atmosphere=Atmosphere(0.0, 0.0), end_atmosphere=Atmosphere(10.0, 0.0)

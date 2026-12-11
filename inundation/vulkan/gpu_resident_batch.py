@@ -337,6 +337,12 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._loss_cells = np.zeros(0, dtype=np.int64)
         # Volume [m^3] infiltrated since the start, at every snapshot of a run.
         self.infiltration_volume_snapshots: list[float] = []
+        # The open edges' (kinds, values, rates) and, under forcing, the pressure head
+        # at their cells and its rate: what _force_open_blocks reads.
+        self._open_state: (
+            tuple[NDArray[np.uint32], NDArray[np.float32], NDArray[np.float32]] | None
+        ) = None
+        self._open_heads: tuple[NDArray[np.float32], NDArray[np.float32]] | None = None
         # Debug pass timing (TIMESTAMPS_ENV); labels collect only while a step is recorded.
         self._time_passes = os.environ.get(TIMESTAMPS_ENV, "") == "1"
         self._labels: list[str] | None = None
@@ -895,16 +901,55 @@ class SWESolverGpuResidentBatch(SWESolver):
         """Set every open edge's condition, in stretch order, before a run or a phase.
 
         A block with an edge that can bring water in from outside stays active
-        for as long as these conditions hold: an inflow, or a stage above its
-        bed or rising towards it. With forcing every stage counts: a low lifts the
-        level beyond the edge by its pressure head, which can wet a dry one.
+        for as long as these conditions hold (``_force_open_blocks``).
         """
         super().set_open_conditions(kinds, values, rates)
-        rising = np.zeros(kinds.size, dtype=bool) if rates is None else rates > 0.0
-        rising |= self.atmosphere
-        brings_water = (kinds == OPEN_INFLOW) & (values > 0.0) | (kinds == OPEN_STAGE) & (
-            (values > 0.0) | rising
+        self._open_state = (
+            np.asarray(kinds, dtype=np.uint32).copy(),
+            np.asarray(values, dtype=np.float32).copy(),
+            np.zeros(kinds.size, np.float32) if rates is None else np.asarray(rates, np.float32),
         )
+        self._force_open_blocks()
+
+    def set_atmosphere(
+        self,
+        values: NDArray[np.float32] | None,
+        rates: NDArray[np.float32] | None = None,
+    ) -> None:
+        """The base class's, then the open blocks a low can now wet or no longer wet."""
+        super().set_atmosphere(values, rates)
+        if values is None:
+            self._open_heads = None
+        else:
+            cells = self._open_cells
+            heads = np.asarray(values, dtype=np.float32)[cells, 2]
+            moves = (
+                np.zeros(cells.size, np.float32)
+                if rates is None
+                else np.asarray(rates, dtype=np.float32)[cells, 2]
+            )
+            self._open_heads = (heads, moves)
+        if self._open_state is not None:
+            self._force_open_blocks()
+
+    def _force_open_blocks(self) -> None:
+        """Mark the blocks of the open edges that can bring water in from outside.
+
+        An inflow that flows, or a stage whose level beyond the edge stands above
+        the bed or may rise to it: the level rises at the stage's rate and, under
+        forcing, by a falling pressure head at the cell inside (``open_ghost``).
+        """
+        if self._open_state is None:
+            return
+        kinds, values, rates = self._open_state
+        depth = values.astype(np.float64)
+        rising = rates > 0.0
+        if self._open_heads is not None:
+            heads, moves = self._open_heads
+            depth = depth - heads
+            rising |= moves < 0.0
+        stage_wets = (kinds == OPEN_STAGE) & ((depth > 0.0) | rising)
+        brings_water = (kinds == OPEN_INFLOW) & (values > 0.0) | stage_wets
         flags = np.zeros(_BLOCK_FLAG_WORDS * self.n_blocks, dtype=np.uint32)
         forced = self._open_cells[brings_water] // ACTIVE_BLOCK_CELLS
         flags[_BLOCK_FLAG_WORDS * forced + _BLOCK_FORCED] = 1
