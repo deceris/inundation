@@ -47,6 +47,7 @@ from ..mesh.blocks import (
     block_adjacency,
     block_two_ring,
     cell_row_neighbours,
+    cell_row_steps,
     edge_order_by_block,
     edge_workgroup_block_ranges,
     long_cell_rows,
@@ -420,15 +421,18 @@ class SWESolverGpuResidentBatch(SWESolver):
         cell_edges = remap_cell_edges(geom.cell_edge_idx_signed, order)
         self.t_cell_edge_idx = self._mgr.tensor(_f32_bits(cell_edges))
         # Per entry of that CSR: the cell across the edge, with the base class's codes for
-        # a wall and an open edge, and the edge's length. The update's dry-cell test and
-        # the source's dt bound read these instead of going through the edge.
+        # a wall and an open edge. The update's dry-cell test reads it instead of going
+        # through the edge. The source's dt bound reads one record per entry: the
+        # neighbour, the edge's length and the entry's bed steps (its own cell's, then
+        # the neighbour's).
         marked_cell_r = sorted_cell_r.copy()
         marked_cell_r[open_edges] = -2 - np.arange(open_edges.size, dtype=marked_cell_r.dtype)
-        self.t_cell_nbr = self._mgr.tensor(
-            cell_row_neighbours(cell_edges, sorted_geom.edge_cellL, marked_cell_r).view(np.float32)
-        )
-        self.t_cell_len = self._mgr.tensor(
-            np.ascontiguousarray(sorted_geom.edge_len[cell_edges >> 1], dtype=np.float32)
+        row_nbr = cell_row_neighbours(cell_edges, sorted_geom.edge_cellL, marked_cell_r)
+        self.t_cell_nbr = self._mgr.tensor(row_nbr.view(np.float32))
+        row_len = np.ascontiguousarray(sorted_geom.edge_len[cell_edges >> 1], dtype=np.float32)
+        row_dz = cell_row_steps(cell_edges, sorted_geom.edge_dzL, sorted_geom.edge_dzR)
+        self.t_cell_row = self._mgr.tensor(
+            np.column_stack([row_nbr.view(np.float32), row_len, row_dz]).ravel()
         )
         self.t_touched = self._mgr.tensor(_f32_bits(np.zeros(self.N, dtype=np.uint32)))
         self._gather_extra = [
@@ -512,7 +516,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     *self._comp_extra,
                     *self._open_extra,
                     self.t_cell_nbr,
-                    self.t_cell_len,
+                    self.t_cell_row,
                     *self._long_extra,
                 ]
             )
@@ -1077,15 +1081,14 @@ class SWESolverGpuResidentBatch(SWESolver):
             self.t_source_list = self._mgr.tensor(_f32_bits(packed))
             # Bindings 0-18, the source list at 19, active set at 20-23, the
             # compensated low word at 24, the per-cell row pointers at 25, each
-            # entry's neighbour at 26 and edge length at 27.
+            # entry's record (neighbour, edge length, bed steps) at 26.
             tensors = [
                 *self._all_tensors,
                 self.t_source_list,
                 *self._active_extra,
                 self.t_h_lo,
                 self.t_cell_edge_ptr,
-                self.t_cell_nbr,
-                self.t_cell_len,
+                self.t_cell_row,
             ]
             self._algo_source_list = self._mgr.algorithm(
                 tensors,

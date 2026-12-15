@@ -18,6 +18,7 @@ from inundation.mesh.blocks import (
     block_adjacency,
     block_two_ring,
     cell_row_neighbours,
+    cell_row_steps,
     dilate_blocks,
     edge_order_by_block,
     edge_workgroup_block_ranges,
@@ -211,6 +212,18 @@ def test_cell_row_neighbours_gives_the_cell_across_each_entry() -> None:
 
     assert nbr.dtype == np.int32
     assert nbr.tolist() == [-1, 1, 0, -2]
+
+
+def test_cell_row_steps_gives_each_entry_its_own_step_then_the_neighbours() -> None:
+    # The edges and rows of the test above; edge 0 steps up 0.5 m from cell 0 to cell 1's bed.
+    dz_l = np.array([0.5, 0.0, 0.0], dtype=np.float32)
+    dz_r = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+    cell_edges = np.array([1 << 1, 0 << 1, (0 << 1) | 1, 2 << 1], dtype=np.uint32)
+
+    steps = cell_row_steps(cell_edges, dz_l, dz_r)
+
+    assert steps.dtype == np.float32
+    assert steps.tolist() == [[0.0, 0.0], [0.5, 0.0], [0.0, 0.5], [0.0, 0.0]]
 
 
 def test_long_cell_rows_lays_the_long_cells_entries_end_to_end() -> None:

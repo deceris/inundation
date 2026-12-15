@@ -60,6 +60,25 @@ def cell_row_neighbours(
     return np.where(right, edge_cell_l[edge], edge_cell_r[edge]).astype(np.int32)
 
 
+def cell_row_steps(
+    cell_edges: NDArray[np.uint32],
+    edge_dz_l: NDArray[np.float32],
+    edge_dz_r: NDArray[np.float32],
+) -> NDArray[np.float32]:
+    """The bed steps of each entry of the per-cell CSR, as ``(own, neighbour)`` rows.
+
+    A step is the face elevation minus a side's bed (``edge_bed_steps``): an entry on an
+    edge's right side has the edge's right step as its own and the left step as its
+    neighbour's, and the other way round.
+    """
+    edge = (cell_edges >> 1).astype(np.int64)
+    right = (cell_edges & 1) != 0
+    dz_l, dz_r = edge_dz_l[edge], edge_dz_r[edge]
+    return np.column_stack([np.where(right, dz_r, dz_l), np.where(right, dz_l, dz_r)]).astype(
+        np.float32
+    )
+
+
 def long_cell_rows(
     cell_edge_ptr: NDArray[np.int32], long_edges: int
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:

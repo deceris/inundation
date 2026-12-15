@@ -436,3 +436,17 @@ the run still completes. Roof rain moves from a caller-side override of the phas
 source into `WorkflowConfig.route_roof_rain`, off by default so every other run is
 unchanged. Design and results:
 [`47-roof-rain-beside-cache/`](../implementation/47-roof-rain-beside-cache/results.md).
+
+## The source's dt bound takes the depth above each face
+
+The source kernel and the culvert links bound the next dt from a cell's state after
+its water arrived, because that dt was planned before. The bound took the wave speed
+from the cell's whole depth, where the flux sees only the depth above each face, so
+small pits of still water set the step of every rain run. It now uses the face depth,
+and tests the neighbour for the dry-bed speed at the face too, as the flux does: with
+the old test the bound would have been up to two times looser than the flux bound
+where water runs down a step. Rain runs take 1.66 to 2.23 times fewer steps and 1.49
+to 2.04 times less wall time, with depths within 0.1 mm RMS of before. The bound's
+loop now costs more per step. A bound with no loop, from the depth a source adds in a
+step, was worked out and left for a later effort. Design and results:
+[`48-source-dt-bound/`](../implementation/48-source-dt-bound/results.md).

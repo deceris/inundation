@@ -983,8 +983,11 @@ void main() {
 # Sources as a compact list: binding 19 holds (cell index, dh/dt) word pairs,
 # the rate as float bits. A source can wet a cell in an inactive block, so it
 # marks that block for the next step. With ``compensate`` set the increment
-# goes into the (h, h_lo) pair (h_lo at binding 24 here). Bindings 26 and 27 hold the
-# neighbour and the edge length of each entry of the per-cell CSR (see _NBR_BINDING).
+# goes into the (h, h_lo) pair (h_lo at binding 24 here). Binding 26 holds four words
+# for each entry of the per-cell CSR: the neighbour (see _NBR_BINDING), then as float
+# bits the edge length and the entry's bed steps, this cell's and the neighbour's (the
+# face elevation minus each bed, as in binding 3). One record, so a row is one run of
+# reads.
 SOURCE_RESIDENT_GLSL = (
     """\
 #version 450
@@ -998,8 +1001,7 @@ layout(local_size_x = 256) in;
 layout(set=0, binding=19) buffer SRC    { uint src_u[]; };
 layout(set=0, binding=24) buffer HLO    { float h_lo[]; };
 layout(set=0, binding=25) buffer CPTR   { uint  cptr[];  };
-layout(set=0, binding=26) buffer CNBR   { int   cnbr[];  };
-layout(set=0, binding=27) buffer CLEN   { float clen[];  };
+layout(set=0, binding=26) buffer CROW   { uint  crow[];  };
 
 layout(push_constant) uniform PC {
     uint  num_sources;
@@ -1033,17 +1035,23 @@ void main() {
         // The next step's dt was bounded from the corrector's input state,
         // before this water arrived: a point source into a thin cell can
         // raise its wave speed many-fold in one step. Bound dt by this cell's
-        // post-source state edge by edge: the dry-bed 2c towards a dry
-        // neighbour, |u| + c otherwise, so the cell cannot empty below zero. A
-        // wet neighbour's own speed needs no term here: the source did not
-        // change it, and the corrector's bound already covers it.
+        // post-source state edge by edge, with the depths the flux sees there
+        // (face_states): c from this cell's depth above the face, the dry-bed
+        // 2c where the neighbour has no water above the face, |u| + c
+        // otherwise, so the cell cannot empty below zero. Water below every
+        // face cannot leave and bounds nothing. A wet neighbour's own speed
+        // needs no term here: the source did not change it, and the
+        // corrector's bound already covers it. No branch on the face depth:
+        // skipping the neighbour's depth where it is zero made the pass slower
+        // (docs/implementation/48-source-dt-bound/results.md).
         float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
-        float c = sqrt(pc.g * h_new);
         float lam = 0.0;
         for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
-            int nb = cnbr[k];
-            bool dry_side = nb >= 0 && h[nb] < pc.dry_tol;
-            lam += (u + (dry_side ? 2.0 : 1.0) * c) * clen[k];
+            uint o = 4u * k;
+            int nb = int(crow[o]);
+            float c = sqrt(pc.g * max(0.0, h_new - uintBitsToFloat(crow[o + 2u])));
+            bool dry_side = nb >= 0 && h[nb] - uintBitsToFloat(crow[o + 3u]) < pc.dry_tol;
+            lam += (u + (dry_side ? 2.0 : 1.0) * c) * uintBitsToFloat(crow[o + 1u]);
         }
         if (lam > 1e-30 && area[i] > 1e-10) {
             atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * area[i] / lam));
@@ -1393,13 +1401,14 @@ void main() {
     blk[BLK_WORDS * block_of(i) + BLK_WET] = 1u;
     if (lgain[e] == 0u) return;
     float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
-    float c = sqrt(pc.g * h_new);
     float lam = 0.0;
     for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
         uint s = cidx[k];
         uint e_ = s >> 1;
-        int nb = ((s & 1u) != 0u) ? ecL[e_] : ecR[e_];
-        bool dry_side = nb >= 0 && h[nb] < pc.dry_tol;
+        uint right = s & 1u;
+        int nb = (right != 0u) ? ecL[e_] : ecR[e_];
+        float c = sqrt(pc.g * max(0.0, h_new - edz[2u * e_ + right]));
+        bool dry_side = nb >= 0 && h[nb] - edz[2u * e_ + 1u - right] < pc.dry_tol;
         lam += (u + (dry_side ? 2.0 : 1.0) * c) * elen[e_];
     }
     if (lam > 1e-30 && area[i] > 1e-10) {
