@@ -151,13 +151,31 @@ override `config.manning_n` cell by cell where present; `WorkflowConfig.manning_
 is still required and must be positive — it is the fallback. OBJ meshes cannot
 carry the column.
 
+### Mesh quality verdict
+
+The solver runs only a mesh that pavé judged OK. pavé writes its verdict into the
+GeoParquet file's key-value metadata under the key `pave:verdict`. `load_mesh_file`
+refuses a mesh with no verdict or with a `BAD` verdict, and the error lists the
+broken rules. `.gpkg`, `.shp` and `.obj` meshes cannot carry a verdict, so the
+solver refuses them too.
+
+A geometry cache keeps a copy of its mesh's verdict. A run from the cache checks
+that copy, because it does not open the mesh file. A cache built before the gate
+has no copy, so rebuild it from a mesh that pavé judged OK.
+
+To run an unverified mesh on purpose, set `allow_unverified_mesh=True` on
+`WorkflowConfig` (or pass `allow_unverified=True` to `load_mesh_file`), or set
+`INUNDATION_ALLOW_UNVERIFIED_MESH=1`. Each use writes a warning to stderr. The
+benchmark scripts set it for their synthetic meshes, and the unit tests set the
+variable in `tests/unit/conftest.py`.
+
 ### Minimal API usage
 
 ```python
 from inundation import PointSource, SimulationPhase, SWEWorkflow, WorkflowConfig
 
 config = WorkflowConfig(
-    mesh_source="mesh.gpkg",
+    mesh_source="mesh.parquet",
     manning_n=0.035,
     output_interval_s=300.0,
     dt_max=0.05,
@@ -184,7 +202,7 @@ at it:
 ```python
 from inundation.mesh import build_geometry_cache
 
-artifact = build_geometry_cache("mesh.gpkg", "artifacts/mesh.geometry.npz")
+artifact = build_geometry_cache("mesh.parquet", "artifacts/mesh.geometry.npz")
 
 workflow = SWEWorkflow(
     WorkflowConfig(

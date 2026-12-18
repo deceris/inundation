@@ -28,11 +28,13 @@ from .mesh.cache import (
 )
 from .mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
 from .mesh.loader import (
+    check_mesh_verdict,
     load_mesh_cells,
     load_mesh_file,
     load_mesh_ids,
     load_mesh_infiltration,
     load_mesh_infiltration_decay,
+    read_mesh_verdict,
 )
 from .mesh.roof_rain import RoofCatchment, roof_catchment
 from .network import (
@@ -297,6 +299,10 @@ class WorkflowConfig:
     # docs/implementation/47-roof-rain-beside-cache/plan.md). Needs mesh_source for the
     # mesh's building_id; a mesh without that column rains on every cell as before.
     route_roof_rain: bool = False
+    # Run a mesh (or a geometry cache built from one) that has no OK pavé quality
+    # verdict, with a warning. For synthetic and benchmark meshes; the environment
+    # variable INUNDATION_ALLOW_UNVERIFIED_MESH=1 does the same.
+    allow_unverified_mesh: bool = False
     steps_per_graph: int | None = None
     # GPU-resident only: fixed-order flux sums (bit-identical repeat runs)
     # instead of float atomics. None keeps the backend default (on).
@@ -1028,7 +1034,9 @@ class SWEWorkflow:
         if cache_source is not None:
             # Explicit artifact: the geometry travels on its own, so this path
             # never opens the mesh file (mesh_source may even be None).
-            geom, perm, cache_meta = load_geometry_cache_artifact(cache_source)
+            geom, perm, cache_meta = load_geometry_cache_artifact(
+                cache_source, allow_unverified_mesh=self.config.allow_unverified_mesh
+            )
             if cache_meta.use_hilbert_reorder != self.config.use_hilbert_reorder:
                 # The artifact's build-time order is what the solver would use,
                 # so a mismatch would silently change cell ordering versus the
@@ -1067,6 +1075,12 @@ class SWEWorkflow:
                 )
                 cached = load_geometry_cache(cache_dir, cache_key)
                 if cached is not None:
+                    # The cache skips load_mesh_file, so its verdict check is made here.
+                    check_mesh_verdict(
+                        mesh_source,
+                        read_mesh_verdict(mesh_source),
+                        allow_unverified=self.config.allow_unverified_mesh,
+                    )
                     geom, perm = cached
                     _log(f"geometry cache hit ({cache_dir}/geometry_{cache_key}.npz)")
                 else:
@@ -1082,7 +1096,7 @@ class SWEWorkflow:
                     face_offsets,
                     loaded_zb,
                     manning_n_from_file,
-                ) = load_mesh_file(mesh_source)
+                ) = load_mesh_file(mesh_source, allow_unverified=self.config.allow_unverified_mesh)
                 zb_from_file = loaded_zb
                 _log(f"mesh file loaded in {time.perf_counter() - _t_stage:.1f}s ({mesh_source})")
                 geom = build_geometry(

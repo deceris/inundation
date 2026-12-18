@@ -304,6 +304,8 @@ def run_case(
     wf = SWEWorkflow(
         WorkflowConfig(
             mesh_source=str(mesh),
+            # A synthetic mesh: pavé never judged it.
+            allow_unverified_mesh=True,
             manning_n=case.manning_n,
             output_interval_s=t_end / 10.0,
             dt_max=1.0,

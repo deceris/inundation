@@ -54,6 +54,8 @@ def _run_once(
 ) -> RunFingerprint:
     config = WorkflowConfig(
         mesh_source=str(mesh_path),
+        # A benchmark: it times the solver on a fixed mesh, judged or not.
+        allow_unverified_mesh=True,
         manning_n=0.035,
         output_interval_s=output_interval_s,
         dt_max=dt_max,
