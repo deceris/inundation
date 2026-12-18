@@ -450,3 +450,15 @@ to 2.04 times less wall time, with depths within 0.1 mm RMS of before. The bound
 loop now costs more per step. A bound with no loop, from the depth a source adds in a
 step, was worked out and left for a later effort. Design and results:
 [`48-source-dt-bound/`](../implementation/48-source-dt-bound/results.md).
+
+## The solver runs only a mesh with an OK pavé verdict
+
+pavé printed its quality verdict only to stdout, so nothing stopped a mesh with broken
+rules from reaching a run. pavé now writes the verdict into the mesh's GeoParquet
+metadata, and the solver refuses a mesh without an OK verdict. The verdict travels in
+the mesh file because deceris moves the mesh alone. A geometry cache keeps a copy,
+because a run from a cache never opens the mesh. Formats without metadata (`.gpkg`,
+`.shp`, `.obj`) are refused. An explicit override (`allow_unverified_mesh`, or
+`INUNDATION_ALLOW_UNVERIFIED_MESH=1`) runs an unverified mesh with a warning. It is for
+synthetic and benchmark meshes. Design and results:
+[`49-mesh-verdict-gate/`](../implementation/49-mesh-verdict-gate/results.md).

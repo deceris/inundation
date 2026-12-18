@@ -30,7 +30,7 @@ import numpy as np
 
 from ..tuning import MESH_CACHE_CENTROID_TOL_M
 from .geometry import MeshGeometry, build_geometry, hilbert_reorder
-from .loader import load_mesh_file
+from .loader import check_mesh_verdict, load_mesh_file, read_mesh_verdict
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -84,6 +84,10 @@ class GeometryCacheMeta:
     use_hilbert_reorder: bool
     """Whether the artifact's cell order is the Hilbert permutation."""
 
+    mesh_verdict: str | None = None
+    """The mesh's pavé verdict JSON (``pave:verdict``), None when it had none. A run
+    from the artifact never opens the mesh, so it checks this copy instead."""
+
 
 def geometry_cache_key(
     mesh_path: str | Path,
@@ -119,6 +123,7 @@ def build_geometry_cache(
     *,
     use_hilbert_reorder: bool = True,
     progress: bool = False,
+    allow_unverified_mesh: bool = False,
 ) -> Path:
     """Preprocess ``mesh_source`` into a standalone geometry-cache artifact.
 
@@ -133,6 +138,8 @@ def build_geometry_cache(
     out_path    : destination file (any name; ``.npz`` by convention)
     use_hilbert_reorder : whether cells are stored in Hilbert order
     progress    : print coarse per-stage timing to stdout
+    allow_unverified_mesh : build from a mesh without an OK pavé verdict (warns);
+                  the artifact keeps the mesh's verdict, so its runs need it too
 
     Returns
     -------
@@ -146,7 +153,7 @@ def build_geometry_cache(
         face_offsets,
         zb_from_file,
         manning_n_from_file,
-    ) = load_mesh_file(mesh_path)
+    ) = load_mesh_file(mesh_path, allow_unverified=allow_unverified_mesh)
     geom = build_geometry(
         verts,
         faces_flat,
@@ -164,6 +171,7 @@ def build_geometry_cache(
         version=GEOMETRY_CACHE_VERSION,
         mesh_source=mesh_path,
         use_hilbert_reorder=use_hilbert_reorder,
+        mesh_verdict=read_mesh_verdict(mesh_path),
     )
     return _write_geometry_npz(Path(out_path), geom, perm, meta)
 
@@ -199,12 +207,16 @@ def check_mesh_matches_cache(
 
 def load_geometry_cache_artifact(
     path: str | os.PathLike[str],
+    *,
+    allow_unverified_mesh: bool = False,
 ) -> tuple[MeshGeometry, NDArray[np.int32], GeometryCacheMeta]:
     """Load an artifact written by :func:`build_geometry_cache`.
 
     Unlike :func:`load_geometry_cache` this raises instead of falling back:
     the artifact *is* the geometry source, so silently ignoring a missing or
-    stale file would run the solver on the wrong mesh.
+    stale file would run the solver on the wrong mesh. It also refuses an artifact
+    whose mesh had no OK pavé verdict (``check_mesh_verdict``) unless
+    ``allow_unverified_mesh`` is set.
     """
     artifact_path = Path(path)
     if not artifact_path.exists():
@@ -230,6 +242,11 @@ def load_geometry_cache_artifact(
             f"{meta.version}, this build expects {GEOMETRY_CACHE_VERSION} — rebuild it "
             f"with build_geometry_cache()"
         )
+    check_mesh_verdict(
+        f"{meta.mesh_source} (geometry cache {artifact_path})",
+        meta.mesh_verdict,
+        allow_unverified=allow_unverified_mesh,
+    )
     return _geometry_from_payload(payload), payload["perm"], meta
 
 
@@ -294,6 +311,7 @@ def _write_geometry_npz(
                     "version": meta.version,
                     "mesh_source": meta.mesh_source,
                     "use_hilbert_reorder": meta.use_hilbert_reorder,
+                    "mesh_verdict": meta.mesh_verdict,
                 }
             )
         )
@@ -329,6 +347,8 @@ def _decode_meta(raw: NDArray[Any]) -> GeometryCacheMeta:
             version=int(data["version"]),
             mesh_source=str(data["mesh_source"]),
             use_hilbert_reorder=bool(data["use_hilbert_reorder"]),
+            # An artifact from before the gate has no verdict: it counts as unverified.
+            mesh_verdict=None if data.get("mesh_verdict") is None else str(data["mesh_verdict"]),
         )
     except (AttributeError, TypeError, ValueError, KeyError) as exc:
         raise ValueError(f"invalid geometry cache metadata: {raw!r}") from exc
@@ -392,7 +412,9 @@ def _self_check() -> None:
             use_hilbert_reorder=True,
         )
         _write_geometry_npz(artifact, geom, perm, meta)
-        artifact_geom, artifact_perm, artifact_meta = load_geometry_cache_artifact(artifact)
+        artifact_geom, artifact_perm, artifact_meta = load_geometry_cache_artifact(
+            artifact, allow_unverified_mesh=True
+        )
         np.testing.assert_array_equal(artifact_geom.zb, geom.zb)
         np.testing.assert_array_equal(artifact_perm, perm)
         if artifact_meta != meta:
