@@ -20,7 +20,10 @@ pavé writes the verdict into the GeoParquet file's key-value metadata, under th
 ```
 
 `breaks` lists the rule text of each broken rule. A mesh written before this change
-has no key. The pavé side is on its branch `feat/mesh-verdict-metadata`.
+has no key. The key is in the file footer only. pavé writes the file through GDAL,
+and GDAL's embedded `ARROW:schema` has only `geo`. pyarrow rebuilds the schema
+metadata from `ARROW:schema`, so `pq.read_schema(path).metadata` does not show the
+key. The solver reads it with `pq.read_metadata(path).metadata`. The pavé side is on its branch `feat/mesh-verdict-metadata`.
 
 ## Solver: one check, three paths
 

@@ -43,6 +43,15 @@ def _write_metadata(path: Path, extra: dict[str, str]) -> None:
     parquet.write_table(table.replace_schema_metadata(metadata), path)
 
 
+def _write_footer_only(path: Path, extra: dict[str, str]) -> None:
+    """Add ``extra`` to the file footer only, as pavé does: not to the ARROW:schema."""
+    parquet: Any = pq
+    table: Any = parquet.read_table(path)
+    with parquet.ParquetWriter(path, table.schema) as writer:
+        writer.write_table(table)
+        writer.add_key_value_metadata(extra)
+
+
 def _mesh(tmp_path: Path, verdict: dict[str, Any] | None) -> str:
     """A 2x2 quad mesh as GeoParquet, with ``verdict`` as its pavé metadata."""
     path = tmp_path / "mesh.parquet"
@@ -56,6 +65,15 @@ def _mesh(tmp_path: Path, verdict: dict[str, Any] | None) -> str:
 def test_ok_verdict_loads(tmp_path: Path) -> None:
     _verts, _faces, offsets, _zb, _n = load_mesh_file(_mesh(tmp_path, OK))
     assert offsets.size == 5
+
+
+def test_verdict_is_read_from_the_file_footer(tmp_path: Path) -> None:
+    path = tmp_path / "mesh.parquet"
+    _mesh(tmp_path, None)
+    _write_footer_only(path, {MESH_VERDICT_KEY: json.dumps(OK)})
+    parquet: Any = pq
+    assert MESH_VERDICT_KEY.encode() not in (parquet.read_schema(path).metadata or {})
+    load_mesh_file(str(path))
 
 
 def test_mesh_without_verdict_is_refused(tmp_path: Path) -> None:
@@ -152,7 +170,7 @@ def test_workflow_checks_a_geometry_cache_artifact(
     stub_solver_backends(monkeypatch)
     mesh = _mesh(tmp_path, BAD)
     artifact = build_geometry_cache(mesh, tmp_path / "geometry.npz", allow_unverified_mesh=True)
-    with pytest.raises(ValueError, match="geometry cache .* has no OK quality verdict"):
+    with pytest.raises(ValueError, match=r"geometry cache .* has no OK quality verdict"):
         _workflow(mesh, geometry_cache_source=artifact).prepare()
     _workflow(mesh, geometry_cache_source=artifact, allow_unverified_mesh=True).prepare()
 
