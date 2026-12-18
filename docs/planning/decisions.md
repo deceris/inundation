@@ -503,3 +503,15 @@ too, which replaces the exception noted when its bound got its own slot.
 The cost is about +11 % per step on the M1 over 12 paired runs, not the +9.5 % given
 above from two. Evidence:
 [`49-drainage-network/`](../implementation/49-drainage-network/results.md#review-fixes).
+
+## The solver runs only a mesh with an OK pavé verdict
+
+pavé printed its quality verdict only to stdout, so nothing stopped a mesh with broken
+rules from reaching a run. pavé now writes the verdict into the mesh's GeoParquet
+metadata, and the solver refuses a mesh without an OK verdict. The verdict travels in
+the mesh file because deceris moves the mesh alone. A geometry cache keeps a copy,
+because a run from a cache never opens the mesh. Formats without metadata (`.gpkg`,
+`.shp`, `.obj`) are refused. An explicit override (`allow_unverified_mesh`, or
+`INUNDATION_ALLOW_UNVERIFIED_MESH=1`) runs an unverified mesh with a warning. It is for
+synthetic and benchmark meshes. Design and results:
+[`49-mesh-verdict-gate/`](../implementation/49-mesh-verdict-gate/results.md).

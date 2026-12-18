@@ -11,15 +11,21 @@ Usage
     )
 """
 
+import json
+import os
+import sys
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
 from ..tuning import (
+    ALLOW_UNVERIFIED_MESH_ENV,
     INFILTRATION_COLUMN,
     INFILTRATION_FINAL_COLUMN,
     INFILTRATION_SCALE_COLUMN,
+    MESH_VERDICT_KEY,
+    MESH_VERDICT_OK,
     MIN_POLYGON_VERTICES,
 )
 
@@ -286,8 +292,60 @@ def load_mesh_infiltration_decay(
     return final, scale
 
 
+def read_mesh_verdict(path: str) -> str | None:
+    """The pavé verdict JSON a GeoParquet mesh carries, or None when it has none.
+
+    Only .parquet / .geoparquet files carry one; other formats have no metadata for it.
+    """
+    if os.path.splitext(path)[1].lower() not in (".parquet", ".geoparquet"):
+        return None
+    import pyarrow.parquet as pq
+
+    metadata = pq.read_schema(path).metadata or {}
+    raw = metadata.get(MESH_VERDICT_KEY.encode())
+    return None if raw is None else raw.decode()
+
+
+def _verdict_problem(verdict_json: str | None) -> str | None:
+    """Why ``verdict_json`` is not an OK verdict, or None when it is one."""
+    if verdict_json is None:
+        return f"it has no '{MESH_VERDICT_KEY}' metadata (only a pavé GeoParquet mesh has one)"
+    try:
+        verdict = json.loads(verdict_json)
+        status = verdict["verdict"]
+        breaks = [str(rule) for rule in verdict.get("breaks", [])]
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return f"its '{MESH_VERDICT_KEY}' metadata is unreadable: {verdict_json!r}"
+    if status == MESH_VERDICT_OK:
+        return None
+    listed = "".join(f"\n  - {rule}" for rule in breaks)
+    return f"pavé's verdict is {status} with {len(breaks)} rule break(s):{listed}"
+
+
+def check_mesh_verdict(mesh: str, verdict_json: str | None, *, allow_unverified: bool) -> None:
+    """Refuse a mesh without an OK pavé quality verdict.
+
+    ``verdict_json`` is the mesh's ``pave:verdict`` metadata (``read_mesh_verdict``).
+    With ``allow_unverified`` or ``INUNDATION_ALLOW_UNVERIFIED_MESH=1`` the mesh is let
+    through with a warning on stderr instead.
+    """
+    problem = _verdict_problem(verdict_json)
+    if problem is None:
+        return
+    if allow_unverified or os.environ.get(ALLOW_UNVERIFIED_MESH_ENV) == "1":
+        sys.stderr.write(f"[mesh] WARNING: running unverified mesh {mesh}: {problem}\n")
+        return
+    raise ValueError(
+        f"Mesh {mesh} has no OK quality verdict: {problem}\n"
+        "Fix the mesh in pavé, or pass allow_unverified_mesh=True (or set "
+        f"{ALLOW_UNVERIFIED_MESH_ENV}=1) to run it anyway."
+    )
+
+
 def load_mesh_file(
     path: str,
+    *,
+    allow_unverified: bool = False,
 ) -> tuple[
     NDArray[np.float64],
     NDArray[np.int32],
@@ -316,10 +374,13 @@ def load_mesh_file(
     zb_from_file        : (N,) float32  required per-cell bed elevations
     manning_n_from_file : (N,) float32 or None  per-cell Manning roughness attribute
 
-    """
-    import os as _os
+    A mesh without an OK pavé verdict is refused (``check_mesh_verdict``) unless
+    ``allow_unverified`` is set. Only GeoParquet carries a verdict, so the other
+    formats need ``allow_unverified``.
 
-    ext = _os.path.splitext(path)[1].lower()
+    """
+    check_mesh_verdict(path, read_mesh_verdict(path), allow_unverified=allow_unverified)
+    ext = os.path.splitext(path)[1].lower()
 
     if ext in (".parquet", ".geoparquet"):
         # pyarrow + shapely only — no geopandas needed for the parquet path.

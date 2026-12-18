@@ -313,7 +313,9 @@ def _mesh_vertices_for_plot(
         )
     sys.stdout.write(f"[plot] re-loading mesh for plotting: {mesh_source}\n")
     sys.stdout.flush()
-    verts, faces_flat, face_offsets, _zb, _manning_n = load_mesh_file(mesh_source)
+    verts, faces_flat, face_offsets, _zb, _manning_n = load_mesh_file(
+        mesh_source, allow_unverified=workflow.config.allow_unverified_mesh
+    )
     return verts, faces_flat, face_offsets
 
 

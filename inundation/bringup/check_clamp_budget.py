@@ -83,6 +83,8 @@ def _measure(nx: int, ny: int, t_end_s: float, output_dir: Path) -> BudgetRow:
 
     config = WorkflowConfig(
         mesh_source=str(mesh_path),
+        # A synthetic mesh: pavé never judged it.
+        allow_unverified_mesh=True,
         manning_n=spec.manning_n,
         output_interval_s=t_end_s,
         dt_max=spec.dt_max,

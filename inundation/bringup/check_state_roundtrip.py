@@ -69,6 +69,8 @@ def _workflow(
     workflow = SWEWorkflow(
         WorkflowConfig(
             mesh_source=str(mesh),
+            # A synthetic mesh: pavé never judged it.
+            allow_unverified_mesh=True,
             manning_n=MANNING_N,
             output_interval_s=t_end,
             dt_max=1.0,

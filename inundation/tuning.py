@@ -175,6 +175,14 @@ ROOF_DRAIN_REACH_M = 2.0
 # centroids relative to the origin).
 MESH_CACHE_CENTROID_TOL_M = 0.01
 
+# Mesh quality gate: pavé writes its verdict on a mesh into the GeoParquet file's
+# key-value metadata under this key, as JSON {"verdict": "OK" | "BAD", "breaks": [rule
+# text, ...], "cells": N, "pave": version}. The solver refuses a mesh without an OK
+# verdict unless the run allows unverified meshes, or this environment variable is "1".
+MESH_VERDICT_KEY = "pave:verdict"
+MESH_VERDICT_OK = "OK"
+ALLOW_UNVERIFIED_MESH_ENV = "INUNDATION_ALLOW_UNVERIFIED_MESH"
+
 
 # ── Workflow (workflow.py) ────────────────────────────────────────────────────
 MIN_NDIM_NPY_INPUT = 2

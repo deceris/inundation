@@ -401,6 +401,8 @@ def _run_once(
 ) -> tuple[SWEWorkflow, WorkflowResult]:
     config = WorkflowConfig(
         mesh_source=str(mesh_path),
+        # A synthetic mesh: pavé never judged it.
+        allow_unverified_mesh=True,
         manning_n=spec.manning_n,
         output_interval_s=output_interval_s,
         dt_max=spec.dt_max,
