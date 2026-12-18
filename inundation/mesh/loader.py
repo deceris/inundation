@@ -301,7 +301,9 @@ def read_mesh_verdict(path: str) -> str | None:
         return None
     import pyarrow.parquet as pq
 
-    metadata = pq.read_schema(path).metadata or {}
+    # The file footer, not the Arrow schema: pyarrow rebuilds schema metadata from the
+    # embedded ARROW:schema, which pavé (through GDAL) writes with only 'geo' in it.
+    metadata = pq.read_metadata(path).metadata or {}
     raw = metadata.get(MESH_VERDICT_KEY.encode())
     return None if raw is None else raw.decode()
 
