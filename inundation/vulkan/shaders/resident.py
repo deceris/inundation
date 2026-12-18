@@ -646,6 +646,33 @@ _UPDATE_STORE_COMP = """\
 """
 
 
+# The next step's dt is the minimum of every cell's CFL bound. One ``atomicMin`` per cell
+# on the one word ``dt_buf_u[1]`` serialised 0.8 M atomics a step under rain: the cells of
+# a workgroup now take their minimum in shared memory first, and one invocation per
+# workgroup writes it. A minimum does not depend on order, so dt is bit-identical.
+# ``cell_main`` is the pass's old ``main``: it sets ``cell_dt_bound`` instead of calling
+# ``atomicMin``, and its early returns still reach both barriers. REDUCE_IF is a
+# condition uniform over the dispatch (a push constant), so the barriers are too.
+_DT_REDUCE_DECL = """
+shared uint wg_dt_bound;
+uint cell_dt_bound = 0xFFFFFFFFu;
+"""
+_DT_REDUCE_MAIN = """
+void main() {
+    if (!(REDUCE_IF)) { cell_main(); return; }
+    if (gl_LocalInvocationID.x == 0u) { wg_dt_bound = 0xFFFFFFFFu; }
+    barrier();
+    cell_main();
+    if (cell_dt_bound != 0xFFFFFFFFu) { atomicMin(wg_dt_bound, cell_dt_bound); }
+    barrier();
+    if (gl_LocalInvocationID.x == 0u && wg_dt_bound != 0xFFFFFFFFu) {
+        atomicMin(dt_buf_u[1], wg_dt_bound);
+    }
+}
+
+"""
+
+
 def _update_resident(gather: bool, compensated: bool = False) -> str:
     return (
         "#version 450\n\nlayout(local_size_x = 256) in;\n\n"
@@ -672,8 +699,9 @@ layout(push_constant) uniform PC {
         + _RUN_CLOCK_GLSL
         + ATMOSPHERE_GLSL
         + (EFT_GLSL if compensated else "")
+        + _DT_REDUCE_DECL
         + """
-void main() {
+void cell_main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= pc.num_cells) return;
     if (dt_buf_u[0] == 0u) return;
@@ -761,12 +789,13 @@ void main() {
         // Reduce this cell's CFL bound into the next step's dt (CFL_REDUCE_GLSL
         // semantics).
         if (lam > 1e-30 && A > 1e-10) {
-            atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * A / lam));
+            cell_dt_bound = floatBitsToUint(pc.cfl_number * A / lam);
         }
     }
 }
 
 """
+        + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
     )
 
 
@@ -1013,8 +1042,9 @@ layout(push_constant) uniform PC {
 
 """
     + EFT_GLSL
+    + _DT_REDUCE_DECL
     + """
-void main() {
+void cell_main() {
     uint k = gl_GlobalInvocationID.x;
     if (k >= pc.num_sources) return;
     if (dt_buf_u[0] == 0u) return;
@@ -1054,12 +1084,13 @@ void main() {
             lam += (u + (dry_side ? 2.0 : 1.0) * c) * uintBitsToFloat(crow[o + 1u]);
         }
         if (lam > 1e-30 && area[i] > 1e-10) {
-            atomicMin(dt_buf_u[1], floatBitsToUint(pc.cfl_number * area[i] / lam));
+            cell_dt_bound = floatBitsToUint(pc.cfl_number * area[i] / lam);
         }
     }
 }
 
 """
+    + _DT_REDUCE_MAIN.replace("REDUCE_IF", "true")
 )
 
 # Infiltration (docs/implementation/36-infiltration/plan.md): each listed cell loses
