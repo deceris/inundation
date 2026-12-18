@@ -1017,20 +1017,22 @@ void main() {
 # bits the edge length and the entry's bed steps, this cell's and the neighbour's (the
 # face elevation minus each bed, as in binding 3). One record, so a row is one run of
 # reads.
-SOURCE_RESIDENT_GLSL = (
-    """\
+def _source_head() -> str:
+    return (
+        """\
 #version 450
 
 layout(local_size_x = 256) in;
 
 """
-    + _BINDINGS
-    + _ACTIVE_BINDINGS
-    + """\
+        + _BINDINGS
+        + _ACTIVE_BINDINGS
+        + """\
 layout(set=0, binding=19) buffer SRC    { uint src_u[]; };
 layout(set=0, binding=24) buffer HLO    { float h_lo[]; };
 layout(set=0, binding=25) buffer CPTR   { uint  cptr[];  };
 layout(set=0, binding=26) buffer CROW   { uint  crow[];  };
+layout(set=0, binding=27) buffer SCAP   { float scap[];  };
 
 layout(push_constant) uniform PC {
     uint  num_sources;
@@ -1041,10 +1043,14 @@ layout(push_constant) uniform PC {
 } pc;
 
 """
-    + EFT_GLSL
-    + _DT_REDUCE_DECL
+        + EFT_GLSL
+    )
+
+
+SOURCE_RESIDENT_GLSL = (
+    _source_head()
     + """
-void cell_main() {
+void main() {
     uint k = gl_GlobalInvocationID.x;
     if (k >= pc.num_sources) return;
     if (dt_buf_u[0] == 0u) return;
@@ -1062,6 +1068,26 @@ void cell_main() {
     h[i] = h_new;
     if (h_new >= pc.dry_tol) {
         blk[BLK_WORDS * block_of(i) + BLK_WET] = 1u;
+    }
+}
+
+"""
+)
+
+# The sources' dt bound, a pass after SOURCE_RESIDENT_GLSL so that every depth it reads
+# is after the sources (in one pass, a cell read its neighbours' depths while their
+# sources were being added, and the bound depended on the order the GPU ran them).
+SOURCE_BOUND_GLSL = (
+    _source_head()
+    + _DT_REDUCE_DECL
+    + """
+void cell_main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_sources) return;
+    if (dt_buf_u[0] == 0u) return;
+    uint i = src_u[2u * k];
+    float h_new = h[i];
+    if (h_new >= pc.dry_tol) {
         // The next step's dt was bounded from the corrector's input state,
         // before this water arrived: a point source into a thin cell can
         // raise its wave speed many-fold in one step. Bound dt by this cell's
@@ -1075,16 +1101,26 @@ void cell_main() {
         // skipping the neighbour's depth where it is zero made the pass slower
         // (docs/implementation/48-source-dt-bound/results.md).
         float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
-        float lam = 0.0;
-        for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
-            uint o = 4u * k;
-            int nb = int(crow[o]);
-            float c = sqrt(pc.g * max(0.0, h_new - uintBitsToFloat(crow[o + 2u])));
-            bool dry_side = nb >= 0 && h[nb] - uintBitsToFloat(crow[o + 3u]) < pc.dry_tol;
-            lam += (u + (dry_side ? 2.0 : 1.0) * c) * uintBitsToFloat(crow[o + 1u]);
-        }
-        if (lam > 1e-30 && area[i] > 1e-10) {
-            cell_dt_bound = floatBitsToUint(pc.cfl_number * area[i] / lam);
+        // Most cells cannot lower dt below the bound the corrector has already put in
+        // slot 1: every term of their sum is at most (u + 2 c_max) * len, with c_max from
+        // the depth above the cell's lowest face (binding 27: the row's total length,
+        // then how far its lowest own step lies below the bed, zero if none). If even
+        // that sum, 0.1 % larger to cover float rounding, gives a bound at or above slot
+        // 1, the row's bound is too, and is not the minimum: skip the row. Slot 1 only
+        // falls during this pass, so a stale read only skips less. dt stays bit for bit.
+        float lam_cap = (u + 2.0 * sqrt(pc.g * (h_new + scap[2u * i + 1u]))) * scap[2u * i] * 1.001;
+        if (pc.cfl_number * area[i] < uintBitsToFloat(dt_buf_u[1]) * lam_cap) {
+            float lam = 0.0;
+            for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
+                uint o = 4u * k;
+                int nb = int(crow[o]);
+                float c = sqrt(pc.g * max(0.0, h_new - uintBitsToFloat(crow[o + 2u])));
+                bool dry_side = nb >= 0 && h[nb] - uintBitsToFloat(crow[o + 3u]) < pc.dry_tol;
+                lam += (u + (dry_side ? 2.0 : 1.0) * c) * uintBitsToFloat(crow[o + 1u]);
+            }
+            if (lam > 1e-30 && area[i] > 1e-10) {
+                cell_dt_bound = floatBitsToUint(pc.cfl_number * area[i] / lam);
+            }
         }
     }
 }

@@ -33,6 +33,7 @@ from .resident import (
     NETWORK_NODE_GLSL,
     NETWORK_SCALE_GLSL,
     NETWORK_SETTLE_GLSL,
+    SOURCE_BOUND_GLSL,
     SOURCE_RESIDENT_GLSL,
     STEP_CONTROL_GLSL,
     TALLY_RESIDENT_GLSL,
@@ -114,6 +115,7 @@ def compile_all() -> dict[str, bytes]:
         "network_node": compile_glsl(NETWORK_NODE_GLSL, "network_node_kernel"),
         "network_settle": compile_glsl(NETWORK_SETTLE_GLSL, "network_settle_kernel"),
         "network_bound": compile_glsl(NETWORK_BOUND_GLSL, "network_bound_kernel"),
+        "source_bound": compile_glsl(SOURCE_BOUND_GLSL, "source_bound_kernel"),
     }
 
 
@@ -141,6 +143,7 @@ __all__ = [
     "NETWORK_NODE_GLSL",
     "NETWORK_SCALE_GLSL",
     "NETWORK_SETTLE_GLSL",
+    "SOURCE_BOUND_GLSL",
     "SOURCE_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",

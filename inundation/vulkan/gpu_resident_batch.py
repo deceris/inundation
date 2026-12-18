@@ -53,6 +53,7 @@ from ..mesh.blocks import (
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
+    source_cap,
 )
 from ..mesh.reconstruction import cell_bed_gradient, edge_midpoint_offsets
 from ..network import (
@@ -545,6 +546,10 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.t_cell_row = self._mgr.tensor(
             np.column_stack([row_nbr.view(np.float32), row_len, row_dz]).ravel()
         )
+        # Per cell for the source's skip test (SOURCE_RESIDENT_GLSL): the row's total
+        # edge length, and how far its lowest own step lies below the cell's bed.
+        ptr = geom.cell_edge_ptr.astype(np.int64)
+        self.t_source_cap = self._mgr.tensor(source_cap(ptr, row_len, row_dz[:, 0]).ravel())
         self.t_touched = self._mgr.tensor(_f32_bits(np.zeros(self.N, dtype=np.uint32)))
         self._gather_extra = [
             self.t_edge_flux,
@@ -628,6 +633,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     *self._open_extra,
                     self.t_cell_nbr,
                     self.t_cell_row,
+                    self.t_source_cap,
                     *self._long_extra,
                 ]
             )
@@ -798,6 +804,8 @@ class SWESolverGpuResidentBatch(SWESolver):
         )
 
         self._source_list_spv = spv["source_resident"]
+        self._source_bound_spv = spv["source_bound"]
+        self._algo_source_bound: kp.Algorithm | None = None
         self._algo_source_list: kp.Algorithm | None = None
         self._source_count = 0
         self._infiltration_spv: bytes | None = spv.get("infiltration_resident")
@@ -1325,6 +1333,17 @@ class SWESolverGpuResidentBatch(SWESolver):
                 "source",
             )
             rec(seq, self._barrier_state, "  barrier source")
+            rec(
+                seq,
+                kp.OpAlgoDispatch(
+                    self._require_source_bound(),
+                    _pc_source_resident(
+                        self._source_count, self._dry_tol, self.compensated, self._g, self._cfl
+                    ),
+                ),
+                "source bound",
+            )
+            rec(seq, self._barrier_state, "  barrier source bound")
         if self._n_loss:
             rec(
                 seq,
@@ -1387,7 +1406,8 @@ class SWESolverGpuResidentBatch(SWESolver):
             self.t_source_list = self._mgr.tensor(_f32_bits(packed))
             # Bindings 0-18, the source list at 19, active set at 20-23, the
             # compensated low word at 24, the per-cell row pointers at 25, each
-            # entry's record (neighbour, edge length, bed steps) at 26.
+            # entry's record (neighbour, edge length, bed steps) at 26, the per-cell
+            # skip-test words at 27.
             tensors = [
                 *self._all_tensors,
                 self.t_source_list,
@@ -1395,15 +1415,17 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.t_h_lo,
                 self.t_cell_edge_ptr,
                 self.t_cell_row,
+                self.t_source_cap,
             ]
+            push = _pc_source_resident(
+                cells.size, self._dry_tol, self.compensated, self._g, self._cfl
+            )
+            groups = (max(1, math.ceil(cells.size / self._work_group_size)), 1, 1)
             self._algo_source_list = self._mgr.algorithm(
-                tensors,
-                self._source_list_spv,
-                workgroup=(max(1, math.ceil(cells.size / self._work_group_size)), 1, 1),
-                spec_consts=[],
-                push_consts=_pc_source_resident(
-                    cells.size, self._dry_tol, self.compensated, self._g, self._cfl
-                ),
+                tensors, self._source_list_spv, workgroup=groups, spec_consts=[], push_consts=push
+            )
+            self._algo_source_bound = self._mgr.algorithm(
+                tensors, self._source_bound_spv, workgroup=groups, spec_consts=[], push_consts=push
             )
         else:
             np.copyto(np.asarray(self.t_source_list.data()), _f32_bits(packed))
@@ -1414,6 +1436,11 @@ class SWESolverGpuResidentBatch(SWESolver):
         if self._algo_source_list is None:
             raise RuntimeError("source list not built (call _set_sources first)")
         return self._algo_source_list
+
+    def _require_source_bound(self) -> kp.Algorithm:  # pyright: ignore[reportAttributeAccessIssue]
+        if self._algo_source_bound is None:
+            raise RuntimeError("source list not built (call _set_sources first)")
+        return self._algo_source_bound
 
     def _record_prologue(self, clock_s: float = 0.0) -> kp.Sequence:  # pyright: ignore[reportAttributeAccessIssue]
         """CFL bound of the current state, then plan the first step.

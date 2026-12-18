@@ -48,3 +48,7 @@
 - [`48-source-dt-bound/`](implementation/48-source-dt-bound/)
 - [`49-drainage-network/`](implementation/49-drainage-network/)
 - [`49-mesh-verdict-gate/`](implementation/49-mesh-verdict-gate/)
+- [`50-workgroup-dt-reduction/`](implementation/50-workgroup-dt-reduction/)
+- [`51-single-stage-step/`](implementation/51-single-stage-step/)
+- [`52-local-time-stepping/`](implementation/52-local-time-stepping/)
+- [`53-source-bound-skip/`](implementation/53-source-bound-skip/)
