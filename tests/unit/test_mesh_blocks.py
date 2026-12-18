@@ -25,6 +25,7 @@ from inundation.mesh.blocks import (
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
+    source_cap,
 )
 from inundation.mesh.geometry import MeshGeometry, build_geometry, hilbert_reorder
 from inundation.tuning import ACTIVE_BLOCK_CELLS
@@ -246,3 +247,27 @@ def test_long_cell_rows_is_empty_when_off_or_when_no_cell_is_long(long_edges: in
 
     assert entries.shape == (0, 2)
     assert start.tolist() == [0, 0, 0, 0]
+
+
+def test_source_cap_sums_each_row_and_keeps_its_lowest_step_below_the_bed() -> None:
+    ptr = np.array([0, 3, 7], dtype=np.int64)
+    row_len = np.array([1.0, 2.0, 3.0, 1.0, 1.0, 1.0, 1.5], dtype=np.float32)
+    row_dz = np.array([0.1, -0.2, 0.0, 0.0, 0.0, 0.3, 0.0], dtype=np.float32)
+    cap = source_cap(ptr, row_len, row_dz)
+    assert cap.dtype == np.float32
+    assert cap.shape == (2, 2)
+    np.testing.assert_allclose(cap[:, 0], [6.0, 4.5])
+    np.testing.assert_allclose(cap[:, 1], [0.2, 0.0], rtol=1e-6)
+
+
+def test_source_cap_never_rounds_below_the_float64_values() -> None:
+    rng = np.random.default_rng(3)
+    sizes = 3 + (rng.random(200) * 297).astype(np.int64)  # 3 to 299 faces per row
+    ptr = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
+    row_len = rng.uniform(0.1, 9.0, size=int(ptr[-1])).astype(np.float32)
+    row_dz = rng.uniform(-0.7, 0.4, size=int(ptr[-1])).astype(np.float32)
+    cap = source_cap(ptr, row_len, row_dz)
+    total = np.add.reduceat(row_len.astype(np.float64), ptr[:-1])
+    below = np.maximum(0.0, -np.minimum.reduceat(row_dz.astype(np.float64), ptr[:-1]))
+    assert (cap[:, 0].astype(np.float64) >= total).all()
+    assert (cap[:, 1].astype(np.float64) >= below).all()

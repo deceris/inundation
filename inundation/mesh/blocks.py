@@ -79,6 +79,27 @@ def cell_row_steps(
     )
 
 
+def source_cap(
+    ptr: NDArray[np.int64], row_len: NDArray[np.float32], row_dz_own: NDArray[np.float32]
+) -> NDArray[np.float32]:
+    """Per cell ``(total edge length, max(0, -lowest own step))``, float32, shape (N, 2).
+
+    Every cell has at least one edge. The source kernel bounds its wave-speed sum with
+    these from above; the total is rounded up so the float32 value is never below the
+    float64 sum.
+    """
+    starts = ptr[:-1]
+    total = np.add.reduceat(row_len.astype(np.float64), starts)
+    lowest = np.minimum.reduceat(row_dz_own.astype(np.float64), starts)
+    total32 = total.astype(np.float32)
+    total32 = np.where(total32 < total, np.nextafter(total32, np.float32(np.inf)), total32)
+    below = np.maximum(0.0, -lowest).astype(np.float32)
+    below = np.where(
+        below < np.maximum(0.0, -lowest), np.nextafter(below, np.float32(np.inf)), below
+    )
+    return np.column_stack([total32, below]).astype(np.float32)
+
+
 def long_cell_rows(
     cell_edge_ptr: NDArray[np.int32], long_edges: int
 ) -> tuple[NDArray[np.uint32], NDArray[np.uint32]]:

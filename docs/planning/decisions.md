@@ -515,3 +515,21 @@ because a run from a cache never opens the mesh. Formats without metadata (`.gpk
 `INUNDATION_ALLOW_UNVERIFIED_MESH=1`) runs an unverified mesh with a warning. It is for
 synthetic and benchmark meshes. Design and results:
 [`49-mesh-verdict-gate/`](../implementation/49-mesh-verdict-gate/results.md).
+
+## Speed work keeps Heun's results bit for bit; Euler and local time stepping are not merged
+
+Robert asked for the solver 100 times faster, with results the same. On the 0.81 M
+Szczecin rain run (RTX 2060) the cost is spread over Heun's two flux and update passes
+and the source pass, and the global dt is set by hundreds of small cells in pits. Two
+bit-identical changes went in: a workgroup minimum for the next dt
+([`50-workgroup-dt-reduction/`](../implementation/50-workgroup-dt-reduction/results.md))
+and a skip of the source bound's row where it cannot set dt
+([`53-source-bound-skip/`](../implementation/53-source-bound-skip/results.md)):
+49.7 → 40.4 s together. A forward-Euler step
+([`51-single-stage-step/`](../implementation/51-single-stage-step/results.md), 1.5x)
+passed every gate but bends the radial dam-break front to the grid, and Robert had
+seen Euler water flow oddly before. Local time stepping on it
+([`52-local-time-stepping/`](../implementation/52-local-time-stepping/results.md),
+3.1x, mass exact) moves peak depths 12 times more than Heun's own dt sensitivity,
+with 0.4 % less outflow. Both are kept as a patch, not merged. A multirate scheme with
+Heun's two stages per level is the open route to a large gain.
