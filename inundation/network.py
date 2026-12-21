@@ -799,6 +799,106 @@ def network_dt_bound(table: NetworkTable, state: NetworkState, *, g: float = GRA
     return float(NETWORK_CFL * np.min(table.length / speed))
 
 
+# ── Device words ──────────────────────────────────────────────────────────────
+
+# Static words per conduit for the kernels (NC_WORDS in the shaders): its two nodes,
+# flags, then floats. Heights are relative to the conduit's ``from`` node's invert.
+NC_WORDS = 16
+# Static words per node (NN_WORDS): flags, shaft area, full depth, the volume it holds
+# at its rim, its stage above its invert, one spare.
+NN_WORDS = 6
+# Per conduit: flow, middle flow area, free-fall depth (NQ_WORDS).
+NQ_WORDS = 3
+# Per node: volume (hi, lo), depth (NV_WORDS).
+NV_WORDS = 3
+# Per node since the start: lateral inflow, flooded, through the outfall, each a
+# compensated pair (NT_WORDS).
+NT_WORDS = 6
+NC_BOX = 1
+NC_FLAP = 2
+NN_OUTFALL = 1
+NN_STAGED = 2
+
+
+@dataclass(frozen=True)
+class NetworkWords:
+    """A network laid out for the kernels.
+
+    ``ptr``/``entries`` list each node's conduit ends in conduit order: entry
+    ``2 * c + side``, ``side`` 0 where the node is the conduit's ``from`` node and 1 where
+    it is its ``to`` node.
+    """
+
+    conduits: NDArray[np.uint32]
+    nodes: NDArray[np.uint32]
+    ptr: NDArray[np.uint32]
+    entries: NDArray[np.uint32]
+
+
+def _f32_words(values: NDArray[np.float64]) -> NDArray[np.uint32]:
+    return np.ascontiguousarray(values, dtype=np.float32).view(np.uint32)
+
+
+def network_words(table: NetworkTable, *, g: float = GRAVITY_G) -> NetworkWords:
+    """The static words of a network, in float32 where they are floats."""
+    nc, nn = table.n_conduits, table.n_nodes
+    conduits = np.zeros((nc, NC_WORDS), dtype=np.uint32)
+    conduits[:, 0] = table.node_from
+    conduits[:, 1] = table.node_to
+    conduits[:, 2] = np.where(table.shape == SHAPE_BOX, NC_BOX, 0) | np.where(
+        table.flap, NC_FLAP, 0
+    )
+    inv_from = table.invert[table.node_from]
+    inv_to = table.invert[table.node_to]
+    floats = np.column_stack(
+        [
+            table.rise,
+            table.width,
+            table.length,
+            g * table.manning_n**2,
+            table.ke_in,
+            table.ke_out,
+            table.z_from - inv_from,
+            table.z_to - inv_to,
+            inv_to - inv_from,
+            (table.z_from - table.z_to) / table.length,
+            NETWORK_SLOT_FRACTION * table.width,
+            table.manning_n,
+            _conveyance_depth_cap(table),
+        ]
+    )
+    conduits[:, 3:] = _f32_words(floats)
+
+    nodes = np.zeros((nn, NN_WORDS), dtype=np.uint32)
+    outfall = table.kind == NODE_OUTFALL
+    staged = outfall & (table.outfall != OUTFALL_FREE)
+    nodes[:, 0] = np.where(outfall, NN_OUTFALL, 0) | np.where(staged, NN_STAGED, 0)
+    brim = node_volume(table, table.full_depth)
+    stage = np.where(table.outfall == OUTFALL_STAGE, table.stage - table.invert, 0.0)
+    nodes[:, 1:5] = _f32_words(np.column_stack([table.area, table.full_depth, brim, stage]))
+
+    owner = np.r_[table.node_from, table.node_to]
+    entry = np.r_[2 * np.arange(nc), 2 * np.arange(nc) + 1]
+    order = np.lexsort((entry, owner))
+    ptr = np.r_[0, np.cumsum(np.bincount(owner, minlength=nn))]
+    return NetworkWords(
+        conduits.ravel(),
+        nodes.ravel(),
+        ptr.astype(np.uint32),
+        entry[order].astype(np.uint32),
+    )
+
+
+def state_words(state: NetworkState) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    """A state as the kernels hold it: per conduit (flow, middle area, fall), per node
+    (volume hi, volume lo, depth)."""
+    hi = state.volume.astype(np.float32)
+    lo = (state.volume - hi.astype(np.float64)).astype(np.float32)
+    conduits = np.column_stack([state.flow, state.area_mid, state.fall]).astype(np.float32)
+    nodes = np.column_stack([hi, lo, state.depth.astype(np.float32)])
+    return np.ascontiguousarray(conduits.ravel()), np.ascontiguousarray(nodes.ravel())
+
+
 def empty_network() -> NetworkTable:
     none_i = np.empty(0, dtype=np.int64)
     none_f = np.empty(0, dtype=F64)
@@ -832,15 +932,21 @@ def empty_network() -> NetworkTable:
 
 __all__ = [
     "CONDUITS_SUFFIX",
+    "NC_WORDS",
+    "NN_WORDS",
     "NODES_SUFFIX",
     "NODE_MANHOLE",
     "NODE_OUTFALL",
+    "NQ_WORDS",
+    "NT_WORDS",
+    "NV_WORDS",
     "OUTFALL_CELL",
     "OUTFALL_FREE",
     "OUTFALL_STAGE",
     "NetworkReport",
     "NetworkState",
     "NetworkTable",
+    "NetworkWords",
     "StepVolumes",
     "conduit_flow",
     "conduit_section",
@@ -852,10 +958,12 @@ __all__ = [
     "network_dt_bound",
     "network_sidecars",
     "network_step",
+    "network_words",
     "node_depth",
     "node_surface",
     "node_volume",
     "normal_depth",
     "outfall_depth",
     "read_network",
+    "state_words",
 ]

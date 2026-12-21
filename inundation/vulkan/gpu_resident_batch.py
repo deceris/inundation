@@ -55,12 +55,24 @@ from ..mesh.blocks import (
     remap_cell_edges,
 )
 from ..mesh.reconstruction import cell_bed_gradient, edge_midpoint_offsets
+from ..network import (
+    NQ_WORDS,
+    NT_WORDS,
+    NV_WORDS,
+    initial_state,
+    network_words,
+    state_words,
+)
 from ..tuning import (
     ACTIVE_BLOCK_CELLS,
     CFL_DEFAULT,
     LINK_HELD_FRACTION,
     LINK_LEVEL_FRACTION,
     LONG_CELL_EDGES,
+    NETWORK_CFL,
+    NETWORK_DAMPING_FROUDE,
+    NETWORK_DRY_DEPTH_M,
+    NETWORK_HELD_FRACTION,
     OPEN_INFLOW,
     OPEN_STAGE,
     compute_workgroups,
@@ -80,6 +92,7 @@ if TYPE_CHECKING:
 
     from ..links import LinkTable
     from ..mesh.geometry import MeshGeometry
+    from ..network import NetworkTable
 
 # Host mirror of the CTRL block in STEP_CONTROL_GLSL (std430, 56 bytes).
 RESIDENT_CTRL_DTYPE = np.dtype(
@@ -92,7 +105,7 @@ RESIDENT_CTRL_DTYPE = np.dtype(
         ("dry_dt_ticks", "<u4"),
         ("last_raw", "<f4"),
         ("cfl_safety", "<f4"),
-        ("_pad", "<u4"),
+        ("last_network", "<f4"),
         ("origin_ticks", "<u8"),
     ]
 )
@@ -241,6 +254,42 @@ def _pc_links(
     ]
 
 
+def _pc_network(n_conduits: int, n_nodes: int, g: float) -> list[float]:
+    return [
+        uint_as_float_bits(n_conduits),
+        uint_as_float_bits(n_nodes),
+        g,
+        NETWORK_DRY_DEPTH_M,
+        NETWORK_HELD_FRACTION,
+        NETWORK_CFL,
+        NETWORK_DAMPING_FROUDE,
+    ]
+
+
+# The network kernels in the order a step runs them (NETWORK_*_GLSL); the first,
+# second-to-last and last run one thread per conduit, the others one per node.
+_NETWORK_KERNELS = ("conduit", "scale", "node", "finish", "depth", "bound")
+_NETWORK_PER_CONDUIT = frozenset({"conduit", "finish", "bound"})
+
+
+@dataclasses.dataclass(frozen=True)
+class NetworkReadout:
+    """The drainage network as the kernels hold it, in float64.
+
+    Per node: volume and depth; per conduit: flow, middle area, free-fall depth; per
+    node since the start: lateral inflow, flooded and passed through an outfall [m^3].
+    """
+
+    volume: NDArray[np.float64]
+    depth: NDArray[np.float64]
+    flow: NDArray[np.float64]
+    area_mid: NDArray[np.float64]
+    fall: NDArray[np.float64]
+    inflow: NDArray[np.float64]
+    flooded: NDArray[np.float64]
+    outfall: NDArray[np.float64]
+
+
 def _pc_block_mark(nc: int, n_blocks: int, dry_tol: float, all_active: bool) -> list[float]:
     return [
         uint_as_float_bits(nc),
@@ -333,6 +382,11 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._n_link_ends = 0
         # (links, 2) volume inlet to outlet and back at every snapshot of a run.
         self.link_volume_snapshots: list[NDArray[np.float64]] = []
+        # Drainage network; none until set_network(). The state words it starts from,
+        # which reset() restores.
+        self._n_conduits = 0
+        self._n_nodes = 0
+        self._network_start: tuple[NDArray[np.float32], NDArray[np.float32]] | None = None
         # Infiltration; no cell loses water until set_infiltration().
         self._n_loss = 0
         self._loss_cells = np.zeros(0, dtype=np.int64)
@@ -384,10 +438,11 @@ class SWESolverGpuResidentBatch(SWESolver):
             edge_cellR=sorted_cell_r,
         )
         super()._build_tensors(sorted_geom, h0, hu0, hv0, n0)
-        # dt slot 0: this step's dt; slot 1: next step's CFL bound (atomicMin).
+        # dt slot 0: this step's dt; slot 1: next step's CFL bound (atomicMin); slot 2:
+        # the run's clock; slot 3: the drainage network's bound (atomicMin).
         if self._all_tensors[_DT_BINDING] is not self.t_dtbuf:
             raise RuntimeError("base tensor layout changed: dt is no longer binding 17")
-        dt_words = np.array([0, self._SENTINEL_UINT, 0, 0], dtype=np.uint32)
+        dt_words = np.array([0, self._SENTINEL_UINT, 0, self._SENTINEL_UINT], dtype=np.uint32)
         self.t_dtbuf = self._mgr.tensor(dt_words.view(np.float32))
         self._all_tensors[_DT_BINDING] = self.t_dtbuf
         self._update_tensors = [*self._all_tensors, self.t_clamp_mass]
@@ -696,6 +751,9 @@ class SWESolverGpuResidentBatch(SWESolver):
             for name in ("flow", "gather", "bound")
             if f"link_{name}" in spv
         }
+        self._network_spv: dict[str, bytes] = {
+            name: spv[f"network_{name}"] for name in _NETWORK_KERNELS if f"network_{name}" in spv
+        }
 
     def _build_update_algos(self) -> None:
         # Rebuilt when track_clamp changes: it is baked into the push constants.
@@ -737,6 +795,8 @@ class SWESolverGpuResidentBatch(SWESolver):
             self._upload(self.t_link_tally, np.zeros(self.t_link_tally.size(), dtype=np.float32))
         if self._n_loss:
             self._upload(self.t_loss_taken, np.zeros(self.t_loss_taken.size(), dtype=np.float32))
+        if self._network_start is not None:
+            self._restart_network()
 
     def set_infiltration(
         self,
@@ -881,6 +941,117 @@ class SWESolverGpuResidentBatch(SWESolver):
             [self.t_link_flow, self.t_link_gain, self.t_link_tally]
         )
         self._n_links, self._n_link_ends = table.n, n_ends
+
+    def set_network(
+        self,
+        table: NetworkTable,
+        depth: NDArray[np.float64] | None = None,
+        stage: NDArray[np.float64] | None = None,
+    ) -> None:
+        """A drainage network to run from now on, from still conduits over nodes at
+        ``depth`` (default empty); call before a run.
+
+        See ``docs/implementation/49-drainage-network/plan.md``. Nodes take no lateral
+        inflow until ``set_network_inflow``. A table with no conduits records no network
+        kernel, so the run is the one without a network, bit for bit.
+        """
+        self._n_conduits = self._n_nodes = 0
+        self._network_start = None
+        if table.n_conduits == 0:
+            return
+        if len(self._network_spv) != len(_NETWORK_KERNELS):
+            raise RuntimeError("the network kernels were not compiled (compile_all)")
+        if int(table.cell.max()) >= self.N:
+            raise ValueError("a node names a cell beyond the mesh")
+        words = network_words(table, g=self._g)
+        self.t_net_conduits = self._mgr.tensor(_f32_bits(words.conduits))
+        self.t_net_nodes = self._mgr.tensor(_f32_bits(words.nodes))
+        self.t_net_ptr = self._mgr.tensor(_f32_bits(words.ptr))
+        self.t_net_entries = self._mgr.tensor(_f32_bits(words.entries))
+        self.t_net_q = self._mgr.tensor(np.zeros(NQ_WORDS * table.n_conduits, dtype=np.float32))
+        self.t_net_v = self._mgr.tensor(np.zeros(NV_WORDS * table.n_nodes, dtype=np.float32))
+        self.t_net_scale = self._mgr.tensor(np.ones(table.n_nodes, dtype=np.float32))
+        self.t_net_lateral = self._mgr.tensor(np.zeros(table.n_nodes, dtype=np.float32))
+        self.t_net_tally = self._mgr.tensor(np.zeros(NT_WORDS * table.n_nodes, dtype=np.float32))
+        network = [
+            self.t_net_conduits,
+            self.t_net_nodes,
+            self.t_net_ptr,
+            self.t_net_entries,
+            self.t_net_q,
+            self.t_net_v,
+            self.t_net_scale,
+            self.t_net_lateral,
+            self.t_net_tally,
+        ]
+        self._mgr.sequence().record(kp.OpTensorSyncDevice(network)).eval()
+        # Bindings 0-18, the network's at 19-27.
+        tensors = [*self._all_tensors, *network]
+        push = _pc_network(table.n_conduits, table.n_nodes, self._g)
+        self._algo_network = {
+            name: self._mgr.algorithm(
+                tensors,
+                self._network_spv[name],
+                workgroup=(
+                    math.ceil(
+                        (table.n_conduits if name in _NETWORK_PER_CONDUIT else table.n_nodes)
+                        / self._work_group_size
+                    ),
+                    1,
+                    1,
+                ),
+                spec_consts=[],
+                push_consts=push,
+            )
+            for name in _NETWORK_KERNELS
+        }
+        self._barrier_network = kp.OpComputeBarrier(
+            [self.t_net_q, self.t_net_v, self.t_net_scale, self.t_net_tally, self.t_dtbuf]
+        )
+        self._n_conduits, self._n_nodes = table.n_conduits, table.n_nodes
+        self._network_start = state_words(initial_state(table, depth, stage, g=self._g))
+        self._restart_network()
+
+    def _restart_network(self) -> None:
+        """The network's starting state again, and its tally at zero."""
+        if self._network_start is None:
+            return
+        conduits, nodes = self._network_start
+        self._set_tensor_host_data(self.t_net_q, conduits)
+        self._set_tensor_host_data(self.t_net_v, nodes)
+        self._set_tensor_host_data(
+            self.t_net_tally, np.zeros(self.t_net_tally.size(), dtype=np.float32)
+        )
+        self._mgr.sequence().record(
+            kp.OpTensorSyncDevice([self.t_net_q, self.t_net_v, self.t_net_tally])
+        ).eval()
+
+    def set_network_inflow(self, inflow: NDArray[np.float32]) -> None:
+        """Lateral inflow [m^3/s] into every node from now on, until set again."""
+        flows = np.asarray(inflow, dtype=np.float32).reshape(-1)
+        if flows.size != self._n_nodes:
+            raise ValueError(f"network inflow: expected {self._n_nodes} nodes, got {flows.size}")
+        if not np.isfinite(flows).all() or (flows < 0.0).any():
+            raise ValueError("network inflow must be finite and not negative")
+        self._upload(self.t_net_lateral, flows)
+
+    def download_network(self) -> NetworkReadout:
+        """The network's state and tally as the kernels hold them."""
+        if not self._n_conduits:
+            raise RuntimeError("no network: call set_network() first")
+        q = self._download(self.t_net_q).astype(np.float64).reshape(-1, NQ_WORDS)
+        v = self._download(self.t_net_v).astype(np.float64).reshape(-1, NV_WORDS)
+        tally = self._download(self.t_net_tally).astype(np.float64).reshape(-1, NT_WORDS)
+        return NetworkReadout(
+            volume=v[:, 0] + v[:, 1],
+            depth=v[:, 2].copy(),
+            flow=q[:, 0].copy(),
+            area_mid=q[:, 1].copy(),
+            fall=q[:, 2].copy(),
+            inflow=tally[:, 0] + tally[:, 1],
+            flooded=tally[:, 2] + tally[:, 3],
+            outfall=tally[:, 4] + tally[:, 5],
+        )
 
     def download_link_tally(
         self,
@@ -1049,6 +1220,11 @@ class SWESolverGpuResidentBatch(SWESolver):
                 rec(seq, kp.OpAlgoDispatch(self._algo_link[name], push), f"link {name}")
                 rec(seq, self._barrier_link, f"  barrier link {name}")
                 rec(seq, self._barrier_state, f"  barrier link {name} state")
+        if self._n_conduits:
+            push = _pc_network(self._n_conduits, self._n_nodes, self._g)
+            for name in _NETWORK_KERNELS:
+                rec(seq, kp.OpAlgoDispatch(self._algo_network[name], push), f"network {name}")
+                rec(seq, self._barrier_network, f"  barrier network {name}")
         if self.active_set:
             self._record_dilation(seq, force=False)
         rec(seq, kp.OpAlgoDispatch(self._algo_step_control[StepControlMode.STEP]), "step control")
@@ -1226,7 +1402,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             self.open_volume_snapshots = []
             self.link_volume_snapshots = []
             self.infiltration_volume_snapshots = []
-        if self.compensated or self.n_open or self._n_links or self._n_loss:
+        if self.compensated or self.n_open or self._n_links or self._n_loss or self._n_conduits:
             self._check_error_free_arithmetic()
         if self.track_clamp != self._update_track_clamp:
             self._build_update_algos()
@@ -1268,6 +1444,8 @@ class SWESolverGpuResidentBatch(SWESolver):
         ctrl["dt_max_ticks"] = dt_max_ticks
         ctrl["dry_dt_ticks"] = dry_dt_ticks
         ctrl["cfl_safety"] = self.cfl_safety
+        # The network bounds a run's steps from its first step's end.
+        ctrl["last_network"] = self._SENTINEL_F
 
         steps_seq = self._record_steps(self.steps_per_graph, use_source)
         retarget_seq = self._record_retarget()

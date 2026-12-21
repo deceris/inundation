@@ -463,3 +463,13 @@ constant 1 % of the width, not Sjöberg's, which narrows with the head and lets 
 fall as depth rises. On five test networks the peaks match SWMM to about 1 % and the
 hydrographs to 2 % to 8 %. Evidence:
 [`49-drainage-network/`](../implementation/49-drainage-network/results.md).
+
+## The drainage network's dt bound only shortens the surface's step
+
+The network's kernels write their dt bound to a slot of their own, which the step control
+applies after the surface's CFL bound and after the dry fallback. Folded into the
+surface's minimum, a dry mesh with a wet network would have run at the network's
+bound, many times `dt_init`, because the step control reads any bound under the sentinel
+as wet cells. The first step of a run still comes before any network bound, as for the
+links. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-2-kernels).

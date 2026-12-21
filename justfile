@@ -113,6 +113,10 @@ benchmark-open-boundary *args:
 benchmark-swashes *args:
     {{docker_prefix}} uv run python -m inundation.bench.swashes {{args}}
 
+# Cost of the drainage network kernels per step (effort 49); needs a GPU and a mesh.
+benchmark-network-cost *args:
+    {{docker_prefix}} uv run python -m inundation.bench.network_cost {{args}}
+
 # Run the benchmark harnesses and fold logs, metrics, and animations into
 # one self-contained HTML report at .tmp/bench-report/report.html.
 benchmark-report *args:
