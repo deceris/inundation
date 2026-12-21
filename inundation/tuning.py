@@ -95,6 +95,27 @@ LINK_POINT_TOLERANCE_M = 1e-3
 # Backends with the link kernels.
 LINK_BACKENDS = frozenset({"gpu_resident_batch"})
 
+# Drainage network (network.py); see docs/implementation/49-drainage-network/plan.md.
+# Plan area of a node's shaft when its row leaves it empty: SWMM's default minimum node
+# surface area, 12.566 ft^2.
+NETWORK_NODE_AREA_M2 = 1.167
+# A conduit row that leaves its roughness empty: a concrete pipe, as for links.
+NETWORK_MANNING_N_DEFAULT = 0.013
+# Preissmann slot above a full conduit's crown, as a share of its width: SWMM's slot
+# at high surcharge, kept constant so a node's volume rises steadily with its depth.
+NETWORK_SLOT_FRACTION = 0.01
+# A step takes at most this share of the water a node holds, so rounding cannot take
+# its volume below zero.
+NETWORK_HELD_FRACTION = 0.9999
+# Courant number of the network's time step bound, L / (|v| + c) per conduit.
+NETWORK_CFL = 0.9
+# A conduit end shallower than this carries no flow, and a conduit whose two ends are
+# both this shallow is dry.
+NETWORK_DRY_DEPTH_M = 1e-5
+# Inertial damping (SWMM's PARTIAL): full inertia below this Froude number at the
+# conduit's middle, none at 1, linear between.
+NETWORK_DAMPING_FROUDE = 0.5
+
 # Infiltration (docs/implementation/36-infiltration/plan.md). The mesh column that
 # holds each cell's loss rate, and millimetres per hour as metres per second.
 INFILTRATION_COLUMN = "infiltration_mm_h"

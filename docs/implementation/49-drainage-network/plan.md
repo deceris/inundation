@@ -1,7 +1,7 @@
 # Drainage Network in the Resident Solver (1D + 2D) — Plan
 
-**Status: not started, proposed design.** The input format (§ Input) still has to be
-agreed with the tool that writes the network.
+**Status: phase 1 done (reader and float64 reference), see [results.md](results.md).**
+The input format (§ Input) still has to be agreed with the tool that writes the network.
 
 ## Why
 
@@ -35,8 +35,9 @@ beside the mesh (`<name>.links.csv`). This effort proposes two sidecars beside t
 read by column name like the links file, so columns added later still read:
 
 - `<name>.nodes.csv`, one row per node: `node`, `kind` (`manhole`, `outfall`),
-  `cell_id` or `x`, `y`, `invert`, `rim` (empty: the cell's bed), `max_depth`, and for a
-  node open to the street `inlet_perimeter_m` and `inlet_area_m2`. An outfall also
+  `cell_id` or `x`, `y`, `invert`, `rim` (empty: the cell's bed), `area_m2` (the
+  shaft's plan area, empty: SWMM's 1.167 m²), and for a node open to the street
+  `inlet_perimeter_m` and `inlet_area_m2`. A node floods at its rim. An outfall also
   takes `outfall` (`free`, `cell` to discharge onto its mesh cell, or `stage` with
   `stage_m`).
 - `<name>.conduits.csv`, one row per pipe: `conduit`, `from_node`, `to_node`,
@@ -47,8 +48,8 @@ read by column name like the links file, so columns added later still read:
 beside the mesh when they are there, and `use_network = False` runs without them. Nodes
 name cells by the mesh's `id` column or by a point, as links do, so a run from a
 geometry cache reads them through `mesh_source` (effort 47). The reader refuses a node
-off the mesh, a pipe to an unknown node, a node with no pipe, and a loop of zero-length
-pipes.
+off the mesh, a pipe to an unknown node or of no length, a node with no pipe, and an
+outfall that ends more than one pipe.
 
 Open points for the tool's owner: the column names and units above; whether a street
 inlet is its own node joined to a manhole by a lead pipe, or a grate on the manhole;
@@ -56,17 +57,20 @@ and whether rims come from the tool or from the mesh's bed.
 
 ## Physics
 
-The node-link form SWMM's dynamic wave routing uses, so SWMM is an exact reference for
+The node-link form SWMM's dynamic wave routing uses, so SWMM is a close reference for
 the pipes alone:
 
 - **Conduit momentum**, one value per pipe: the flow `Q` from the head difference of
   its end nodes, the friction slope (Manning, semi-implicit as on the surface), and the
   local inertia term. Entrance, exit and flap losses as in the link rating.
-- **Node continuity**, one head per node: the sum of its pipe flows and its street
-  exchange over the node's plan area.
+- **Node continuity**, one volume per node: the sum of its pipe flows and its street
+  exchange. The depth follows from the volume through the node's storage (its shaft and
+  half of each pipe it ends), so volume closes exactly.
 - **Surcharge** through a Preissmann slot: a full pipe keeps a narrow slot above its
-  crown, so one equation covers free surface and pressure flow. The slot width follows
-  SWMM's (Sjöberg), so the two match in surcharge too.
+  crown, so one equation covers free surface and pressure flow. The slot is 1 % of the
+  pipe's width, SWMM's slot at high surcharge. SWMM's Sjöberg slot narrows as the head
+  rises, so the area it gives can fall with depth; a constant slot keeps a node's
+  volume rising with its depth, which the volume-to-depth inversion needs.
 - **Short pipes** are lengthened for the time step bound, as SWMM does, and the bound
   `dt <= L / (|v| + c)` joins the solver's global dt. On the Kłodzko run the mean step
   was 0.13 s, so a pipe of 10 m or more should seldom set the step.

@@ -450,3 +450,16 @@ to 2.04 times less wall time, with depths within 0.1 mm RMS of before. The bound
 loop now costs more per step. A bound with no loop, from the depth a source adds in a
 step, was worked out and left for a later effort. Design and results:
 [`48-source-dt-bound/`](../implementation/48-source-dt-bound/results.md).
+
+## The drainage network carries node volumes, steps once per solver step, and keeps a constant slot
+
+The in-house network (effort 49) follows SWMM's node-link dynamic wave, with three
+departures. Each node carries its volume, and its depth follows through its storage, so
+the network's volume closes exactly. SWMM carries depths and reports a continuity error.
+Each solver step updates the conduits once, explicitly from the heads at its start, under a
+wave-speed bound. SWMM instead iterates each 0.5 to 1 s step to convergence, which on the
+GPU would cost a sync or a fixed number of extra passes. The Preissmann slot is a
+constant 1 % of the width, not Sjöberg's, which narrows with the head and lets the area
+fall as depth rises. On five test networks the peaks match SWMM to about 1 % and the
+hydrographs to 2 % to 8 %. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md).

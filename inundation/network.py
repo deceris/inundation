@@ -1,0 +1,861 @@
+"""Drainage network: manholes, conduits and outfalls under the mesh.
+
+Our tools write the network as two files beside the mesh, ``<name>.nodes.csv`` and
+``<name>.conduits.csv``. This module reads them onto solver cells and holds the
+network's equations in float64: the reference the resident kernels are checked against.
+See ``docs/implementation/49-drainage-network/plan.md``.
+
+The equations are SWMM's dynamic wave in node-link form, one explicit step at a time:
+
+- each conduit's flow from the heads of its two end nodes (momentum, with semi-implicit
+  friction and local losses, partial inertial damping and SWMM's normal flow limit);
+- each node's volume from the flows of its conduits and its lateral inflow (continuity);
+- each node's depth from its volume, through the node's storage: its shaft plus half of
+  every conduit it ends, with a Preissmann slot above a full conduit's crown.
+
+The node volume, not its depth, is what the step carries, so the network's volume closes
+exactly: what is in the nodes, plus what flooded out of them and what left through
+outfalls, is what was put in.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from .links import SHAPE_BOX, SHAPE_CIRCULAR, CellLookup, read_link_rows, row_number, section
+from .tuning import (
+    GRAVITY_G,
+    NETWORK_CFL,
+    NETWORK_DAMPING_FROUDE,
+    NETWORK_DRY_DEPTH_M,
+    NETWORK_HELD_FRACTION,
+    NETWORK_MANNING_N_DEFAULT,
+    NETWORK_NODE_AREA_M2,
+    NETWORK_SLOT_FRACTION,
+)
+
+if TYPE_CHECKING:
+    import os
+
+    from numpy.typing import NDArray
+
+    from .mesh.geometry import MeshGeometry
+
+F64 = np.float64
+NODES_SUFFIX = ".nodes.csv"
+CONDUITS_SUFFIX = ".conduits.csv"
+NODE_MANHOLE = 0
+NODE_OUTFALL = 1
+OUTFALL_FREE = 0
+OUTFALL_CELL = 1
+OUTFALL_STAGE = 2
+_NODE_KINDS = {"manhole": NODE_MANHOLE, "outfall": NODE_OUTFALL}
+_OUTFALL_KINDS = {"free": OUTFALL_FREE, "cell": OUTFALL_CELL, "stage": OUTFALL_STAGE}
+# A circle's conveyance A R^(2/3) peaks at this share of its diameter.
+_CIRCLE_PEAK_CONVEYANCE = 0.9381
+# Critical and normal depths: found to this share of the conduit's rise, within at
+# most this many halvings.
+_DEPTH_RTOL = 1e-10
+_BISECTIONS = 64
+# Node depth from volume: met to this share of the node's volume at its rim, within
+# this many Newton or bisection steps.
+_VOLUME_RTOL = 1e-13
+_DEPTH_ITERATIONS = 200
+_TINY_AREA = 1e-12
+
+
+@dataclass(frozen=True)
+class NetworkTable:
+    """A drainage network on solver cells, nodes and conduits in file order.
+
+    Heights are absolute. A conduit's ``z_from`` and ``z_to`` are the inverts of its two
+    ends: its node's invert plus the end's offset.
+    """
+
+    # Nodes.
+    node: NDArray[np.int64]
+    kind: NDArray[np.int64]
+    cell: NDArray[np.int64]
+    bed: NDArray[np.float64]
+    invert: NDArray[np.float64]
+    rim: NDArray[np.float64]
+    area: NDArray[np.float64]
+    inlet_perimeter: NDArray[np.float64]
+    inlet_area: NDArray[np.float64]
+    outfall: NDArray[np.int64]
+    stage: NDArray[np.float64]
+    # Conduits.
+    conduit: NDArray[np.int64]
+    node_from: NDArray[np.int64]
+    node_to: NDArray[np.int64]
+    length: NDArray[np.float64]
+    shape: NDArray[np.int64]
+    # Diameter of a circular conduit, height of a box.
+    rise: NDArray[np.float64]
+    # Width of a box; the diameter of a circular conduit.
+    width: NDArray[np.float64]
+    z_from: NDArray[np.float64]
+    z_to: NDArray[np.float64]
+    manning_n: NDArray[np.float64]
+    ke_in: NDArray[np.float64]
+    ke_out: NDArray[np.float64]
+    flap: NDArray[np.bool_]
+
+    @property
+    def n_nodes(self) -> int:
+        return int(self.node.size)
+
+    @property
+    def n_conduits(self) -> int:
+        return int(self.conduit.size)
+
+    @property
+    def storage(self) -> NDArray[np.bool_]:
+        """Nodes that hold water; an outfall's depth is set by its boundary instead."""
+        return self.kind != NODE_OUTFALL
+
+    @property
+    def full_depth(self) -> NDArray[np.float64]:
+        """Depth at which each node floods: its rim above its invert."""
+        return self.rim - self.invert
+
+
+@dataclass(frozen=True)
+class NetworkReport:
+    """What reading a network did, for the log."""
+
+    nodes_path: str
+    conduits_path: str
+    nodes: int
+    conduits: int
+    outfalls: int
+    open_nodes: int
+    bed_rims: int
+    raised_rims: int
+    default_area: int
+    default_manning_n: int
+
+    def summary(self) -> str:
+        return (
+            f"network: {self.nodes} nodes ({self.outfalls} outfalls, {self.open_nodes} open "
+            f"to the street) in {self.nodes_path}, {self.conduits} conduits in "
+            f"{self.conduits_path}; of the rims {self.bed_rims} are the cell's bed for want "
+            f"of a declared one and {self.raised_rims} were declared below it and raised to "
+            f"it; area default {NETWORK_NODE_AREA_M2} m^2 in {self.default_area} nodes, "
+            f"manning_n default {NETWORK_MANNING_N_DEFAULT} in {self.default_manning_n} "
+            "conduits"
+        )
+
+
+def network_sidecars(mesh_path: str | os.PathLike[str]) -> tuple[Path, Path]:
+    """Where our tools write a mesh's network: ``<name>.nodes.csv`` and
+    ``<name>.conduits.csv`` beside it."""
+    path = Path(mesh_path)
+    return path.with_name(path.stem + NODES_SUFFIX), path.with_name(path.stem + CONDUITS_SUFFIX)
+
+
+# ── Reading ───────────────────────────────────────────────────────────────────
+
+
+def _whole(row: dict[str, str], column: str) -> int:
+    value = row_number(row, column)
+    if value is None or value != int(value):
+        raise ValueError(f"{column} must be a whole number")
+    return int(value)
+
+
+def _word(row: dict[str, str], column: str, choices: dict[str, int], default: str) -> int:
+    text = (row.get(column) or "").strip() or default
+    if text not in choices:
+        raise ValueError(f"{column} {text!r} is not one of {sorted(choices)}")
+    return choices[text]
+
+
+def read_network(
+    nodes_path: str | os.PathLike[str],
+    conduits_path: str | os.PathLike[str],
+    cell_ids: NDArray[np.int64],
+    perm: NDArray[np.int32],
+    geom: MeshGeometry,
+) -> tuple[NetworkTable, NetworkReport]:
+    """Read a network's two files onto the solver's cells.
+
+    ``cell_ids`` is the mesh file's ``id`` column in file row order and ``perm`` the
+    file row of each solver cell. A node names its cell by ``cell_id``, by its point
+    ``x``, ``y``, or by both, which must agree. Raises ``ValueError`` naming the node or
+    conduit for a row that cannot be run.
+    """
+    lookup = CellLookup(cell_ids, perm, geom, "the network")
+    node_rows = read_link_rows(nodes_path)
+    conduit_rows = read_link_rows(conduits_path)
+
+    nodes: list[dict[str, float]] = []
+    index_of: dict[int, int] = {}
+    bed_rims = raised = default_area = 0
+    for row in node_rows:
+        try:
+            node = _whole(row, "node")
+            if node in index_of:
+                raise ValueError("node repeats an earlier row's number")
+            kind = _word(row, "kind", _NODE_KINDS, "manhole")
+            cell = lookup.cell(
+                row_number(row, "cell_id"), row_number(row, "x"), row_number(row, "y")
+            )
+            bed = float(geom.zb[cell])
+            invert = row_number(row, "invert")
+            if invert is None:
+                raise ValueError("no invert")
+            rim = row_number(row, "rim")
+            bed_rims += rim is None
+            raised += rim is not None and rim < bed
+            rim = bed if rim is None else max(rim, bed)
+            if invert >= rim:
+                raise ValueError(f"invert {invert} is not below the rim {rim}")
+            area = row_number(row, "area_m2")
+            default_area += area is None
+            area = NETWORK_NODE_AREA_M2 if area is None else area
+            perimeter = row_number(row, "inlet_perimeter_m") or 0.0
+            inlet_area = row_number(row, "inlet_area_m2") or 0.0
+            if area <= 0.0 or perimeter < 0.0 or inlet_area < 0.0:
+                raise ValueError("area_m2 must be positive and the inlet's sizes not negative")
+            outfall, stage = OUTFALL_FREE, 0.0
+            if kind == NODE_OUTFALL:
+                outfall = _word(row, "outfall", _OUTFALL_KINDS, "free")
+                if outfall == OUTFALL_STAGE:
+                    declared = row_number(row, "stage_m")
+                    if declared is None:
+                        raise ValueError("a stage outfall needs stage_m")
+                    stage = declared
+            elif (row.get("outfall") or "").strip():
+                raise ValueError("only an outfall takes an outfall column")
+        except ValueError as exc:
+            raise ValueError(f"{nodes_path}: node {row.get('node', '?')}: {exc}") from exc
+        index_of[node] = len(nodes)
+        nodes.append(
+            {
+                "node": node,
+                "kind": kind,
+                "cell": cell,
+                "bed": bed,
+                "invert": invert,
+                "rim": rim,
+                "area": area,
+                "inlet_perimeter": perimeter,
+                "inlet_area": inlet_area,
+                "outfall": outfall,
+                "stage": stage,
+            }
+        )
+
+    conduits: list[dict[str, float]] = []
+    seen: set[int] = set()
+    default_n = 0
+    for row in conduit_rows:
+        try:
+            conduit = _whole(row, "conduit")
+            if conduit in seen:
+                raise ValueError("conduit repeats an earlier row's number")
+            seen.add(conduit)
+            ends: list[int] = []
+            for name in ("from_node", "to_node"):
+                number = _whole(row, name)
+                if number not in index_of:
+                    raise ValueError(f"{name} {number} is not a node")
+                ends.append(index_of[number])
+            if ends[0] == ends[1]:
+                raise ValueError("both ends are one node")
+            length = row_number(row, "length_m")
+            if length is None:
+                raise ValueError("no length_m")
+            shape_name = (row.get("shape") or "").strip()
+            diameter = row_number(row, "diameter_m")
+            width, height = row_number(row, "width_m"), row_number(row, "height_m")
+            if shape_name not in ("", "circular", "box"):
+                raise ValueError(f"shape {shape_name!r} is not 'circular' or 'box'")
+            if shape_name != "box" and diameter is not None:
+                shape, rise, span = SHAPE_CIRCULAR, diameter, diameter
+            elif shape_name != "circular" and width is not None and height is not None:
+                shape, rise, span = SHAPE_BOX, height, width
+            else:
+                raise ValueError(
+                    "no size: a circular conduit needs diameter_m, a box width_m and height_m"
+                )
+            manning_n = row_number(row, "manning_n")
+            default_n += manning_n is None
+            manning_n = NETWORK_MANNING_N_DEFAULT if manning_n is None else manning_n
+            ke_in = row_number(row, "ke_in") or 0.0
+            ke_out = row_number(row, "ke_out") or 0.0
+            offsets = [row_number(row, "offset_in") or 0.0, row_number(row, "offset_out") or 0.0]
+            if min(rise, span, length, manning_n) <= 0.0:
+                raise ValueError("sizes, length_m and manning_n must be positive")
+            if min(ke_in, ke_out, *offsets) < 0.0:
+                raise ValueError("ke_in, ke_out and the offsets must not be negative")
+            z_ends: list[float] = []
+            for end, offset in zip(ends, offsets, strict=True):
+                z = nodes[end]["invert"] + offset
+                if z >= nodes[end]["rim"]:
+                    raise ValueError(
+                        f"its end at node {int(nodes[end]['node'])} is not below that node's rim"
+                    )
+                z_ends.append(z)
+            flap = (row.get("flap") or "").strip()
+            if flap not in ("", "0", "1"):
+                raise ValueError(f"flap {flap!r} is not 0 or 1")
+        except ValueError as exc:
+            raise ValueError(f"{conduits_path}: conduit {row.get('conduit', '?')}: {exc}") from exc
+        conduits.append(
+            {
+                "conduit": conduit,
+                "node_from": ends[0],
+                "node_to": ends[1],
+                "length": length,
+                "shape": shape,
+                "rise": rise,
+                "width": span,
+                "z_from": z_ends[0],
+                "z_to": z_ends[1],
+                "manning_n": manning_n,
+                "ke_in": ke_in,
+                "ke_out": ke_out,
+                "flap": float(flap == "1"),
+            }
+        )
+
+    degree = np.bincount(
+        [int(c["node_from"]) for c in conduits] + [int(c["node_to"]) for c in conduits],
+        minlength=len(nodes),
+    )
+    for k, node_row in enumerate(nodes):
+        if degree[k] == 0:
+            raise ValueError(f"{nodes_path}: node {int(node_row['node'])}: no conduit ends there")
+        if node_row["kind"] == NODE_OUTFALL and degree[k] != 1:
+            raise ValueError(
+                f"{nodes_path}: node {int(node_row['node'])}: an outfall ends one conduit, "
+                f"not {int(degree[k])}"
+            )
+
+    def nodes_i(key: str) -> NDArray[np.int64]:
+        return np.array([r[key] for r in nodes], dtype=np.int64)
+
+    def nodes_f(key: str) -> NDArray[np.float64]:
+        return np.array([r[key] for r in nodes], dtype=F64)
+
+    def conduits_i(key: str) -> NDArray[np.int64]:
+        return np.array([r[key] for r in conduits], dtype=np.int64)
+
+    def conduits_f(key: str) -> NDArray[np.float64]:
+        return np.array([r[key] for r in conduits], dtype=F64)
+
+    table = NetworkTable(
+        node=nodes_i("node"),
+        kind=nodes_i("kind"),
+        cell=nodes_i("cell"),
+        bed=nodes_f("bed"),
+        invert=nodes_f("invert"),
+        rim=nodes_f("rim"),
+        area=nodes_f("area"),
+        inlet_perimeter=nodes_f("inlet_perimeter"),
+        inlet_area=nodes_f("inlet_area"),
+        outfall=nodes_i("outfall"),
+        stage=nodes_f("stage"),
+        conduit=conduits_i("conduit"),
+        node_from=conduits_i("node_from"),
+        node_to=conduits_i("node_to"),
+        length=conduits_f("length"),
+        shape=conduits_i("shape"),
+        rise=conduits_f("rise"),
+        width=conduits_f("width"),
+        z_from=conduits_f("z_from"),
+        z_to=conduits_f("z_to"),
+        manning_n=conduits_f("manning_n"),
+        ke_in=conduits_f("ke_in"),
+        ke_out=conduits_f("ke_out"),
+        flap=conduits_f("flap") > 0.5,
+    )
+    report = NetworkReport(
+        nodes_path=str(nodes_path),
+        conduits_path=str(conduits_path),
+        nodes=table.n_nodes,
+        conduits=table.n_conduits,
+        outfalls=int(np.count_nonzero(table.kind == NODE_OUTFALL)),
+        open_nodes=int(np.count_nonzero((table.inlet_perimeter > 0) | (table.inlet_area > 0))),
+        bed_rims=bed_rims,
+        raised_rims=raised,
+        default_area=default_area,
+        default_manning_n=default_n,
+    )
+    return table, report
+
+
+def lengthened(table: NetworkTable, step: float, *, g: float = GRAVITY_G) -> NetworkTable:
+    """The network with every conduit at least as long as a gravity wave travels in
+    ``step`` seconds when full, as SWMM's lengthening step does.
+
+    Roughness drops with the square root of the stretch, so a full conduit loses the
+    same head to friction as before. The end inverts stay, so its slope drops too.
+    """
+    least = step * np.sqrt(g * table.rise)
+    length = np.maximum(table.length, least)
+    return replace(table, length=length, manning_n=table.manning_n * np.sqrt(table.length / length))
+
+
+# ── Sections ──────────────────────────────────────────────────────────────────
+
+
+def conduit_section(
+    table: NetworkTable, depth: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+    """Flow area, surface width and hydraulic radius of each conduit at a depth.
+
+    Above the crown a slot ``NETWORK_SLOT_FRACTION`` of the width keeps a free surface:
+    the area grows by the slot's width, the surface width is the slot's, the radius is
+    the full conduit's.
+    """
+    y = np.maximum(depth, 0.0)
+    area, top, radius = section(table.shape, table.rise, table.width, y)
+    slot = NETWORK_SLOT_FRACTION * table.width
+    over = np.maximum(y - table.rise, 0.0)
+    return area + slot * over, np.where(over > 0.0, slot, top), radius
+
+
+def _celerity(
+    table: NetworkTable, area: NDArray[np.float64], top: NDArray[np.float64], g: float
+) -> NDArray[np.float64]:
+    """Gravity wave speed sqrt(g A / T); the slot's width bounds T from below."""
+    width = np.maximum(top, NETWORK_SLOT_FRACTION * table.width)
+    return np.sqrt(g * np.maximum(area, 0.0) / width)
+
+
+def critical_depth(
+    table: NetworkTable, flow: NDArray[np.float64], *, g: float = GRAVITY_G
+) -> NDArray[np.float64]:
+    """Depth at which each conduit carries ``|flow|`` at a Froude number of 1, at most
+    its rise."""
+    target = flow * flow / g
+    lo = np.zeros_like(table.rise)
+    hi = table.rise.copy()
+    for _ in range(_BISECTIONS):
+        if np.all(hi - lo <= _DEPTH_RTOL * table.rise):
+            break
+        mid = 0.5 * (lo + hi)
+        area, top, _ = section(table.shape, table.rise, table.width, mid)
+        # A**3 / T rises with the depth, to infinity at a circle's crown.
+        above = area**3 >= target * top
+        hi = np.where(above, mid, hi)
+        lo = np.where(above, lo, mid)
+    return np.where(np.abs(flow) > 0.0, hi, 0.0)
+
+
+def _conveyance_depth_cap(table: NetworkTable) -> NDArray[np.float64]:
+    """Depth up to which conveyance rises: a circle's peak, a box just under its top."""
+    return np.where(
+        table.shape == SHAPE_BOX, table.rise * (1.0 - 1e-12), _CIRCLE_PEAK_CONVEYANCE * table.rise
+    )
+
+
+def normal_depth(
+    table: NetworkTable, flow: NDArray[np.float64], slope: NDArray[np.float64]
+) -> NDArray[np.float64]:
+    """Depth at which each conduit carries ``|flow|`` in uniform flow down ``slope``;
+    its rise where the flow is more than it can carry so or the slope is not downhill."""
+    target = np.abs(flow) * table.manning_n / np.sqrt(np.maximum(slope, 1e-300))
+    cap = _conveyance_depth_cap(table)
+    area, _, radius = section(table.shape, table.rise, table.width, cap)
+    beyond = (slope <= 0.0) | (area * radius ** (2.0 / 3.0) <= target)
+    lo = np.zeros_like(table.rise)
+    hi = cap.copy()
+    for _ in range(_BISECTIONS):
+        if np.all(hi - lo <= _DEPTH_RTOL * table.rise):
+            break
+        mid = 0.5 * (lo + hi)
+        area, _, radius = section(table.shape, table.rise, table.width, mid)
+        above = area * radius ** (2.0 / 3.0) >= target
+        hi = np.where(above, mid, hi)
+        lo = np.where(above, lo, mid)
+    return np.where(beyond, table.rise, np.where(np.abs(flow) > 0.0, hi, 0.0))
+
+
+# ── Storage ───────────────────────────────────────────────────────────────────
+
+
+def _end_depths(
+    table: NetworkTable, head: NDArray[np.float64]
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    return (
+        np.maximum(head[table.node_from] - table.z_from, 0.0),
+        np.maximum(head[table.node_to] - table.z_to, 0.0),
+    )
+
+
+def node_volume(table: NetworkTable, depth: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Water each node holds at a depth: its shaft, and half of each conduit it ends
+    filled to its head. Zero at an outfall."""
+    head = table.invert + depth
+    y_from, y_to = _end_depths(table, head)
+    half_from = 0.5 * table.length * conduit_section(table, y_from)[0]
+    half_to = 0.5 * table.length * conduit_section(table, y_to)[0]
+    n = table.n_nodes
+    volume = (
+        table.area * depth
+        + np.bincount(table.node_from, weights=half_from, minlength=n)
+        + np.bincount(table.node_to, weights=half_to, minlength=n)
+    )
+    return np.where(table.storage, volume, 0.0)
+
+
+def node_surface(table: NetworkTable, depth: NDArray[np.float64]) -> NDArray[np.float64]:
+    """Each node's water surface at a depth, the rate its volume rises with it: the
+    shaft, and half the surface width of each conduit end below the head."""
+    head = table.invert + depth
+    y_from, y_to = _end_depths(table, head)
+    top_from = np.where(y_from > 0.0, conduit_section(table, y_from)[1], 0.0)
+    top_to = np.where(y_to > 0.0, conduit_section(table, y_to)[1], 0.0)
+    n = table.n_nodes
+    return (
+        table.area
+        + np.bincount(table.node_from, weights=0.5 * table.length * top_from, minlength=n)
+        + np.bincount(table.node_to, weights=0.5 * table.length * top_to, minlength=n)
+    )
+
+
+def node_depth(
+    table: NetworkTable,
+    volume: NDArray[np.float64],
+    guess: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """Each storage node's depth for a volume up to what it holds at its rim (inverse of
+    ``node_volume``, which rises with the depth). Zero at an outfall.
+
+    Newton's method from ``guess`` (default empty) on the node's surface, kept inside a
+    bracket that halves whenever a Newton step would leave it, until the volume is met
+    to float64 rounding.
+    """
+    lo = np.zeros(table.n_nodes, dtype=F64)
+    hi = table.full_depth.copy()
+    y = np.zeros_like(lo) if guess is None else np.clip(guess, lo, hi)
+    tol = _VOLUME_RTOL * np.maximum(volume, table.area * table.full_depth)
+    for _ in range(_DEPTH_ITERATIONS):
+        miss = node_volume(table, y) - volume
+        done = np.abs(miss) <= tol
+        if np.all(done | ~table.storage):
+            break
+        hi = np.where(miss > 0.0, y, hi)
+        lo = np.where(miss < 0.0, y, lo)
+        surface = node_surface(table, y)
+        newton = y - miss / surface
+        inside = (newton > lo) & (newton < hi)
+        y = np.where(done, y, np.where(inside, newton, 0.5 * (lo + hi)))
+    return np.where(table.storage, y, 0.0)
+
+
+# ── The step ──────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class NetworkState:
+    """What the network carries from one step to the next.
+
+    ``volume`` and ``depth`` per node (an outfall's depth is its boundary's, its volume
+    zero); ``flow`` per conduit, from its ``from`` node positive; ``area_mid`` each
+    conduit's flow area at its middle, for the next step's inertia; ``fall`` each
+    conduit's ``fall_depth`` at that flow.
+    """
+
+    volume: NDArray[np.float64]
+    depth: NDArray[np.float64]
+    flow: NDArray[np.float64]
+    area_mid: NDArray[np.float64]
+    fall: NDArray[np.float64]
+
+
+@dataclass(frozen=True)
+class StepVolumes:
+    """Volumes [m^3] one step moved across the network's bounds, per node."""
+
+    inflow: NDArray[np.float64]
+    flooded: NDArray[np.float64]
+    # Through each outfall out of the network; negative where a stage pushed water in.
+    outfall: NDArray[np.float64]
+
+
+def fall_depth(
+    table: NetworkTable, flow: NDArray[np.float64], *, g: float = GRAVITY_G
+) -> NDArray[np.float64]:
+    """The depth each conduit's flow stands at where it falls freely out of its end:
+    the lower of its critical depth and its normal depth down the conduit in the flow's
+    direction (critical alone where that is not downhill)."""
+    slope = (table.z_from - table.z_to) / table.length
+    return np.minimum(
+        critical_depth(table, flow, g=g),
+        normal_depth(table, flow, np.where(flow >= 0.0, slope, -slope)),
+    )
+
+
+def outfall_depth(
+    table: NetworkTable,
+    flow: NDArray[np.float64],
+    fall: NDArray[np.float64],
+    stage: NDArray[np.float64] | None = None,
+) -> NDArray[np.float64]:
+    """Each outfall's depth above its invert from its conduit's flow; zero elsewhere.
+
+    A free outfall sits at the conduit's ``fall_depth`` when the flow runs toward it. A
+    stage or cell outfall sits at its stage when that is higher (``stage`` per node:
+    the cell's water level for a cell outfall; ``None`` takes the table's stages).
+    """
+    if stage is None:
+        # A cell outfall with no cell level given runs free.
+        levels = np.where(table.outfall == OUTFALL_CELL, -np.inf, table.stage)
+    else:
+        levels = np.asarray(stage, F64)
+    at_from = table.kind[table.node_from] == NODE_OUTFALL
+    at_to = table.kind[table.node_to] == NODE_OUTFALL
+    toward = np.where(at_to, flow, -flow)
+    y = np.where(toward > 0.0, fall, 0.0)
+    depth = np.zeros(table.n_nodes, dtype=F64)
+    for at, z_end, node in (
+        (at_to, table.z_to, table.node_to),
+        (at_from, table.z_from, table.node_from),
+    ):
+        k = node[at]
+        level = z_end[at] + y[at]
+        staged = table.outfall[k] != OUTFALL_FREE
+        level = np.where(staged, np.maximum(level, levels[k]), level)
+        depth[k] = level - table.invert[k]
+    return np.maximum(depth, 0.0)
+
+
+def initial_state(
+    table: NetworkTable,
+    depth: NDArray[np.float64] | None = None,
+    stage: NDArray[np.float64] | None = None,
+    *,
+    g: float = GRAVITY_G,
+) -> NetworkState:
+    """Still conduits over nodes at ``depth`` (default empty)."""
+    flow = np.zeros(table.n_conduits, dtype=F64)
+    start = np.zeros(table.n_nodes, dtype=F64) if depth is None else np.asarray(depth, F64)
+    start = np.where(table.storage, np.minimum(start, table.full_depth), 0.0)
+    fall = fall_depth(table, flow, g=g)
+    start = start + outfall_depth(table, flow, fall, stage)
+    y_from, y_to = _end_depths(table, table.invert + start)
+    area_mid = conduit_section(table, 0.5 * (y_from + y_to))[0]
+    return NetworkState(node_volume(table, start), start, flow, area_mid, fall)
+
+
+def conduit_flow(
+    table: NetworkTable, state: NetworkState, dt: float, *, g: float = GRAVITY_G
+) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """Each conduit's new flow from its end nodes' heads, and its middle flow area.
+
+    SWMM's momentum equation: ``q = (q_old - dq2 + dq3 + dq4) / (1 + dq1 + dq5)`` with
+    friction ``dq1``, the head gradient ``dq2``, the two inertial terms ``dq3`` and
+    ``dq4`` (damped as the Froude number nears 1) and local losses ``dq5``. A head below
+    a conduit end's invert counts as the invert, so a free fall pulls no harder than the
+    conduit's slope. Flow from an end with no water is zero, a flap stops reverse flow,
+    and a conduit flowing downhill that is shallower upstream than downstream, or
+    supercritical upstream, carries at most its normal flow there.
+    """
+    head = table.invert + state.depth
+    y1, y2 = _end_depths(table, head)
+    h1 = np.maximum(head[table.node_from], table.z_from)
+    h2 = np.maximum(head[table.node_to], table.z_to)
+    # A free fall: the end the flow leaves by stands at the lower of the conduit's
+    # critical and normal depths when its node's water is below that end's invert.
+    q_old = state.flow
+    y_fall = state.fall
+    fall_to = (q_old > 0.0) & (y2 <= NETWORK_DRY_DEPTH_M)
+    fall_from = (q_old < 0.0) & (y1 <= NETWORK_DRY_DEPTH_M)
+    y2 = np.where(fall_to, y_fall, y2)
+    h2 = np.where(fall_to, table.z_to + y_fall, h2)
+    y1 = np.where(fall_from, y_fall, y1)
+    h1 = np.where(fall_from, table.z_from + y_fall, h1)
+    a1, t1, r1 = conduit_section(table, y1)
+    a2, t2, r2 = conduit_section(table, y2)
+    a_mid, t_mid, r_mid = conduit_section(table, 0.5 * (y1 + y2))
+    wet_mid = a_mid > _TINY_AREA
+    v = np.where(wet_mid, q_old / np.where(wet_mid, a_mid, 1.0), 0.0)
+    full = (y1 >= table.rise) & (y2 >= table.rise)
+    froude = np.abs(v) / np.maximum(_celerity(table, a_mid, t_mid, g), 1e-300)
+    sigma = np.clip((1.0 - froude) / (1.0 - NETWORK_DAMPING_FROUDE), 0.0, 1.0)
+    rho = np.where(~full & (q_old > 0.0) & (h1 >= h2), sigma, 1.0)
+    a_wtd = a1 + (a_mid - a1) * rho
+    r_wtd = r1 + (r_mid - r1) * rho
+    length = table.length
+    wet_r = r_wtd > 0.0
+    dq1 = np.where(
+        wet_r,
+        dt * g * table.manning_n**2 * np.abs(v) / np.where(wet_r, r_wtd, 1.0) ** (4.0 / 3.0),
+        0.0,
+    )
+    dq2 = dt * g * a_wtd * (h2 - h1) / length
+    dq3 = 2.0 * v * (a_mid - state.area_mid) * sigma
+    dq4 = dt * v * v * (a2 - a1) / length * sigma
+
+    def speed(area: NDArray[np.float64]) -> NDArray[np.float64]:
+        ok = area > _TINY_AREA
+        return np.where(ok, np.abs(q_old) / np.where(ok, area, 1.0), 0.0)
+
+    dq5 = dt / (2.0 * length) * (table.ke_in * speed(a1) + table.ke_out * speed(a2))
+    q = (q_old - dq2 + dq3 + dq4) / (1.0 + dq1 + dq5)
+
+    # No water at the end it would leave from.
+    dry = NETWORK_DRY_DEPTH_M
+    q = np.where(((q > 0.0) & (y1 <= dry)) | ((q < 0.0) & (y2 <= dry)), 0.0, q)
+    q = np.where(table.flap & (q < 0.0), 0.0, q)
+
+    # Normal flow limit, in whichever direction the conduit runs downhill.
+    forward = q > 0.0
+    up_y, dn_y = np.where(forward, y1, y2), np.where(forward, y2, y1)
+    up_a, up_t, up_r = (
+        np.where(forward, a1, a2),
+        np.where(forward, t1, t2),
+        np.where(forward, r1, r2),
+    )
+    drop = np.where(forward, table.z_from - table.z_to, table.z_to - table.z_from)
+    ok_up = up_a > _TINY_AREA
+    up_froude = np.where(
+        ok_up,
+        np.abs(q)
+        / np.where(ok_up, up_a, 1.0)
+        / np.maximum(_celerity(table, up_a, up_t, g), 1e-300),
+        0.0,
+    )
+    check = (
+        (drop > 0.0) & ~full & ((up_y < dn_y) | ((up_y > dry) & (dn_y > dry) & (up_froude >= 1.0)))
+    )
+    q_normal = (
+        up_a * up_r ** (2.0 / 3.0) * np.sqrt(np.maximum(drop, 0.0) / length) / table.manning_n
+    )
+    q = np.where(check, np.sign(q) * np.minimum(np.abs(q), q_normal), q)
+    return q, a_mid
+
+
+def network_step(
+    table: NetworkTable,
+    state: NetworkState,
+    dt: float,
+    lateral: NDArray[np.float64] | None = None,
+    stage: NDArray[np.float64] | None = None,
+    *,
+    g: float = GRAVITY_G,
+) -> tuple[NetworkState, StepVolumes]:
+    """One step of ``dt`` seconds with ``lateral`` inflow [m^3/s] per node.
+
+    Conduit flows come from the heads at the step's start; a storage node gives at most
+    ``NETWORK_HELD_FRACTION`` of its water and this step's lateral inflow, so a node
+    whose conduits would take more has all of them scaled down alike. Water above a
+    node's rim floods out of it. An outfall passes on whatever its conduit brings.
+    """
+    n = table.n_nodes
+    inflow = np.zeros(n, dtype=F64) if lateral is None else np.asarray(lateral, F64)
+    if np.any(inflow < 0.0):
+        raise ValueError("lateral inflow must not be negative")
+    q, a_mid = conduit_flow(table, state, dt, g=g)
+
+    # Scale the outflows of a node that would give more than it holds.
+    leaving_from = np.maximum(q, 0.0)
+    leaving_to = np.maximum(-q, 0.0)
+    leaving = np.bincount(table.node_from, weights=leaving_from, minlength=n) + np.bincount(
+        table.node_to, weights=leaving_to, minlength=n
+    )
+    allowed = NETWORK_HELD_FRACTION * (state.volume / dt + inflow)
+    over = table.storage & (leaving > allowed)
+    scale = np.where(over, allowed / np.where(over, leaving, 1.0), 1.0)
+    q = np.where(q > 0.0, q * scale[table.node_from], q * scale[table.node_to])
+
+    net = (
+        inflow
+        + np.bincount(table.node_to, weights=q, minlength=n)
+        - np.bincount(table.node_from, weights=q, minlength=n)
+    )
+    volume = np.where(table.storage, state.volume + dt * net, 0.0)
+    brim = node_volume(table, table.full_depth)
+    flooded = np.where(table.storage, np.maximum(volume - brim, 0.0), 0.0)
+    volume = volume - flooded
+    outfall = np.where(table.storage, 0.0, dt * net)
+    fall = fall_depth(table, q, g=g)
+    depth = node_depth(table, volume, state.depth) + outfall_depth(table, q, fall, stage)
+    new = NetworkState(volume, depth, q, a_mid, fall)
+    return new, StepVolumes(inflow * dt, flooded, outfall)
+
+
+def network_dt_bound(table: NetworkTable, state: NetworkState, *, g: float = GRAVITY_G) -> float:
+    """The longest step the network takes: ``NETWORK_CFL`` of the time a wave and the
+    flow take to cross the shortest-lived conduit. Infinite with no conduits."""
+    if table.n_conduits == 0:
+        return float("inf")
+    y1, y2 = _end_depths(table, table.invert + state.depth)
+    area, top, _ = conduit_section(table, 0.5 * (y1 + y2))
+    # An empty conduit still carries the first wave at the speed of a shallow film.
+    film = conduit_section(table, np.full_like(y1, NETWORK_DRY_DEPTH_M))
+    area = np.maximum(area, film[0])
+    top = np.where(area > film[0], top, film[1])
+    speed = np.abs(state.flow) / area + _celerity(table, area, top, g)
+    return float(NETWORK_CFL * np.min(table.length / speed))
+
+
+def empty_network() -> NetworkTable:
+    none_i = np.empty(0, dtype=np.int64)
+    none_f = np.empty(0, dtype=F64)
+    return NetworkTable(
+        node=none_i,
+        kind=none_i,
+        cell=none_i,
+        bed=none_f,
+        invert=none_f,
+        rim=none_f,
+        area=none_f,
+        inlet_perimeter=none_f,
+        inlet_area=none_f,
+        outfall=none_i,
+        stage=none_f,
+        conduit=none_i,
+        node_from=none_i,
+        node_to=none_i,
+        length=none_f,
+        shape=none_i,
+        rise=none_f,
+        width=none_f,
+        z_from=none_f,
+        z_to=none_f,
+        manning_n=none_f,
+        ke_in=none_f,
+        ke_out=none_f,
+        flap=np.empty(0, dtype=bool),
+    )
+
+
+__all__ = [
+    "CONDUITS_SUFFIX",
+    "NODES_SUFFIX",
+    "NODE_MANHOLE",
+    "NODE_OUTFALL",
+    "OUTFALL_CELL",
+    "OUTFALL_FREE",
+    "OUTFALL_STAGE",
+    "NetworkReport",
+    "NetworkState",
+    "NetworkTable",
+    "StepVolumes",
+    "conduit_flow",
+    "conduit_section",
+    "critical_depth",
+    "empty_network",
+    "fall_depth",
+    "initial_state",
+    "lengthened",
+    "network_dt_bound",
+    "network_sidecars",
+    "network_step",
+    "node_depth",
+    "node_surface",
+    "node_volume",
+    "normal_depth",
+    "outfall_depth",
+    "read_network",
+]
