@@ -50,6 +50,7 @@ from ..mesh.blocks import (
     cell_row_steps,
     edge_order_by_block,
     edge_workgroup_block_ranges,
+    fused_block_tables,
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
@@ -73,6 +74,7 @@ from ..network import (
 from ..tuning import (
     ACTIVE_BLOCK_CELLS,
     CFL_DEFAULT,
+    FUSED_SHARED_EDGES,
     LINK_HELD_FRACTION,
     LINK_LEVEL_FRACTION,
     LONG_CELL_EDGES,
@@ -408,6 +410,10 @@ class SWESolverGpuResidentBatch(SWESolver):
     # away. Read when a run is recorded; the low words persist across resumed
     # runs and are cleared by reset().
     compensated: bool = True
+    # One kernel per stage (FUSED_RESIDENT_GLSL) instead of the flux, long-cell and
+    # update passes, with the same results. Read when a run is recorded; deterministic
+    # first-order runs only.
+    fused: bool = True
     # Factor on every CFL bound. The host-driven backends reuse one dt for
     # cfl_interval steps and keep 0.8 for that; this backend recomputes the
     # bound every step from the wave speeds the flux assumed, so the CFL
@@ -578,6 +584,17 @@ class SWESolverGpuResidentBatch(SWESolver):
             _f32_bits(long_entries.ravel() if self._n_long else np.zeros(2, dtype=np.uint32))
         )
         self._long_extra = [self.t_long_start, self.t_long_flux, self.t_long_list]
+        own, xptr, xidx, slot, self._block_edges_max = fused_block_tables(
+            sorted_geom.edge_cellL,
+            sorted_cell_r,
+            cell_edges,
+            geom.cell_edge_ptr,
+            ACTIVE_BLOCK_CELLS,
+        )
+        self._fused_extra = [
+            self._mgr.tensor(_f32_bits(words if words.size else np.zeros(1, np.uint32)))
+            for words in (own, xptr, xidx, slot)
+        ]
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
         # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
         # cells at 31-33, wind and air pressure at 34.
@@ -635,6 +652,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     self.t_cell_row,
                     self.t_source_cap,
                     *self._long_extra,
+                    *self._fused_extra,
                 ]
             )
         ).eval()
@@ -688,6 +706,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             (False, True): spv["update_resident_comp"],
             (True, True): spv["update_resident_gather_comp"],
         }
+        self._fused_spv = {False: spv["fused_resident"], True: spv["fused_resident_comp"]}
         self._wg_c = wg_c
         self._build_update_algos()
         self._algo_long_gather = [
@@ -822,6 +841,21 @@ class SWESolverGpuResidentBatch(SWESolver):
     def _build_update_algos(self) -> None:
         # Rebuilt when track_clamp changes: it is baked into the push constants.
         self._update_track_clamp = self.track_clamp
+        self._algo_fused_stage = {
+            compensated: [
+                self._mgr.algorithm(
+                    [*self._active_tensors, self.t_open, *self._fused_extra],
+                    spv,
+                    workgroup=self._wg_c,
+                    spec_consts=[uint_as_float_bits(self._fused_shared_edges())],
+                    push_consts=_pc_update(
+                        self.N, 0.0, stage, self._g, self._dry_tol, self._cfl, self.track_clamp
+                    ),
+                )
+                for stage in (0, 1)
+            ]
+            for compensated, spv in self._fused_spv.items()
+        }
         self._algo_update_stage = {
             key: [
                 self._mgr.algorithm(
@@ -1303,11 +1337,25 @@ class SWESolverGpuResidentBatch(SWESolver):
         if self._labels is not None:
             self._labels.append(label)
 
+    def _fused_shared_edges(self) -> int:
+        return max(1, min(self._block_edges_max, FUSED_SHARED_EDGES))
+
+    def _uses_fused(self) -> bool:
+        return self.fused and self.deterministic and not self.muscl
+
     def _record_step(self, seq: kp.Sequence, use_source: bool) -> None:  # pyright: ignore[reportAttributeAccessIssue]
         flux = self._algo_flux_stage[self.deterministic]
         update = self._algo_update_stage[(self.deterministic, self.compensated)]
         rec = self._rec
+        fused = self._algo_fused_stage[self.compensated] if self._uses_fused() else None
         for stage in (0, 1):
+            if fused is not None:
+                rec(seq, kp.OpAlgoDispatch(fused[stage]), f"fused {stage}")
+                rec(seq, self._barrier_state, f"  barrier fused {stage}")
+                if self.n_open:
+                    rec(seq, kp.OpAlgoDispatch(self._algo_tally), f"open tally {stage}")
+                    rec(seq, self._barrier_tally, f"  barrier tally {stage}")
+                continue
             if self.muscl:
                 rec(seq, kp.OpAlgoDispatch(self._algo_gradient[stage]), f"gradient {stage}")
                 rec(seq, self._barrier_grad, f"  barrier gradient {stage}")

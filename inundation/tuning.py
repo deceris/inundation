@@ -60,6 +60,12 @@ ACTIVE_BLOCK_CELLS = 256
 # hundreds of edges; 8 measured best of 8, 16 and 32.
 LONG_CELL_EDGES = 8
 
+# Edges whose flux words the fused kernel keeps in shared memory per block
+# (FUSED_RESIDENT_GLSL); a block with more keeps the rest in global memory. 24 bytes
+# each: 682 is 16 KiB, so four 256-invocation workgroups share a 64 KiB multiprocessor,
+# and stays under the 32 KiB that Vulkan guarantees.
+FUSED_SHARED_EDGES = 682
+
 # Backends whose run() returns hu and hv snapshots. The others accept the flag
 # for interface compatibility but return depth only, so the workflow refuses it.
 MOMENTUM_SNAPSHOT_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})

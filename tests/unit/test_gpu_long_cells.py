@@ -72,9 +72,12 @@ def _solver(
     from inundation.vulkan.gpu_resident_batch import SWESolverGpuResidentBatch
 
     zeros = np.zeros(grid.N, dtype=np.float32)
-    return SWESolverGpuResidentBatch(
+    solver = SWESolverGpuResidentBatch(
         grid, spv, h0, zeros, zeros, np.full(grid.N, MANNING, np.float32), **kwargs
     )
+    # The fused kernel has no long-cell pass (test_gpu_fused.py covers it).
+    solver.fused = False
+    return solver
 
 
 def _east_half(grid: MeshGeometry, depth: float) -> NDArray[np.float32]:

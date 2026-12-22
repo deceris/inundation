@@ -47,6 +47,7 @@ from .flux import (
     ATMOSPHERE_GLSL,
     ATMOSPHERE_UPDATE_GLSL,
     EFT_GLSL,
+    FILM_DRAG_FN_GLSL,
     FILM_DRAG_GLSL,
     HLLC_GLSL,
     OPEN_BINDINGS,
@@ -145,6 +146,12 @@ _FLUX_GHOST_ATOMIC = """\
     if (hL < pc.dry_tol && hR < pc.dry_tol) return;
 """
 
+
+def _flux_ghost_gather(clear_if: str) -> str:
+    """The ghost state; a dry edge returns, clearing its binding-24 words where ``clear_if``."""
+    return _FLUX_GHOST_GATHER.replace("CLEAR_IF", clear_if)
+
+
 _FLUX_GHOST_GATHER = """\
     if (cR == -1) {
         hR  = hL;
@@ -161,7 +168,7 @@ _FLUX_GHOST_GATHER = """\
     // The gather update applies the same test and skips them, except on an
     // open edge, which clears its words here instead.
     if (hL < pc.dry_tol && hR < pc.dry_tol && !open_forced(cR)) {
-        if (cR < -1) {
+        if (CLEAR_IF) {
             for (uint w = 0u; w < EF_WORDS; ++w) { ef[EF_WORDS * eid + w] = 0.0; }
         }
         return;
@@ -275,6 +282,29 @@ _FLUX_BED_MUSCL = """\
 """
 
 
+# The corrector reads the predictor state, except in an inactive block: its
+# predictor state was not computed this step and is stale, and the full step
+# would have left it equal to the start-of-step state.
+_LOAD_STATE_GLSL = """\
+bool use_predictor(int c) {
+    return pc.stage > 0.5 && block_active(block_of(uint(c)));
+}
+
+void load_state(int c, out float h_, out float hu_, out float hv_) {
+    if (use_predictor(c)) {
+        h_  = h1[c];
+        hu_ = hu1[c];
+        hv_ = hv1[c];
+    } else {
+        h_  = h[c];
+        hu_ = hu[c];
+        hv_ = hv[c];
+    }
+}
+
+"""
+
+
 def _flux_resident(gather: bool, muscl: bool = False) -> str:
     return (
         "#version 450\n"
@@ -301,26 +331,8 @@ layout(push_constant) uniform PC {
         + ATMOSPHERE_GLSL
         + (OPEN_GHOST_GLSL if gather else "")
         + (_MUSCL_FACE_GLSL if muscl else "")
+        + _LOAD_STATE_GLSL
         + """\
-// The corrector reads the predictor state, except in an inactive block: its
-// predictor state was not computed this step and is stale, and the full step
-// would have left it equal to the start-of-step state.
-bool use_predictor(int c) {
-    return pc.stage > 0.5 && block_active(block_of(uint(c)));
-}
-
-void load_state(int c, out float h_, out float hu_, out float hv_) {
-    if (use_predictor(c)) {
-        h_  = h1[c];
-        hu_ = hu1[c];
-        hv_ = hv1[c];
-    } else {
-        h_  = h[c];
-        hu_ = hu[c];
-        hv_ = hv[c];
-    }
-}
-
 void main() {
     uint eid = gl_GlobalInvocationID.x;
     if (eid >= pc.num_edges) return;
@@ -334,6 +346,29 @@ void main() {
     }
     if (!live) return;
 
+"""
+        + _flux_edge(
+            gather,
+            muscl,
+            (_FLUX_ACCUM_GATHER if gather else _FLUX_ACCUM_ATOMIC)
+            + "\n"
+            + (_FLUX_CFL_GATHER if gather else _FLUX_CFL_ATOMIC),
+        )
+        + """\
+}
+
+"""
+    )
+
+
+def _flux_edge(gather: bool, muscl: bool, store: str, clear_if: str = "cR < -1") -> str:
+    """The flux of edge ``eid`` from its states; ``store`` writes it and its CFL term.
+
+    A dry edge returns before ``store``; on the gather path it zeroes its binding-24
+    words first where ``clear_if`` holds (an open edge, which the update reads anyway).
+    """
+    return (
+        """\
     int  cL   = ecL[eid];
     int  cR   = ecR[eid];
     float nx_ = enx[eid];
@@ -345,7 +380,7 @@ void main() {
 
     float hR, huR, hvR;
 """
-        + (_FLUX_GHOST_GATHER if gather else _FLUX_GHOST_ATOMIC)
+        + (_flux_ghost_gather(clear_if) if gather else _FLUX_GHOST_ATOMIC)
         + """
     float dzL = edz[2u * eid];
     float dzR = edz[2u * eid + 1u];
@@ -372,13 +407,7 @@ void main() {
         + (_FLUX_BED_MUSCL if muscl else _FLUX_BED_PLAIN)
         + """
 """
-        + (_FLUX_ACCUM_GATHER if gather else _FLUX_ACCUM_ATOMIC)
-        + "\n"
-        + (_FLUX_CFL_GATHER if gather else _FLUX_CFL_ATOMIC)
-        + """\
-}
-
-"""
+        + store
     )
 
 
@@ -708,6 +737,16 @@ void cell_main() {
     // One workgroup is one block.
     uint b = gl_WorkGroupID.x;
     if (!block_active(b)) return;
+"""
+        + _UPDATE_HEAD
+        + (_UPDATE_SUM_GATHER if gather else _UPDATE_SUM_ATOMIC)
+        + _update_tail(compensated)
+        + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
+    )
+
+
+# The update after the cell's guards: ``i`` and ``b`` are set and the block is active.
+_UPDATE_HEAD = """\
     // The predictor clears the block's mark; the corrector and sources set it
     // again. A marked block is always active next step, so every mark is
     // cleared before it can go stale.
@@ -731,8 +770,12 @@ void cell_main() {
     }
 
 """
-        + (_UPDATE_SUM_GATHER if gather else _UPDATE_SUM_ATOMIC)
-        + "\n"
+
+
+# The update once the sums sdh, sdhu, sdhv and lam are set.
+def _update_tail(compensated: bool) -> str:
+    return (
+        "\n"
         + (_UPDATE_DEPTH_COMP if compensated else _UPDATE_DEPTH_PLAIN)
         + """\
     float hu_new = hui - dti * sdhu;
@@ -795,7 +838,6 @@ void cell_main() {
 }
 
 """
-        + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
     )
 
 
@@ -803,6 +845,159 @@ UPDATE_RESIDENT_GLSL = _update_resident(gather=False)
 UPDATE_RESIDENT_GATHER_GLSL = _update_resident(gather=True)
 UPDATE_RESIDENT_COMP_GLSL = _update_resident(gather=False, compensated=True)
 UPDATE_RESIDENT_GATHER_COMP_GLSL = _update_resident(gather=True, compensated=True)
+
+# Block-fused flux and update (``fused`` on the solver), one workgroup per block. Its
+# invocations first compute the flux of every edge with a cell in the block into shared
+# memory: the block's own edges (left cell inside, a contiguous run of the sorted
+# edges from binding 36) and then its foreign ones (right cell inside, left cell in
+# another block; binding 37 per block into the edge list of binding 38). An edge
+# between two blocks is computed in each, from the same inputs, so to the same bits.
+# After a barrier each cell sums its row in the gather update's order (see _FUSED_SUM);
+# binding 39 holds each row entry's (slot in the block's list << 1) | is_right. Long
+# cells need no pass of their own. No workgroup's update writes state another
+# workgroup's flux reads in the same stage: the predictor writes h1, which the
+# predictor flux does not read, and the corrector writes h only in active blocks,
+# whose cells the corrector flux reads from h1. An open edge also writes its words to
+# binding 24, for the tally. Shared memory holds MAX_BLOCK_EDGES edges' words (a
+# specialization constant, FUSED_SHARED_EDGES); a longer list keeps the rest in
+# binding 24, so the array stays small enough for four workgroups per multiprocessor.
+_FUSED_STORE = """\
+    put(slot, eid, Fh * len, Fhu * len + SL_g * nx_ * len, Fhv * len + SL_g * ny_ * len,
+        Fhu * len + SR_g * nx_ * len, Fhv * len + SR_g * ny_ * len, Smax * len, cR < -1);
+"""
+
+# Every entry the gather update skips (a dry cell beside a wall or a dry neighbour, or
+# any entry of a cell with no live edge) is of an edge whose flux returned early, so its
+# words here are +0.0. A sum that starts at +0.0 never becomes -0.0, and adding +0.0
+# leaves any other float unchanged, so adding every entry gives the gather's bits.
+_FUSED_SUM = """\
+    float sdh = 0.0, sdhu = 0.0, sdhv = 0.0, lam = 0.0;
+    for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
+        uint s = cslot[k];
+        bool right = (s & 1u) != 0u;
+        uint sl = s >> 1;
+        float m, mx, my, c;
+        uint o = EF_WORDS * sl;
+        uint side = right ? 3u : 1u;
+        if (sl < MAX_BLOCK_EDGES) {
+            m = rec[o]; mx = rec[o + side]; my = rec[o + side + 1u]; c = rec[o + EF_CFL];
+        } else {
+            o = EF_WORDS * slot_edge(sl);
+            m = ef[o]; mx = ef[o + side]; my = ef[o + side + 1u]; c = ef[o + EF_CFL];
+        }
+        if (right) {
+            sdh  -= m;
+            sdhu -= mx;
+            sdhv -= my;
+        } else {
+            sdh  += m;
+            sdhu += mx;
+            sdhv += my;
+        }
+        if (pc.stage > 0.5) { lam += c; }
+    }
+"""
+
+
+def _fused_resident(compensated: bool) -> str:
+    return (
+        "#version 450\n\nlayout(local_size_x = 256) in;\n"
+        + "layout(constant_id = 0) const uint MAX_BLOCK_EDGES = 1u;\n\n"
+        + _BINDINGS
+        + _ACTIVE_BINDINGS
+        + _GATHER_BINDINGS
+        + (_COMP_BINDINGS if compensated else "")
+        + _ATMOSPHERE_BINDING_UPDATE
+        + """\
+layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
+layout(set=0, binding=35) buffer OPEN   { uint open_u[]; };
+layout(set=0, binding=36) buffer BEDGE  { uint bedge[]; };
+layout(set=0, binding=37) buffer XPTR   { uint xptr[]; };
+layout(set=0, binding=38) buffer XIDX   { uint xidx[]; };
+layout(set=0, binding=39) buffer CSLOT  { uint cslot[]; };
+
+layout(push_constant) uniform PC {
+    uint  num_cells;
+    float long_edges;
+    float g;
+    float dry_tol;
+    float cfl_number;
+    float stage;
+    float track_clamp;
+} pc;
+
+shared float rec[EF_WORDS * MAX_BLOCK_EDGES];
+
+"""
+        + HLLC_GLSL
+        + FILM_DRAG_FN_GLSL
+        + _RUN_CLOCK_GLSL
+        + ATMOSPHERE_GLSL
+        + OPEN_GHOST_GLSL
+        + (EFT_GLSL if compensated else "")
+        + _LOAD_STATE_GLSL
+        + _DT_REDUCE_DECL
+        + """
+uint blk_e0, blk_own, blk_x0;
+
+uint slot_edge(uint s) { return s < blk_own ? blk_e0 + s : xidx[blk_x0 + s - blk_own]; }
+
+void put(uint s, uint eid, float w0, float w1, float w2, float w3, float w4, float w5, bool open) {
+    if (s < MAX_BLOCK_EDGES) {
+        uint o = EF_WORDS * s;
+        rec[o] = w0; rec[o + 1u] = w1; rec[o + 2u] = w2;
+        rec[o + 3u] = w3; rec[o + 4u] = w4; rec[o + 5u] = w5;
+    }
+    if (s >= MAX_BLOCK_EDGES || open) {
+        uint o = EF_WORDS * eid;
+        ef[o] = w0; ef[o + 1u] = w1; ef[o + 2u] = w2;
+        ef[o + 3u] = w3; ef[o + 4u] = w4; ef[o + 5u] = w5;
+    }
+}
+
+void edge_flux(uint eid, uint slot) {
+    // A dry edge returns before its store and must leave zero words (see _FUSED_SUM).
+    // Binding-24 words are zeroed only on that return: an edge between two blocks
+    // is computed in both, and zeroing it up front could overwrite the other block's
+    // result before that block reads it.
+    if (slot < MAX_BLOCK_EDGES) {
+        for (uint w = 0u; w < EF_WORDS; ++w) { rec[EF_WORDS * slot + w] = 0.0; }
+    }
+"""
+        + _flux_edge(
+            gather=True,
+            muscl=False,
+            store=_FUSED_STORE,
+            clear_if="cR < -1 || slot >= MAX_BLOCK_EDGES",
+        )
+        + """\
+}
+
+void cell_main() {
+    uint b = gl_WorkGroupID.x;
+    // Uniform over the workgroup, so every invocation reaches the barriers or none.
+    if (dt_buf_u[0] == 0u || !block_active(b)) return;
+    blk_e0 = bedge[b];
+    blk_own = bedge[b + 1u] - blk_e0;
+    blk_x0 = xptr[b];
+    uint n_all = blk_own + xptr[b + 1u] - blk_x0;
+    for (uint s = gl_LocalInvocationID.x; s < n_all; s += 256u) {
+        edge_flux(slot_edge(s), s);
+    }
+    memoryBarrierBuffer();
+    barrier();
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.num_cells) return;
+"""
+        + _UPDATE_HEAD
+        + _FUSED_SUM
+        + _update_tail(compensated)
+        + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
+    )
+
+
+FUSED_RESIDENT_GLSL = _fused_resident(compensated=False)
+FUSED_RESIDENT_COMP_GLSL = _fused_resident(compensated=True)
 
 # One invocation per row entry of the long cells: the value the update's loop would add
 # for it, under the same tests on the same bits (the cell's mark, its own depth, the

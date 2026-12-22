@@ -45,9 +45,8 @@ _FILM_CONST_GLSL = f"const float FILM_DEPTHS = {FILM_DEPTHS};\n"
 # applies it so the stored momentum follows the velocity the flux sees; it is a
 # rate, so it does not depend on the tick size. The rate is the ratio the
 # desingularised velocity falls short by, over the film's gravity time scale.
-FILM_DRAG_GLSL = (
-    _FILM_CONST_GLSL
-    + """\
+# FILM_DRAG_FN_GLSL alone is for a kernel that has HLLC_GLSL, which declares FILM_DEPTHS.
+FILM_DRAG_FN_GLSL = """\
 float film_drag(float h_, float dt_) {
     float e_ = FILM_DEPTHS * pc.dry_tol;
     if (h_ >= e_) return 1.0;
@@ -56,7 +55,7 @@ float film_drag(float h_, float dt_) {
 }
 
 """
-)
+FILM_DRAG_GLSL = _FILM_CONST_GLSL + FILM_DRAG_FN_GLSL
 
 HLLC_GLSL = (
     _FILM_CONST_GLSL

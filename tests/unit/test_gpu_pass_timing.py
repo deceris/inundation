@@ -115,7 +115,7 @@ def test_timing_leaves_the_state_alone_and_names_every_pass(
     timing = cast("grb._PassTiming", timed.solver.pass_timing)
     assert timing.graphs > 0
     assert timing.steps == GRAPH_STEPS * timing.graphs
-    assert {"flux 0", "open tally 0", "update 1", "step control"} <= set(timing.labels)
+    assert {"fused 0", "open tally 0", "fused 1", "step control"} <= set(timing.labels)
     assert all(ticks >= 0 for ticks in timing.ticks.values())
     assert sum(timing.ticks.values()) > 0
     assert "[solver][timing]   open tally 0" in capsys.readouterr().out

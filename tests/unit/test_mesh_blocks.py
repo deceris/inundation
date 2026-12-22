@@ -22,6 +22,7 @@ from inundation.mesh.blocks import (
     dilate_blocks,
     edge_order_by_block,
     edge_workgroup_block_ranges,
+    fused_block_tables,
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
@@ -270,3 +271,31 @@ def test_source_cap_never_rounds_below_the_float64_values() -> None:
     below = np.maximum(0.0, -np.minimum.reduceat(row_dz.astype(np.float64), ptr[:-1]))
     assert (cap[:, 0].astype(np.float64) >= total).all()
     assert (cap[:, 1].astype(np.float64) >= below).all()
+
+
+@pytest.mark.parametrize("block_cells", [64, ACTIVE_BLOCK_CELLS])
+def test_fused_block_tables_slot_names_each_entrys_edge_in_its_block_list(
+    grid: MeshGeometry, block_cells: int
+) -> None:
+    order = edge_order_by_block(grid.edge_cellL, block_cells)
+    cell_l, cell_r = grid.edge_cellL[order], grid.edge_cellR[order]
+    cell_edges = remap_cell_edges(grid.cell_edge_idx_signed, order)
+
+    own, xptr, xidx, slot, max_edges = fused_block_tables(
+        cell_l, cell_r, cell_edges, grid.cell_edge_ptr, block_cells
+    )
+
+    lists = [
+        np.r_[np.arange(own[b], own[b + 1]), xidx[xptr[b] : xptr[b + 1]]]
+        for b in range(num_blocks(grid.N, block_cells))
+    ]
+    for b, edges in enumerate(lists):
+        in_block = (cell_l // block_cells == b) | ((cell_r // block_cells == b) & (cell_r >= 0))
+        touching = np.flatnonzero(in_block)
+        assert sorted(edges.tolist()) == touching.tolist()
+    assert max_edges == max(edges.size for edges in lists)
+    cell = np.repeat(np.arange(grid.N), np.diff(grid.cell_edge_ptr))
+    for k in range(cell_edges.size):
+        edges = lists[cell[k] // block_cells]
+        assert edges[slot[k] >> 1] == cell_edges[k] >> 1
+        assert slot[k] & 1 == cell_edges[k] & 1

@@ -123,6 +123,51 @@ def long_cell_rows(
     return entries, start
 
 
+def fused_block_tables(
+    edge_cell_l: NDArray[np.int32],
+    edge_cell_r: NDArray[np.int32],
+    cell_edges: NDArray[np.uint32],
+    cell_edge_ptr: NDArray[np.int32],
+    block_cells: int,
+) -> tuple[NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], NDArray[np.uint32], int]:
+    """What the block-fused kernel reads: each block's edges, and each row entry's slot.
+
+    A block's list is its own edges (left cell inside), then its foreign ones (right
+    cell inside, left cell in another block). Edges must be sorted by the block of their
+    left cell (see ``edge_order_by_block``), so the own edges are a run. Returns
+    ``(own, xptr, xidx, slot, max_edges)``: block ``b`` owns edges ``own[b]`` to
+    ``own[b + 1]``; ``xidx[xptr[b]:xptr[b + 1]]`` are its foreign edges; ``slot[k]`` is
+    ``(position of entry k's edge in its cell's block list << 1) | is_right`` for the
+    entries ``cell_edges`` of the per-cell CSR; ``max_edges`` is the longest list.
+    """
+    ptr = np.asarray(cell_edge_ptr, dtype=np.int64)
+    n_blocks = num_blocks(ptr.size - 1, block_cells)
+    block_l = np.asarray(edge_cell_l, dtype=np.int64) // block_cells
+    if block_l.size and np.any(np.diff(block_l) < 0):
+        raise ValueError("edges must be sorted by the block of their left cell")
+    own = np.searchsorted(block_l, np.arange(n_blocks + 1))
+    cell_r = np.asarray(edge_cell_r, dtype=np.int64)
+    block_r = np.where(cell_r >= 0, cell_r // block_cells, -1)
+    foreign = np.flatnonzero((block_r >= 0) & (block_r != block_l))
+    foreign = foreign[np.argsort(block_r[foreign], kind="stable")]
+    n_foreign = np.bincount(block_r[foreign], minlength=n_blocks)
+    xptr = np.r_[0, np.cumsum(n_foreign)]
+    position = np.zeros(block_l.size, dtype=np.int64)
+    position[foreign] = np.arange(foreign.size) - xptr[block_r[foreign]]
+    edge = (cell_edges >> 1).astype(np.int64)
+    right = (cell_edges & 1).astype(np.int64)
+    block = np.repeat(np.arange(ptr.size - 1), np.diff(ptr)) // block_cells
+    n_own = np.diff(own)
+    slot = np.where(block_l[edge] == block, edge - own[block], n_own[block] + position[edge])
+    return (
+        own.astype(np.uint32),
+        xptr.astype(np.uint32),
+        foreign.astype(np.uint32),
+        ((slot << 1) | right).astype(np.uint32),
+        int((n_own + n_foreign).max(initial=0)),
+    )
+
+
 def edge_workgroup_block_ranges(
     sorted_cell_l: NDArray[np.int32], workgroup: int, block_cells: int
 ) -> NDArray[np.uint32]:
