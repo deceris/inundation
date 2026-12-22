@@ -26,6 +26,7 @@ from .tuning import (
 
 if TYPE_CHECKING:
     import os
+    from collections.abc import Callable
 
     from numpy.typing import NDArray
 
@@ -308,7 +309,120 @@ def _outside_by(point: NDArray[np.float64], polygon: NDArray[np.float64]) -> flo
     return float(np.hypot(nearest[:, 0] - x, nearest[:, 1] - y).min())
 
 
-def _number(row: dict[str, str], column: str) -> float | None:
+class CellLookup:
+    """Solver cells by the mesh file's ``id`` column, by a point inside them, or both.
+
+    ``cell_ids`` is the ``id`` column in file row order and ``perm`` the file row of each
+    solver cell. A function in place of ``cell_ids`` is called on the first lookup by id,
+    so a file that names cells by point alone needs no ids. Shared by the readers of files
+    that name cells: links and the drainage network.
+    """
+
+    def __init__(
+        self,
+        cell_ids: NDArray[np.int64] | Callable[[], NDArray[np.int64]],
+        perm: NDArray[np.int32],
+        geom: MeshGeometry,
+        what: str,
+    ) -> None:
+        if perm.size != geom.N:
+            raise ValueError(
+                f"the cell order has {perm.size} rows for {geom.N} cells, so {what} cannot be "
+                "resolved"
+            )
+        self._what = what
+        self._load_ids = cell_ids if callable(cell_ids) else None
+        # The ids in rising order and the file row of each; None until they are loaded.
+        self._ids: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None
+        if not callable(cell_ids):
+            self._ids = self._sorted(cell_ids, geom.N)
+        self._solver_of_row = np.empty(geom.N, dtype=np.int64)
+        self._solver_of_row[perm] = np.arange(geom.N)
+        self._geom = geom
+        self._origin = np.asarray(geom.origin, dtype=F64)
+        extent = float(np.abs(geom.cell_bbox).max(initial=1.0))
+        self.tolerance = LINK_POINT_TOLERANCE_M + 4.0 * _FLOAT32_EPS * extent
+        # Built on the first lookup by point: cells by the left edge of their box.
+        self._x_order: NDArray[np.int64] | None = None
+        self._x_sorted: NDArray[np.float64] = np.empty(0, dtype=F64)
+        self._widest = 0.0
+
+    def _sorted(
+        self, cell_ids: NDArray[np.int64], n: int
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        if cell_ids.size != n:
+            raise ValueError(
+                f"the mesh has {cell_ids.size} ids for {n} cells, so {self._what} cannot be "
+                "resolved"
+            )
+        rows = np.argsort(cell_ids, kind="stable")
+        ids = cell_ids[rows]
+        if np.any(ids[1:] == ids[:-1]):
+            raise ValueError(
+                f"the mesh's id column repeats a value, so {self._what} cannot be resolved"
+            )
+        return ids, rows
+
+    def outside_by(self, cell: int, x: float, y: float) -> float:
+        """How far a world point lies outside a solver cell [m]; zero inside it."""
+        geom = self._geom
+        start, end = int(geom.cell_vertex_ptr[cell]), int(geom.cell_vertex_ptr[cell + 1])
+        polygon = np.asarray(geom.cell_vertices[start:end], dtype=F64)
+        return _outside_by(np.array([x, y]) - self._origin, polygon)
+
+    def by_id(self, cell_id: float) -> int:
+        if self._ids is None:
+            if self._load_ids is None:
+                raise RuntimeError("no ids and nothing to load them with")
+            self._ids = self._sorted(self._load_ids(), self._geom.N)
+        ids, rows = self._ids
+        at = int(np.searchsorted(ids, int(cell_id)))
+        if at >= ids.size or int(ids[at]) != int(cell_id):
+            raise ValueError(f"id {int(cell_id)} is not in the mesh's id column")
+        return int(self._solver_of_row[rows[at]])
+
+    def by_point(self, x: float, y: float) -> int:
+        """The cell a world point lies in, within the tolerance; the lowest cell on a tie."""
+        if self._x_order is None:
+            box = self._geom.cell_bbox.astype(F64)
+            self._x_order = np.argsort(box[:, 0], kind="stable")
+            self._x_sorted = box[self._x_order, 0]
+            self._widest = float((box[:, 1] - box[:, 0]).max(initial=0.0))
+        px, py = x - float(self._origin[0]), y - float(self._origin[1])
+        tol = self.tolerance
+        lo = int(np.searchsorted(self._x_sorted, px - self._widest - tol, side="left"))
+        hi = int(np.searchsorted(self._x_sorted, px + tol, side="right"))
+        near = self._x_order[lo:hi]
+        box = self._geom.cell_bbox[near].astype(F64)
+        hit = (
+            (box[:, 0] - tol <= px)
+            & (px <= box[:, 1] + tol)
+            & (box[:, 2] - tol <= py)
+            & (py <= box[:, 3] + tol)
+        )
+        for cell in np.sort(near[hit]):
+            if self.outside_by(int(cell), x, y) <= tol:
+                return int(cell)
+        raise ValueError(f"point ({x}, {y}) is in no cell of the mesh")
+
+    def cell(self, cell_id: float | None, x: float | None, y: float | None) -> int:
+        """By id when there is one, checked against the point when there is one too."""
+        if cell_id is None:
+            if x is None or y is None:
+                raise ValueError("no id and no point")
+            return self.by_point(x, y)
+        cell = self.by_id(cell_id)
+        if x is not None and y is not None:
+            outside = self.outside_by(cell, x, y)
+            if outside > self.tolerance:
+                raise ValueError(
+                    f"point ({x}, {y}) lies {outside:.3f} m outside cell id {int(cell_id)}"
+                )
+        return cell
+
+
+def row_number(row: dict[str, str], column: str) -> float | None:
+    """A row's number in ``column``, ``None`` when empty; ``ValueError`` when not a finite one."""
     text = (row.get(column) or "").strip()
     if not text:
         return None
@@ -342,37 +456,19 @@ def read_links(
     cannot be run; rows with low cover are skipped unless ``run_low_cover``.
     """
     rows = read_link_rows(path)
-    if cell_ids.size != geom.N or perm.size != geom.N:
-        raise ValueError(
-            f"the mesh has {cell_ids.size} ids for {geom.N} cells, so links cannot be resolved"
-        )
-    by_id = np.argsort(cell_ids, kind="stable")
-    sorted_ids = cell_ids[by_id]
-    if np.any(sorted_ids[1:] == sorted_ids[:-1]):
-        raise ValueError("the mesh's id column repeats a value, so links cannot be resolved")
-    solver_of_row = np.empty(geom.N, dtype=np.int64)
-    solver_of_row[perm] = np.arange(geom.N)
-    origin = np.asarray(geom.origin, dtype=F64)
-    extent = float(np.abs(geom.cell_bbox).max(initial=1.0))
-    tolerance = LINK_POINT_TOLERANCE_M + 4.0 * _FLOAT32_EPS * extent
+    lookup = CellLookup(cell_ids, perm, geom, "links")
 
     def cell_of(row: dict[str, str], side: str) -> int:
-        cell_id = _number(row, f"{side}_id")
-        x, y = _number(row, f"{side}_x"), _number(row, f"{side}_y")
+        cell_id = row_number(row, f"{side}_id")
+        x, y = row_number(row, f"{side}_x"), row_number(row, f"{side}_y")
         if cell_id is None or x is None or y is None:
             raise ValueError(f"{side} has no id or no point")
-        at = int(np.searchsorted(sorted_ids, int(cell_id)))
-        if at >= sorted_ids.size or int(sorted_ids[at]) != int(cell_id):
-            raise ValueError(f"{side}_id {int(cell_id)} is not in the mesh's id column")
-        cell = int(solver_of_row[by_id[at]])
-        start, end = int(geom.cell_vertex_ptr[cell]), int(geom.cell_vertex_ptr[cell + 1])
-        polygon = np.asarray(geom.cell_vertices[start:end], dtype=F64)
-        outside = _outside_by(np.array([x, y]) - origin, polygon)
-        if outside > tolerance:
+        try:
+            return lookup.cell(cell_id, x, y)
+        except ValueError as exc:
             raise ValueError(
-                f"{side} point ({x}, {y}) lies {outside:.3f} m outside cell id {int(cell_id)}"
-            )
-        return cell
+                f"{side}_{exc}" if str(exc).startswith("id ") else f"{side} {exc}"
+            ) from exc
 
     kept: list[dict[str, float]] = []
     low_cover = default_n = default_ke = bed_inverts = raised = 0
@@ -380,7 +476,7 @@ def read_links(
     for row in rows:
         name = f"link {row.get('link', '?')} (source_id {row.get('source_id', '?')})"
         try:
-            link = _number(row, "link")
+            link = row_number(row, "link")
             if link is None or int(link) <= last_link:
                 raise ValueError("link numbers must rise down the file: they are the sum order")
             last_link = int(link)
@@ -390,13 +486,13 @@ def read_links(
             cell_in, cell_out = cell_of(row, "inlet"), cell_of(row, "outlet")
             if cell_in == cell_out:
                 raise ValueError("both ends are in one cell")
-            cover = _number(row, "cover_m")
+            cover = row_number(row, "cover_m")
             if cover is not None and cover < LINK_MIN_COVER_M:
                 low_cover += 1
                 if not run_low_cover:
                     continue
-            diameter = _number(row, "diameter_m")
-            width, height = _number(row, "width_m"), _number(row, "height_m")
+            diameter = row_number(row, "diameter_m")
+            width, height = row_number(row, "width_m"), row_number(row, "height_m")
             shape_name = (row.get("shape") or "").strip()
             if shape_name not in ("", "circular", "box"):
                 raise ValueError(f"shape {shape_name!r} is not 'circular' or 'box'")
@@ -408,12 +504,12 @@ def read_links(
                 raise ValueError(
                     "no size: a circular link needs diameter_m, a box width_m and height_m"
                 )
-            barrels = _number(row, "barrels")
+            barrels = row_number(row, "barrels")
             barrels = 1.0 if barrels is None else barrels
-            length = _number(row, "length_m")
+            length = row_number(row, "length_m")
             if length is None:
                 raise ValueError("no length_m")
-            manning_n, ke = _number(row, "manning_n"), _number(row, "ke")
+            manning_n, ke = row_number(row, "manning_n"), row_number(row, "ke")
             default_n += manning_n is None
             default_ke += ke is None
             manning_n = LINK_MANNING_N_DEFAULT if manning_n is None else manning_n
@@ -427,11 +523,11 @@ def read_links(
             inverts: list[float] = []
             for side, cell in (("in", cell_in), ("out", cell_out)):
                 bed = float(geom.zb[cell])
-                declared = _number(row, f"invert_{side}")
+                declared = row_number(row, f"invert_{side}")
                 bed_inverts += declared is None
                 raised += declared is not None and declared < bed
                 inverts.append(bed if declared is None else max(declared, bed))
-            source_id = _number(row, "source_id")
+            source_id = row_number(row, "source_id")
             kept.append(
                 {
                     "link": link,
@@ -498,6 +594,7 @@ __all__ = [
     "LINK_WORDS",
     "SHAPE_BOX",
     "SHAPE_CIRCULAR",
+    "CellLookup",
     "LinkEnds",
     "LinkReport",
     "LinkTable",
@@ -509,5 +606,6 @@ __all__ = [
     "rating",
     "read_link_rows",
     "read_links",
+    "row_number",
     "section",
 ]

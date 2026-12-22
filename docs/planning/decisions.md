@@ -450,3 +450,56 @@ to 2.04 times less wall time, with depths within 0.1 mm RMS of before. The bound
 loop now costs more per step. A bound with no loop, from the depth a source adds in a
 step, was worked out and left for a later effort. Design and results:
 [`48-source-dt-bound/`](../implementation/48-source-dt-bound/results.md).
+
+## The drainage network carries node volumes, steps once per solver step, and keeps a constant slot
+
+The in-house network (effort 49) follows SWMM's node-link dynamic wave, with three
+departures. Each node carries its volume, and its depth follows through its storage, so
+the network's volume closes exactly. SWMM carries depths and reports a continuity error.
+Each solver step updates the conduits once, explicitly from the heads at its start, under a
+wave-speed bound. SWMM instead iterates each 0.5 to 1 s step to convergence, which on the
+GPU would cost a sync or a fixed number of extra passes. The Preissmann slot is a
+constant 1 % of the width, not Sjöberg's, which narrows with the head and lets the area
+fall as depth rises. On five test networks the peaks match SWMM to about 1 % and the
+hydrographs to 2 % to 8 %. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md).
+
+## The drainage network's dt bound only shortens the surface's step
+
+The network's kernels write their dt bound to a slot of their own, which the step control
+applies after the surface's CFL bound and after the dry fallback. Folded into the
+surface's minimum, a dry mesh with a wet network would have run at the network's
+bound, many times `dt_init`, because the step control reads any bound under the sentinel
+as wet cells. The first step of a run still comes before any network bound, as for the
+links. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-2-kernels).
+
+## Street water enters the network through inlets and leaves it only over the rim
+
+In the drainage network's street exchange (effort 49), an inlet takes water from its
+cell as the smaller of a weir and a drowned orifice, and water reaches the street only
+by flooding over a node's rim, in the same step. A node's head never passes its rim, so
+no flow runs back through an inlet, and the plan's level-fraction cap is dropped. A full
+node under a deep street takes what its pipes carry and floods the rest back, and the
+tally keeps the net per step. A cell outfall has its cell to itself. The step runs five
+network kernels, not seven, because dispatches are what cost the time on the M1: +9.5 %
+per step on Kłodzko with 3,026 manholes with inlets, against +12.4 % for seven. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-3-street-exchange).
+
+## A drowned manhole stands at the street's level, not at its rim
+
+This replaces the rule above that a node's head never passes its rim. That rule made a
+still lake over manholes of different rims circulate, and pushed water from a lower
+street to a higher one, which rules it out for flood runs. A node now floods above its
+rim or the street's level over it, whichever is higher, and a step moves at most the
+volume that brings the two levels together. Water still leaves a node only over its rim,
+and never through the inlet's rating.
+
+Three smaller decisions came with it. Upstream weighting follows the flow, whichever way
+a conduit is drawn; SWMM turns conduits downhill instead. The workflow lengthens conduits
+that would limit the step to under 0.2 s when full. The network bounds a run's first step
+too, which replaces the exception noted when its bound got its own slot.
+
+The cost is about +11 % per step on the M1 over 12 paired runs, not the +9.5 % given
+above from two. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#review-fixes).

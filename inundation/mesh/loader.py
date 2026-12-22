@@ -96,7 +96,7 @@ def load_mesh_ids(path: str) -> NDArray[np.int64]:
         import pyarrow.parquet as pq
 
         if "id" not in pq.read_schema(path).names:
-            raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+            raise ValueError(f"Mesh file '{path}' has no 'id' column, so its cells have no ids")
         table = pq.read_table(path, columns=["id", "geometry"])
         not_null = ~table.column("geometry").is_null().to_numpy(zero_copy_only=False)
         values = table.column("id").to_numpy(zero_copy_only=False)[not_null]
@@ -105,10 +105,10 @@ def load_mesh_ids(path: str) -> NDArray[np.int64]:
 
         gdf = gpd.read_file(path)
         if "id" not in gdf.columns:
-            raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+            raise ValueError(f"Mesh file '{path}' has no 'id' column, so its cells have no ids")
         values = gdf.loc[gdf.geometry.notna(), "id"].to_numpy()
     else:
-        raise ValueError(f"Mesh file '{path}' has no 'id' column, so links cannot name cells")
+        raise ValueError(f"Mesh file '{path}' has no 'id' column, so its cells have no ids")
     ids = np.asarray(values, dtype=np.float64)
     if not np.isfinite(ids).all() or not np.equal(ids, np.floor(ids)).all():
         raise ValueError(f"Mesh file '{path}' has an 'id' that is not a whole number")

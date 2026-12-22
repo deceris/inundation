@@ -42,7 +42,7 @@ repeated runs are bit-identical. The remaining atomics (``atomicMin`` for dt,
 block flag stores) do not depend on order.
 """
 
-from ...tuning import LINK_ORIFICE_CH, LINK_WEIR_CB
+from ...tuning import LINK_ORIFICE_CH, LINK_WEIR_CB, NETWORK_INLET_ORIFICE, NETWORK_INLET_WEIR
 from .flux import (
     ATMOSPHERE_GLSL,
     ATMOSPHERE_UPDATE_GLSL,
@@ -1210,8 +1210,9 @@ float link_f(uint k, uint w) { return uintBitsToFloat(links_u[LINK_WORDS * k + w
 """
 )
 
-_LINK_RATING_GLSL = """\
-// Flow area, surface width and hydraulic radius of a barrel at a depth up to its rise.
+# Flow area, surface width and hydraulic radius of a circular or box barrel at a depth
+# up to its rise: ``links.section`` in float32. Shared by the links and the network.
+_SECTION_GLSL = """\
 void section(bool box, float rise, float width, float depth,
              out float A, out float T, out float R) {
     float y = clamp(depth, 0.0, rise);
@@ -1228,6 +1229,9 @@ void section(bool box, float rise, float width, float depth,
     }
 }
 
+"""
+
+_LINK_RATING_GLSL = """\
 // Discharge from the upstream end, all barrels: the smaller of inlet control (critical
 // flow at the entrance, then a drowned orifice) and outlet control (entrance loss,
 // friction and velocity head of the barrel at the depth that flows).
@@ -1421,9 +1425,646 @@ void main() {
 _LINK_HEAD = _LINK_PRELUDE.replace("__WEIR_CB__", repr(LINK_WEIR_CB)).replace(
     "__ORIFICE_CH__", repr(LINK_ORIFICE_CH)
 )
-LINK_FLOW_GLSL = _LINK_HEAD + _LINK_RATING_GLSL + _LINK_FLOW_MAIN
+LINK_FLOW_GLSL = _LINK_HEAD + _SECTION_GLSL + _LINK_RATING_GLSL + _LINK_FLOW_MAIN
 LINK_GATHER_GLSL = _LINK_HEAD + EFT_GLSL + _LINK_GATHER_MAIN
 LINK_BOUND_GLSL = _LINK_HEAD + _LINK_BOUND_MAIN
+
+# Drainage network: manholes, conduits and outfalls under the mesh, see
+# ``docs/implementation/49-drainage-network/plan.md`` and ``inundation/network.py``,
+# whose ``network_step`` with a ``Street`` is this arithmetic in float64. Five kernels
+# after the links. Bindings: 0-18 shared; 19 the network's static words (conduits,
+# nodes, each node's conduit ends, the cells nodes share water with and each one's
+# nodes, at the offsets the push constants give); 20-23 the active set; 24 the
+# compensated low word of the depth; 25-26 each cell's edges; 27 each conduit's flow,
+# middle area, free-fall depth and this step's flow before the nodes scale it; 28 each
+# node's volume (hi, lo) and depth; 29 each node's outflow scale this step; 30 each
+# node's lateral inflow; 31 the tally; 32 each node's exchange this step (what its inlet
+# asks of its street, then the net onto it); 33 which of the cells gained water.
+#
+# Heights are relative to a conduit's ``from`` node's invert, a node's own invert or its
+# cell's bed, so no level is formed from an invert near 200 m. Each kernel reads what
+# the one before wrote and writes only its own conduit's, node's or cell's words, and
+# every sum runs in a fixed order: repeat runs are bit-identical. The volume moved
+# through a conduit is formed once per end from the same words, so its two nodes change
+# by the same float, and a node and its cell change by the same float too.
+_NETWORK_PRELUDE = (
+    """\
+#version 450
+
+layout(local_size_x = 256) in;
+
+"""
+    + _BINDINGS
+    + _ACTIVE_BINDINGS
+    + """\
+layout(set=0, binding=19) buffer NWORDS { uint  nw_u[];   };
+layout(set=0, binding=24) buffer HLO    { float h_lo[];   };
+layout(set=0, binding=25) buffer CPTR   { uint  cptr[];   };
+layout(set=0, binding=26) buffer CIDX   { uint  cidx[];   };
+layout(set=0, binding=27) buffer NQ     { float nq[];     };
+layout(set=0, binding=28) buffer NV     { float nv[];     };
+layout(set=0, binding=29) buffer NSCALE { float nscale[]; };
+layout(set=0, binding=30) buffer NLAT   { float nlat[];   };
+layout(set=0, binding=31) buffer NTALLY { float ntally[]; };
+layout(set=0, binding=32) buffer NEX    { float nex[];    };
+layout(set=0, binding=33) buffer NGAIN  { uint  ngain[];  };
+
+layout(push_constant) uniform PC {
+    uint  num_conduits;
+    uint  num_nodes;
+    uint  num_cells;
+    uint  off_nodes;
+    uint  off_ptr;
+    uint  off_ent;
+    uint  off_cell;
+    uint  off_cptr;
+    uint  off_cent;
+    float g;
+    float dry;
+    float held_fraction;
+    float cfl_number;
+    float damping_froude;
+    float dry_tol;
+    float compensate;
+    float surface_cfl;
+    float flooding;
+    float start_s;
+} pc;
+
+// Static words per conduit, from offset 0: from node, to node, flags (1 box, 2 flap),
+// then rise, width, length, g n^2, ke_in, ke_out, the two ends' offsets above their
+// nodes' inverts, the to node's invert above the from node's, slope from to to, slot
+// width, n, and the depth up to which its conveyance rises.
+const uint NC_WORDS = 16u;
+const uint NC_BOX = 1u;
+const uint NC_FLAP = 2u;
+// Static words per node: flags (1 outfall, 2 staged, 4 cell outfall, 8 street inlet),
+// shaft area, full depth, the volume it holds at its rim, its stage above its invert (a
+// cell outfall: its cell's bed above its invert), the cell it shares water with (an
+// index into the cell list; none for a free or stage outfall), its invert above its
+// cell's bed, the inlet's perimeter and area, and its mesh cell.
+const uint NN_WORDS = 10u;
+const uint NN_OUTFALL = 1u;
+const uint NN_STAGED = 2u;
+const uint NN_CELL = 4u;
+const uint NN_OPEN = 8u;
+const uint NQ_WORDS = 4u;
+const uint NV_WORDS = 3u;
+// Tally per node: lateral inflow, returned onto the street, out through the outfall,
+// taken from the street and seconds spent flooding, each (hi, lo), then the largest
+// depth and when it first flooded (negative: never). After the nodes' words, each
+// conduit's largest flow and fill.
+const uint NT_WORDS = 12u;
+const uint NT_PEAK = 10u;
+const uint NT_FIRST = 11u;
+const uint NP_WORDS = 2u;
+const float INLET_WEIR = __INLET_WEIR__;
+const float INLET_ORIFICE = __INLET_ORIFICE__;
+const float TINY_AREA = 1e-12;
+const uint BISECTIONS = 24u;
+const uint DEPTH_ITERATIONS = 40u;
+const float VOLUME_RTOL = 4e-7;
+
+"""
+)
+
+_NETWORK_HELPERS_GLSL = """\
+uint  nc_w(uint c, uint w) { return nw_u[NC_WORDS * c + w]; }
+float nc_f(uint c, uint w) { return uintBitsToFloat(nw_u[NC_WORDS * c + w]); }
+uint  nn_w(uint k, uint w) { return nw_u[pc.off_nodes + NN_WORDS * k + w]; }
+float nn_f(uint k, uint w) { return uintBitsToFloat(nw_u[pc.off_nodes + NN_WORDS * k + w]); }
+uint  nptr(uint k) { return nw_u[pc.off_ptr + k]; }
+uint  nent(uint p) { return nw_u[pc.off_ent + p]; }
+uint  ncell(uint e) { return nw_u[pc.off_cell + e]; }
+uint  ncptr(uint e) { return nw_u[pc.off_cptr + e]; }
+uint  ncent(uint p) { return nw_u[pc.off_cent + p]; }
+bool  is_box(uint c) { return (nc_w(c, 2u) & NC_BOX) != 0u; }
+
+// Section with a slot above the crown: the area grows by the slot's width, the
+// surface width is the slot's, the radius the full conduit's.
+void conduit_section(uint c, float depth, out float A, out float T, out float R) {
+    float y = max(depth, 0.0);
+    float rise = nc_f(c, 3u);
+    section(is_box(c), rise, nc_f(c, 4u), y, A, T, R);
+    float over = max(y - rise, 0.0);
+    A += nc_f(c, 13u) * over;
+    if (over > 0.0) T = nc_f(c, 13u);
+}
+
+float celerity(uint c, float A, float T) {
+    return sqrt(pc.g * max(A, 0.0) / max(T, nc_f(c, 13u)));
+}
+
+void add_pair(inout float hi, inout float lo, float x) {
+    float s, e, h, l;
+    two_sum(hi, x, s, e);
+    e += lo;
+    two_sum(s, e, h, l);
+    hi = h;
+    lo = l;
+}
+
+"""
+
+_NETWORK_DEPTHS_GLSL = """\
+// Depth at which a conduit carries |q| at a Froude number of 1, at most its rise.
+float critical_depth(uint c, float q) {
+    if (q == 0.0) return 0.0;
+    bool box = is_box(c);
+    float rise = nc_f(c, 3u);
+    float width = nc_f(c, 4u);
+    float target = q * q / pc.g;
+    float lo = 0.0;
+    float hi = rise;
+    for (uint i = 0u; i < BISECTIONS; ++i) {
+        float mid = 0.5 * (lo + hi);
+        float A, T, R;
+        section(box, rise, width, mid, A, T, R);
+        if (A * A * A >= target * T) hi = mid; else lo = mid;
+    }
+    return hi;
+}
+
+// Depth at which a conduit carries |q| in uniform flow down a slope; its rise where
+// that is more than it can carry or the slope is not downhill.
+float normal_depth(uint c, float q, float slope) {
+    if (q == 0.0) return (slope > 0.0) ? 0.0 : nc_f(c, 3u);
+    bool box = is_box(c);
+    float rise = nc_f(c, 3u);
+    float width = nc_f(c, 4u);
+    float cap = nc_f(c, 15u);
+    if (!(slope > 0.0)) return rise;
+    float target = abs(q) * nc_f(c, 14u) / sqrt(slope);
+    float A, T, R;
+    section(box, rise, width, cap, A, T, R);
+    if (A * pow(R, 2.0 / 3.0) <= target) return rise;
+    float lo = 0.0;
+    float hi = cap;
+    for (uint i = 0u; i < BISECTIONS; ++i) {
+        float mid = 0.5 * (lo + hi);
+        section(box, rise, width, mid, A, T, R);
+        if (A * pow(R, 2.0 / 3.0) >= target) hi = mid; else lo = mid;
+    }
+    return hi;
+}
+
+// Where the flow falls freely out of the end it leaves by: the lower of its critical
+// and normal depths down the conduit in the flow's direction.
+float fall_depth(uint c, float q) {
+    float slope = nc_f(c, 12u);
+    return min(critical_depth(c, q), normal_depth(c, q, (q >= 0.0) ? slope : -slope));
+}
+
+"""
+
+# One thread per conduit: SWMM's momentum equation from the node depths the last step
+# left, as ``network.conduit_flow``. The flow goes to word 3, before any node scales it;
+# word 0 keeps the last step's until the settle kernel.
+_NETWORK_CONDUIT_MAIN = """\
+void main() {
+    uint c = gl_GlobalInvocationID.x;
+    if (c >= pc.num_conduits) return;
+    if (dt_buf_u[0] == 0u) return;
+    float dt = uintBitsToFloat(dt_buf_u[0]);
+    uint a = nc_w(c, 0u);
+    uint b = nc_w(c, 1u);
+    float rise = nc_f(c, 3u);
+    float L = nc_f(c, 5u);
+    float z1 = nc_f(c, 9u);
+    float z2 = nc_f(c, 11u) + nc_f(c, 10u);
+    float H1 = nv[NV_WORDS * a + 2u];
+    float H2 = nc_f(c, 11u) + nv[NV_WORDS * b + 2u];
+    float y1 = max(H1 - z1, 0.0);
+    float y2 = max(H2 - z2, 0.0);
+    float h1 = max(H1, z1);
+    float h2 = max(H2, z2);
+    float q_old = nq[NQ_WORDS * c];
+    float fall = nq[NQ_WORDS * c + 2u];
+    if (q_old > 0.0 && y2 <= pc.dry) { y2 = fall; h2 = z2 + fall; }
+    if (q_old < 0.0 && y1 <= pc.dry) { y1 = fall; h1 = z1 + fall; }
+
+    float a1, t1, r1, a2, t2, r2, am, tm, rm;
+    conduit_section(c, y1, a1, t1, r1);
+    conduit_section(c, y2, a2, t2, r2);
+    conduit_section(c, 0.5 * (y1 + y2), am, tm, rm);
+    float v = (am > TINY_AREA) ? q_old / am : 0.0;
+    bool full = y1 >= rise && y2 >= rise;
+    float froude = abs(v) / max(celerity(c, am, tm), 1e-30);
+    float sigma = clamp((1.0 - froude) / (1.0 - pc.damping_froude), 0.0, 1.0);
+    bool down_head = (q_old > 0.0 && h1 >= h2) || (q_old < 0.0 && h2 >= h1);
+    float rho = (!full && down_head) ? sigma : 1.0;
+    float a_up = (q_old < 0.0) ? a2 : a1;
+    float r_up = (q_old < 0.0) ? r2 : r1;
+    float aw = a_up + (am - a_up) * rho;
+    float rw = r_up + (rm - r_up) * rho;
+    float dq1 = (rw > 0.0) ? dt * nc_f(c, 6u) * abs(v) / pow(rw, 4.0 / 3.0) : 0.0;
+    float dq2 = dt * pc.g * aw * (h2 - h1) / L;
+    float dq3 = 2.0 * v * (am - nq[NQ_WORDS * c + 1u]) * sigma;
+    float dq4 = dt * v * v * (a2 - a1) / L * sigma;
+    float s1 = (a1 > TINY_AREA) ? abs(q_old) / a1 : 0.0;
+    float s2 = (a2 > TINY_AREA) ? abs(q_old) / a2 : 0.0;
+    float dq5 = dt / (2.0 * L) * (nc_f(c, 7u) * s1 + nc_f(c, 8u) * s2);
+    float q = (q_old - dq2 + dq3 + dq4) / (1.0 + dq1 + dq5);
+
+    if ((q > 0.0 && y1 <= pc.dry) || (q < 0.0 && y2 <= pc.dry)) q = 0.0;
+    if ((nc_w(c, 2u) & NC_FLAP) != 0u && q < 0.0) q = 0.0;
+
+    // Normal flow limit, in whichever direction the conduit runs downhill.
+    bool fwd = q > 0.0;
+    float up_y = fwd ? y1 : y2;
+    float dn_y = fwd ? y2 : y1;
+    float up_a = fwd ? a1 : a2;
+    float up_t = fwd ? t1 : t2;
+    float up_r = fwd ? r1 : r2;
+    float down = fwd ? nc_f(c, 12u) : -nc_f(c, 12u);
+    float up_froude = (up_a > TINY_AREA)
+        ? abs(q) / up_a / max(celerity(c, up_a, up_t), 1e-30) : 0.0;
+    bool check = down > 0.0 && !full
+        && (up_y < dn_y || (up_y > pc.dry && dn_y > pc.dry && up_froude >= 1.0));
+    if (check) {
+        float q_normal = up_a * pow(up_r, 2.0 / 3.0) * sqrt(down) / nc_f(c, 14u);
+        q = sign(q) * min(abs(q), q_normal);
+    }
+    nq[NQ_WORDS * c + 3u] = q;
+    nq[NQ_WORDS * c + 1u] = am;
+}
+
+"""
+
+# What a node's inlet asks of its cell's street this step [m^3], and the most it may
+# take, as ``network.street_inflow`` before the cell's nodes share its water.
+_NETWORK_INLET_GLSL = """\
+float inlet_asks(uint j, float dt, out float held) {
+    uint i = nn_w(j, 9u);
+    float crest = nn_f(j, 6u) + nn_f(j, 2u);
+    float level = h[i];
+    float over = level - crest;
+    float drop = level - max(nn_f(j, 6u) + nv[NV_WORDS * j + 2u], crest);
+    held = pc.held_fraction * area[i] * max(over, 0.0);
+    if ((nn_w(j, 0u) & NN_OPEN) == 0u) return 0.0;
+    if (!(over > pc.dry_tol) || !(drop > 0.0)) return 0.0;
+    float rate = sqrt(2.0 * pc.g * drop);
+    float perimeter = nn_f(j, 7u);
+    float opening = nn_f(j, 8u);
+    float weir = INLET_WEIR * perimeter * over * rate;
+    float orifice = INLET_ORIFICE * opening * rate;
+    float q = (perimeter > 0.0) ? ((opening > 0.0) ? min(weir, orifice) : weir) : orifice;
+    return q * dt;
+}
+
+// What node k's inlet takes: the nodes of its cell are scaled down alike when they ask
+// for more than it holds over the lowest of their rims.
+float inlet_takes(uint k, float dt) {
+    float held_k;
+    float asked_k = inlet_asks(k, dt, held_k);
+    if (asked_k == 0.0) return 0.0;
+    uint e = nn_w(k, 5u);
+    float total = 0.0;
+    float most = 0.0;
+    for (uint p = ncptr(e); p < ncptr(e + 1u); ++p) {
+        uint j = ncent(p);
+        float held_j;
+        float asked_j = inlet_asks(j, dt, held_j);
+        if (asked_j > 0.0) {
+            total += asked_j;
+            most = max(most, held_j);
+        }
+    }
+    float scale = (total > most) ? most / total : 1.0;
+    return min(asked_k * scale, held_k);
+}
+
+"""
+
+# One thread per node: what its inlet takes from the street, then the share of its
+# outflows it can give: at most held_fraction of its water and this step's inflow. A
+# cell outfall gives at most held_fraction of its cell's water above its invert; a free
+# or stage outfall gives whatever is asked.
+_NETWORK_SCALE_MAIN = """\
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_nodes) return;
+    if (dt_buf_u[0] == 0u) return;
+    float dt = uintBitsToFloat(dt_buf_u[0]);
+    uint flags = nn_w(k, 0u);
+    float taken = ((flags & NN_OPEN) != 0u) ? inlet_takes(k, dt) : 0.0;
+    nex[2u * k] = taken;
+    if ((flags & NN_OUTFALL) != 0u && (flags & NN_CELL) == 0u) { nscale[k] = 1.0; return; }
+    float leaving = 0.0;
+    for (uint p = nptr(k); p < nptr(k + 1u); ++p) {
+        float q = nq[NQ_WORDS * (nent(p) >> 1) + 3u];
+        if (((nent(p) & 1u) == 0u) ? (q > 0.0) : (q < 0.0)) leaving += abs(q);
+    }
+    float allowed;
+    if ((flags & NN_OUTFALL) != 0u) {
+        uint i = nn_w(k, 9u);
+        allowed = pc.held_fraction * area[i] * max(h[i] - max(nn_f(k, 6u), 0.0), 0.0) / dt;
+    } else {
+        float volume = nv[NV_WORDS * k] + nv[NV_WORDS * k + 1u];
+        allowed = pc.held_fraction * (volume / dt + nlat[k] + taken / dt);
+    }
+    nscale[k] = (leaving > allowed) ? allowed / leaving : 1.0;
+}
+
+"""
+
+# A storage node's volume at a depth and its water surface there, as
+# ``network.node_volume`` and ``network.node_surface``.
+_NETWORK_STORAGE_GLSL = """\
+float end_depth(uint k, uint p, float y) {
+    uint c = nent(p) >> 1;
+    return y - nc_f(c, ((nent(p) & 1u) != 0u) ? 10u : 9u);
+}
+
+float node_volume(uint k, float y) {
+    float v = nn_f(k, 1u) * y;
+    for (uint p = nptr(k); p < nptr(k + 1u); ++p) {
+        float ye = end_depth(k, p, y);
+        if (ye > 0.0) {
+            uint c = nent(p) >> 1;
+            float A, T, R;
+            conduit_section(c, ye, A, T, R);
+            v += 0.5 * nc_f(c, 5u) * A;
+        }
+    }
+    return v;
+}
+
+float node_surface(uint k, float y) {
+    float s = nn_f(k, 1u);
+    for (uint p = nptr(k); p < nptr(k + 1u); ++p) {
+        float ye = end_depth(k, p, y);
+        if (ye > 0.0) {
+            uint c = nent(p) >> 1;
+            float A, T, R;
+            conduit_section(c, ye, A, T, R);
+            s += 0.5 * nc_f(c, 5u) * T;
+        }
+    }
+    return s;
+}
+
+"""
+
+# One thread per node: its volume changes by its lateral inflow and each conduit's
+# volume, scaled by the node that conduit leaves; then it exchanges with its street as
+# ``network.street_exchange``: it floods above its rim or the street's level over it,
+# whichever is higher, takes at most what its inlet asks, and moves no more than brings
+# the two levels together. The node changes by exactly the float its cell gets (word 1
+# of its exchange). An outfall passes on what it is brought: a cell outfall
+# onto its cell, any other out of the model.
+_NETWORK_NODE_MAIN = """\
+void tally(uint k, uint w, float x) {
+    float hi = ntally[NT_WORDS * k + w];
+    float lo = ntally[NT_WORDS * k + w + 1u];
+    add_pair(hi, lo, x);
+    ntally[NT_WORDS * k + w] = hi;
+    ntally[NT_WORDS * k + w + 1u] = lo;
+}
+
+// Net onto the street: returned when positive, taken when negative.
+void tally_street(uint k, float onto) {
+    if (onto > 0.0) tally(k, 2u, onto); else if (onto < 0.0) tally(k, 6u, -onto);
+}
+
+void main() {
+    uint k = gl_GlobalInvocationID.x;
+    if (k >= pc.num_nodes) return;
+    if (dt_buf_u[0] == 0u) return;
+    float dt = uintBitsToFloat(dt_buf_u[0]);
+    uint flags = nn_w(k, 0u);
+    bool outfall = (flags & NN_OUTFALL) != 0u;
+    float hi = nv[NV_WORDS * k];
+    float lo = nv[NV_WORDS * k + 1u];
+    float passed_hi = 0.0;
+    float passed_lo = 0.0;
+    float inflow = dt * nlat[k];
+    if (inflow != 0.0) {
+        tally(k, 0u, inflow);
+        if (outfall) add_pair(passed_hi, passed_lo, inflow); else add_pair(hi, lo, inflow);
+    }
+    for (uint p = nptr(k); p < nptr(k + 1u); ++p) {
+        uint c = nent(p) >> 1;
+        float q = nq[NQ_WORDS * c + 3u];
+        if (q == 0.0) continue;
+        uint up = (q > 0.0) ? nc_w(c, 0u) : nc_w(c, 1u);
+        float moved = dt * (q * nscale[up]);
+        float term = ((nent(p) & 1u) != 0u) ? moved : -moved;
+        if (outfall) add_pair(passed_hi, passed_lo, term); else add_pair(hi, lo, term);
+    }
+    if (outfall) {
+        float passed = passed_hi + passed_lo;
+        if ((flags & NN_CELL) != 0u) {
+            nex[2u * k + 1u] = passed;
+            tally_street(k, passed);
+        } else {
+            nex[2u * k + 1u] = 0.0;
+            tally(k, 4u, passed_hi);
+            tally(k, 4u, passed_lo);
+        }
+        return;
+    }
+    uint i = nn_w(k, 9u);
+    float over = max(h[i] - (nn_f(k, 6u) + nn_f(k, 2u)), 0.0);
+    float brim = nn_f(k, 3u);
+    float share = 1.0;
+    if (over > 0.0) {
+        float y = nn_f(k, 2u) + over;
+        uint e = nn_w(k, 5u);
+        float cell_area = area[i] / float(ncptr(e + 1u) - ncptr(e));
+        brim = node_volume(k, y);
+        share = cell_area / (cell_area + node_surface(k, y));
+    }
+    float volume = hi + lo;
+    float surplus = volume - brim;
+    // Never takes less than it needs to stay above empty.
+    float onto = (surplus >= 0.0) ? surplus * share
+        : -min(nex[2u * k], max(-surplus * share, -volume));
+    if (onto != 0.0) add_pair(hi, lo, -onto);
+    nex[2u * k + 1u] = onto;
+    if (onto > pc.flooding * dt) {
+        tally(k, 8u, dt);
+        uint first = NT_WORDS * k + NT_FIRST;
+        if (ntally[first] < 0.0) ntally[first] = pc.start_s + uintBitsToFloat(dt_buf_u[2]);
+    }
+    tally_street(k, onto);
+    nv[NV_WORDS * k] = hi;
+    nv[NV_WORDS * k + 1u] = lo;
+}
+
+"""
+
+# One dispatch, three jobs that read nothing another of them writes. One thread per
+# cell that shares water with nodes: its depth changes once by what its nodes gave it
+# and took from it, summed in node order, as the link gather changes a cell; water that
+# leaves takes its momentum along, water that arrives brings none. Then one per
+# conduit: its flow scaled as the nodes scaled it, the free-fall depth it stands at and
+# its peak. Then one per storage node: its depth from its volume (Newton on its surface,
+# kept in a halving bracket) and its peak. An outfall's depth waits for the bound kernel,
+# which has the final flows and cell levels.
+_NETWORK_SETTLE_MAIN = """\
+void gather(uint e) {
+    uint i = ncell(e);
+    float change = 0.0;
+    for (uint p = ncptr(e); p < ncptr(e + 1u); ++p) {
+        change += nex[2u * ncent(p) + 1u];
+    }
+    ngain[e] = (change > 0.0) ? 1u : 0u;
+    if (change == 0.0) return;
+    float h_old = h[i];
+    float inc = change / area[i];
+    float h_new;
+    if (pc.compensate > 0.5) {
+        float lo_new;
+        add_compensated(h_old, h_lo[i], inc, h_new, lo_new);
+        h_lo[i] = lo_new;
+    } else {
+        h_new = max(h_old + inc, 0.0);
+    }
+    h[i] = h_new;
+    if (change < 0.0) {
+        float keep = (h_new < pc.dry_tol) ? 0.0 : h_new / h_old;
+        hu[i] *= keep;
+        hv[i] *= keep;
+    }
+}
+
+void finish(uint c) {
+    float q = nq[NQ_WORDS * c + 3u];
+    uint up = (q > 0.0) ? nc_w(c, 0u) : nc_w(c, 1u);
+    q = q * nscale[up];
+    nq[NQ_WORDS * c] = q;
+    nq[NQ_WORDS * c + 2u] = fall_depth(c, q);
+    uint peak = NT_WORDS * pc.num_nodes + NP_WORDS * c;
+    ntally[peak] = max(ntally[peak], abs(q));
+}
+
+void storage_depth(uint k) {
+    if ((nn_w(k, 0u) & NN_OUTFALL) != 0u) return;
+    float volume = nv[NV_WORDS * k] + nv[NV_WORDS * k + 1u];
+    float full = nn_f(k, 2u);
+    float lo = 0.0;
+    // Above the rim the shaft goes on; no surface is smaller than the shaft's.
+    float hi = full + max(volume - nn_f(k, 3u), 0.0) / nn_f(k, 1u);
+    float y = clamp(nv[NV_WORDS * k + 2u], 0.0, hi);
+    float tol = VOLUME_RTOL * max(volume, nn_f(k, 1u) * full);
+    for (uint i = 0u; i < DEPTH_ITERATIONS; ++i) {
+        float miss = node_volume(k, y) - volume;
+        if (abs(miss) <= tol) break;
+        if (miss > 0.0) hi = y; else lo = y;
+        float newton = y - miss / node_surface(k, y);
+        y = (newton > lo && newton < hi) ? newton : 0.5 * (lo + hi);
+    }
+    nv[NV_WORDS * k + 2u] = y;
+    uint peak = NT_WORDS * k + NT_PEAK;
+    ntally[peak] = max(ntally[peak], y);
+}
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (dt_buf_u[0] == 0u) return;
+    if (t < pc.num_cells) { gather(t); return; }
+    t -= pc.num_cells;
+    if (t < pc.num_conduits) { finish(t); return; }
+    t -= pc.num_conduits;
+    if (t < pc.num_nodes) storage_depth(t);
+}
+
+"""
+
+# Last, one thread per conduit and then one per cell. A conduit: the depth of an
+# outfall at either end, from the conduit's final flow and its stage (a cell outfall's
+# is its cell's level); then the longest next step it allows, cfl_number of the time a
+# wave and the flow take to cross it, into its own dt slot (binding 17 word 3), which
+# step_control applies after the surface's bound and its dry fallback. A cell: one the
+# network wetted keeps its block live, and one that gained water bounds the surface's
+# next dt as a link's end cell does. Depths are final here, so reading a neighbour is
+# safe; an outfall ends one conduit, so one thread writes its depth.
+_NETWORK_BOUND_MAIN = """\
+float outfall_depth(uint k, uint c, bool at_to) {
+    uint flags = nn_w(k, 0u);
+    float q = nq[NQ_WORDS * c];
+    float toward = at_to ? q : -q;
+    float level = nc_f(c, at_to ? 10u : 9u) + ((toward > 0.0) ? nq[NQ_WORDS * c + 2u] : 0.0);
+    if ((flags & NN_CELL) != 0u) {
+        level = max(level, nn_f(k, 4u) + h[nn_w(k, 9u)]);
+    } else if ((flags & NN_STAGED) != 0u) {
+        level = max(level, nn_f(k, 4u));
+    }
+    return max(level, 0.0);
+}
+
+float end_node_depth(uint k, uint c, bool at_to) {
+    if ((nn_w(k, 0u) & NN_OUTFALL) == 0u) return nv[NV_WORDS * k + 2u];
+    float y = outfall_depth(k, c, at_to);
+    nv[NV_WORDS * k + 2u] = y;
+    uint peak = NT_WORDS * k + NT_PEAK;
+    ntally[peak] = max(ntally[peak], y);
+    return y;
+}
+
+void conduit_bound(uint c) {
+    float y1 = max(end_node_depth(nc_w(c, 0u), c, false) - nc_f(c, 9u), 0.0);
+    float y2 = max(end_node_depth(nc_w(c, 1u), c, true) - nc_f(c, 10u), 0.0);
+    float A, T, R, Af, Tf, Rf;
+    conduit_section(c, 0.5 * (y1 + y2), A, T, R);
+    uint fill = NT_WORDS * pc.num_nodes + NP_WORDS * c + 1u;
+    ntally[fill] = max(ntally[fill], min(0.5 * (y1 + y2) / nc_f(c, 3u), 1.0));
+    conduit_section(c, pc.dry, Af, Tf, Rf);
+    if (!(A > Af)) { A = Af; T = Tf; }
+    float speed = abs(nq[NQ_WORDS * c]) / A + celerity(c, A, T);
+    atomicMin(dt_buf_u[3], floatBitsToUint(pc.cfl_number * nc_f(c, 5u) / speed));
+}
+
+void cell_bound(uint e) {
+    uint i = ncell(e);
+    float h_new = h[i];
+    if (h_new < pc.dry_tol) return;
+    blk[BLK_WORDS * block_of(i) + BLK_WET] = 1u;
+    if (ngain[e] == 0u) return;
+    float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
+    float lam = 0.0;
+    for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
+        uint s = cidx[k];
+        uint e_ = s >> 1;
+        uint right = s & 1u;
+        int nb = (right != 0u) ? ecL[e_] : ecR[e_];
+        float c = sqrt(pc.g * max(0.0, h_new - edz[2u * e_ + right]));
+        bool dry_side = nb >= 0 && h[nb] - edz[2u * e_ + 1u - right] < pc.dry_tol;
+        lam += (u + (dry_side ? 2.0 : 1.0) * c) * elen[e_];
+    }
+    if (lam > 1e-30 && area[i] > 1e-10) {
+        atomicMin(dt_buf_u[1], floatBitsToUint(pc.surface_cfl * area[i] / lam));
+    }
+}
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (dt_buf_u[0] == 0u) return;
+    if (t < pc.num_conduits) {
+        conduit_bound(t);
+    } else if (t - pc.num_conduits < pc.num_cells) {
+        cell_bound(t - pc.num_conduits);
+    }
+}
+
+"""
+
+_NETWORK_HEAD = (
+    _NETWORK_PRELUDE.replace("__INLET_WEIR__", repr(NETWORK_INLET_WEIR)).replace(
+        "__INLET_ORIFICE__", repr(NETWORK_INLET_ORIFICE)
+    )
+    + EFT_GLSL
+    + _SECTION_GLSL
+    + _NETWORK_HELPERS_GLSL
+)
+NETWORK_CONDUIT_GLSL = _NETWORK_HEAD + _NETWORK_CONDUIT_MAIN
+NETWORK_SCALE_GLSL = _NETWORK_HEAD + _NETWORK_INLET_GLSL + _NETWORK_SCALE_MAIN
+NETWORK_NODE_GLSL = _NETWORK_HEAD + _NETWORK_STORAGE_GLSL + _NETWORK_NODE_MAIN
+NETWORK_SETTLE_GLSL = (
+    _NETWORK_HEAD + _NETWORK_DEPTHS_GLSL + _NETWORK_STORAGE_GLSL + _NETWORK_SETTLE_MAIN
+)
+NETWORK_BOUND_GLSL = _NETWORK_HEAD + _NETWORK_BOUND_MAIN
 
 # Start of a run: set each block's wet flag from the current state (wet or
 # nonzero momentum), or, with the active set off, mark every block active.
@@ -1522,7 +2163,7 @@ layout(std430, set=0, binding=19) buffer CTRL {
     uint     dry_dt_ticks;
     float    last_raw;
     float    cfl_safety;
-    uint     _pad;
+    float    last_network;
     uint64_t origin_ticks;
 } ctrl;
 
@@ -1545,6 +2186,7 @@ void main() {
             ctrl.steps += 1ul;
             raw = uintBitsToFloat(dt_buf_u[1]);
             ctrl.last_raw = raw;
+            ctrl.last_network = uintBitsToFloat(dt_buf_u[3]);
         } else {
             // A no-op step computed no CFL bound; keep the last real one.
             raw = ctrl.last_raw;
@@ -1552,6 +2194,8 @@ void main() {
     } else {
         raw = ctrl.last_raw;
     }
+    // The drainage network's own bound (NETWORK_BOUND_GLSL), sentinel without one.
+    float network = ctrl.last_network;
 
     uint64_t remaining =
         (ctrl.stop_ticks > ctrl.now_ticks) ? ctrl.stop_ticks - ctrl.now_ticks : 0ul;
@@ -1568,11 +2212,19 @@ void main() {
         ticks = uint(min(raw * ctrl.cfl_safety, cap) * TICKS_PER_SECOND);
     }
     ticks = min(ticks, ctrl.dt_max_ticks);
+    if (ticks > 0u && network > 0.0 && network < 1e10) {
+        // The network only ever shortens the surface's step, its dry fallback included.
+        // Zero (a control block not yet written) or the sentinel: no network bound.
+        uint cap_ticks = uint(min(network, float(ctrl.dt_max_ticks) / TICKS_PER_SECOND)
+                              * TICKS_PER_SECOND);
+        ticks = min(ticks, max(cap_ticks, 1u));
+    }
     if (uint64_t(ticks) > remaining) { ticks = uint(remaining); }
 
     ctrl.dt_ticks = ticks;
     dt_buf_u[0] = floatBitsToUint(float(ticks) / TICKS_PER_SECOND);
     dt_buf_u[1] = floatBitsToUint(DT_SENTINEL);
+    dt_buf_u[3] = floatBitsToUint(DT_SENTINEL);
     // The open ghosts' clock, in float32: ~1e-7 relative, plenty for a level's
     // ramp. Split in 32-bit halves, so no 64-bit float or conversion is needed
     // (MoltenVK has no float64).
@@ -1621,6 +2273,11 @@ __all__ = [
     "LINK_FLOW_GLSL",
     "LINK_GATHER_GLSL",
     "LONG_GATHER_GLSL",
+    "NETWORK_BOUND_GLSL",
+    "NETWORK_CONDUIT_GLSL",
+    "NETWORK_NODE_GLSL",
+    "NETWORK_SCALE_GLSL",
+    "NETWORK_SETTLE_GLSL",
     "SOURCE_RESIDENT_GLSL",
     "STEP_CONTROL_GLSL",
     "UPDATE_RESIDENT_COMP_GLSL",
