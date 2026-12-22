@@ -46,12 +46,14 @@ def spv() -> dict[str, bytes]:
     return _compile_solver_shaders()
 
 
-def _solver(grid: MeshGeometry, spv: dict[str, bytes], h0: NDArray[np.float32], fused: bool) -> Any:
+def _solver(
+    grid: MeshGeometry, spv: dict[str, bytes], h0: NDArray[np.float32], fused: bool, muscl: bool
+) -> Any:
     from inundation.vulkan.gpu_resident_batch import SWESolverGpuResidentBatch
 
     zeros = np.zeros(grid.N, dtype=np.float32)
     solver = SWESolverGpuResidentBatch(
-        grid, spv, h0, zeros, zeros, np.full(grid.N, MANNING, np.float32)
+        grid, spv, h0, zeros, zeros, np.full(grid.N, MANNING, np.float32), muscl=muscl
     )
     solver.fused = fused
     assert solver._uses_fused() == fused
@@ -74,10 +76,18 @@ VALLEY: dict[str, tuple[Any, float, float]] = {
 }
 
 
+MUSCL = pytest.mark.parametrize("muscl", [False, True], ids=["first_order", "muscl"])
+
+
+@MUSCL
 @pytest.mark.parametrize("shared_edges", [None, 16], ids=["shared", "mostly_global"])
 @pytest.mark.parametrize("case", list(VALLEY))
 def test_fused_kernel_changes_no_bit_on_many_blocks(
-    case: str, shared_edges: int | None, spv: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+    case: str,
+    shared_edges: int | None,
+    muscl: bool,
+    spv: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import inundation.vulkan.gpu_resident_batch as resident
 
@@ -88,8 +98,8 @@ def test_fused_kernel_changes_no_bit_on_many_blocks(
     h0 = initial(grid)
     source = point_source(grid, q, 20.0, 128.0) if q else None
 
-    on = _solver(grid, spv, h0, fused=True)
-    off = _solver(grid, spv, h0, fused=False)
+    on = _solver(grid, spv, h0, fused=True, muscl=muscl)
+    off = _solver(grid, spv, h0, fused=False, muscl=muscl)
     if shared_edges is not None:
         assert on._fused_shared_edges() == shared_edges < on._block_edges_max
     snaps_on = run(on, t_end, source_rate=source)
@@ -98,22 +108,25 @@ def test_fused_kernel_changes_no_bit_on_many_blocks(
     _assert_same_bits(on, off, snaps_on, snaps_off)
 
 
+@MUSCL
 @pytest.mark.parametrize("case", list(LONG_CASES))
-def test_fused_kernel_changes_no_bit_beside_a_long_cell(case: str, spv: dict[str, bytes]) -> None:
+def test_fused_kernel_changes_no_bit_beside_a_long_cell(
+    case: str, muscl: bool, spv: dict[str, bytes]
+) -> None:
     roof_m, initial, rain, t_end = LONG_CASES[case]
     grid = courtyard(roof_m)
     h0 = initial(grid)
     source = np.full(grid.N, rain, dtype=np.float32) if rain else None
 
-    on = _solver(grid, spv, h0, fused=True)
-    off = _solver(grid, spv, h0, fused=False)
+    on = _solver(grid, spv, h0, fused=True, muscl=muscl)
+    off = _solver(grid, spv, h0, fused=False, muscl=muscl)
     snaps_on = run(on, t_end, source_rate=source)
     snaps_off = run(off, t_end, source_rate=source)
 
     _assert_same_bits(on, off, snaps_on, snaps_off)
 
 
-def _channel_run(tmp_path: Path, fused: bool) -> tuple[bytes, int]:
+def _channel_run(tmp_path: Path, fused: bool, reconstruction: str) -> tuple[bytes, int]:
     channel = Channel(3000.0, 300, 200.0, lambda x: 10.0 - 1e-3 * x, across=20)
     path = tmp_path / "channel.parquet"
     if not path.exists():
@@ -127,6 +140,7 @@ def _channel_run(tmp_path: Path, fused: bool) -> tuple[bytes, int]:
             cfl_interval=1,
             progress=False,
             open_boundaries=[channel.end(0.0, "up"), channel.end(3000.0, "down")],
+            reconstruction=reconstruction,
         )
     )
     workflow.prepare()
@@ -139,8 +153,11 @@ def _channel_run(tmp_path: Path, fused: bool) -> tuple[bytes, int]:
     return result.h_final.tobytes() + volumes, int(solver.steps_total)
 
 
-def test_fused_kernel_changes_no_bit_through_open_edges(tmp_path: Path) -> None:
-    bits_on, steps_on = _channel_run(tmp_path, fused=True)
-    bits_off, steps_off = _channel_run(tmp_path, fused=False)
+@pytest.mark.parametrize("reconstruction", ["first_order", "muscl"])
+def test_fused_kernel_changes_no_bit_through_open_edges(
+    tmp_path: Path, reconstruction: str
+) -> None:
+    bits_on, steps_on = _channel_run(tmp_path, fused=True, reconstruction=reconstruction)
+    bits_off, steps_off = _channel_run(tmp_path, fused=False, reconstruction=reconstruction)
     assert steps_on == steps_off > 20
     assert bits_on == bits_off

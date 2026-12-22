@@ -228,10 +228,19 @@ _FLUX_CFL_GATHER = """\
 # the edge midpoint, 33 each cell's bed gradient, which never changes. The level is
 # the water's plus the pressure head, so still water under a low has none.
 # Below MUSCL_DEPTHS dry tolerances a cell has no gradient, so fronts stay first order.
-_MUSCL_BINDINGS = """\
-layout(set=0, binding=31) buffer GRAD   { float grad[];  };
-layout(set=0, binding=32) buffer EOFF   { float eoff[];  };
-layout(set=0, binding=33) buffer GBED   { float gbed[];  };
+def _muscl_bindings(first: int) -> str:
+    """The three MUSCL buffers from binding ``first`` on (31 in the flux and gradient)."""
+    return (
+        f"""\
+layout(set=0, binding={first}) buffer GRAD   {{ float grad[];  }};
+layout(set=0, binding={first + 1}) buffer EOFF   {{ float eoff[];  }};
+layout(set=0, binding={first + 2}) buffer GBED   {{ float gbed[];  }};
+"""
+        + _MUSCL_CONSTANTS
+    )
+
+
+_MUSCL_CONSTANTS = """\
 
 const uint GRAD_WORDS = 8u;
 const float MUSCL_DEPTHS = 10.0;
@@ -314,7 +323,7 @@ def _flux_resident(gather: bool, muscl: bool = False) -> str:
         + _ACTIVE_BINDINGS
         + (_GATHER_BINDINGS + OPEN_BINDINGS if gather else "")
         + _ATMOSPHERE_BINDING
-        + (_MUSCL_BINDINGS if muscl else "")
+        + (_muscl_bindings(31) if muscl else "")
         + """
 layout(push_constant) uniform PC {
     uint  num_edges;
@@ -430,7 +439,7 @@ layout(local_size_x = 256) in;
     + _ACTIVE_BINDINGS
     + _GATHER_BINDINGS
     + _ATMOSPHERE_BINDING
-    + _MUSCL_BINDINGS
+    + _muscl_bindings(31)
     + """
 layout(push_constant) uniform PC {
     uint  num_cells;
@@ -899,7 +908,7 @@ _FUSED_SUM = """\
 """
 
 
-def _fused_resident(compensated: bool) -> str:
+def _fused_resident(compensated: bool, muscl: bool = False) -> str:
     return (
         "#version 450\n\nlayout(local_size_x = 256) in;\n"
         + "layout(constant_id = 0) const uint MAX_BLOCK_EDGES = 1u;\n\n"
@@ -908,6 +917,7 @@ def _fused_resident(compensated: bool) -> str:
         + _GATHER_BINDINGS
         + (_COMP_BINDINGS if compensated else "")
         + _ATMOSPHERE_BINDING_UPDATE
+        + (_muscl_bindings(40) if muscl else "")
         + """\
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
 layout(set=0, binding=35) buffer OPEN   { uint open_u[]; };
@@ -934,6 +944,7 @@ shared float rec[EF_WORDS * MAX_BLOCK_EDGES];
         + _RUN_CLOCK_GLSL
         + ATMOSPHERE_GLSL
         + OPEN_GHOST_GLSL
+        + (_MUSCL_FACE_GLSL if muscl else "")
         + (EFT_GLSL if compensated else "")
         + _LOAD_STATE_GLSL
         + _DT_REDUCE_DECL
@@ -966,7 +977,7 @@ void edge_flux(uint eid, uint slot) {
 """
         + _flux_edge(
             gather=True,
-            muscl=False,
+            muscl=muscl,
             store=_FUSED_STORE,
             clear_if="cR < -1 || slot >= MAX_BLOCK_EDGES",
         )
@@ -998,6 +1009,10 @@ void cell_main() {
 
 FUSED_RESIDENT_GLSL = _fused_resident(compensated=False)
 FUSED_RESIDENT_COMP_GLSL = _fused_resident(compensated=True)
+# MUSCL: the gradient pass still runs before each stage, since an edge needs the
+# gradients of cells in other blocks; its buffers sit at bindings 40-42 here.
+FUSED_MUSCL_GLSL = _fused_resident(compensated=False, muscl=True)
+FUSED_MUSCL_COMP_GLSL = _fused_resident(compensated=True, muscl=True)
 
 # One invocation per row entry of the long cells: the value the update's loop would add
 # for it, under the same tests on the same bits (the cell's mark, its own depth, the

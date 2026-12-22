@@ -22,6 +22,8 @@ from .resident import (
     FLUX_RESIDENT_GATHER_GLSL,
     FLUX_RESIDENT_GLSL,
     FLUX_RESIDENT_MUSCL_GLSL,
+    FUSED_MUSCL_COMP_GLSL,
+    FUSED_MUSCL_GLSL,
     FUSED_RESIDENT_COMP_GLSL,
     FUSED_RESIDENT_GLSL,
     GRADIENT_RESIDENT_GLSL,
@@ -120,6 +122,8 @@ def compile_all() -> dict[str, bytes]:
         "source_bound": compile_glsl(SOURCE_BOUND_GLSL, "source_bound_kernel"),
         "fused_resident": compile_glsl(FUSED_RESIDENT_GLSL, "fused_resident_kernel"),
         "fused_resident_comp": compile_glsl(FUSED_RESIDENT_COMP_GLSL, "fused_resident_comp_kernel"),
+        "fused_muscl": compile_glsl(FUSED_MUSCL_GLSL, "fused_muscl_kernel"),
+        "fused_muscl_comp": compile_glsl(FUSED_MUSCL_COMP_GLSL, "fused_muscl_comp_kernel"),
     }
 
 
@@ -136,6 +140,8 @@ __all__ = [
     "FLUX_RESIDENT_GATHER_GLSL",
     "FLUX_RESIDENT_GLSL",
     "FLUX_RESIDENT_MUSCL_GLSL",
+    "FUSED_MUSCL_COMP_GLSL",
+    "FUSED_MUSCL_GLSL",
     "FUSED_RESIDENT_COMP_GLSL",
     "FUSED_RESIDENT_GLSL",
     "GRADIENT_RESIDENT_GLSL",
