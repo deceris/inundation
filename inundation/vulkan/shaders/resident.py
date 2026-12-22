@@ -2023,13 +2023,14 @@ void cell_bound(uint e) {
     blk[BLK_WORDS * block_of(i) + BLK_WET] = 1u;
     if (ngain[e] == 0u) return;
     float u = sqrt(hu[i] * hu[i] + hv[i] * hv[i]) / h_new;
-    float c = sqrt(pc.g * h_new);
     float lam = 0.0;
     for (uint k = cptr[i]; k < cptr[i + 1u]; ++k) {
         uint s = cidx[k];
         uint e_ = s >> 1;
-        int nb = ((s & 1u) != 0u) ? ecL[e_] : ecR[e_];
-        bool dry_side = nb >= 0 && h[nb] < pc.dry_tol;
+        uint right = s & 1u;
+        int nb = (right != 0u) ? ecL[e_] : ecR[e_];
+        float c = sqrt(pc.g * max(0.0, h_new - edz[2u * e_ + right]));
+        bool dry_side = nb >= 0 && h[nb] - edz[2u * e_ + 1u - right] < pc.dry_tol;
         lam += (u + (dry_side ? 2.0 : 1.0) * c) * elen[e_];
     }
     if (lam > 1e-30 && area[i] > 1e-10) {

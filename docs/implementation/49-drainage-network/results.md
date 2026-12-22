@@ -3,8 +3,9 @@
 **Status: phases 1 to 3 done: the reader, the float64 reference checked against SWMM,
 the kernels in the resident step, and the street exchange with its volume balance and
 outputs, all checked against the reference, then a review that fixed eight things
-([Review fixes](#review-fixes)).** The cost is about +11 % per step on the M1, just
-over the plan's 10 %. The NVIDIA timings of phase 4 not started. See [plan.md](plan.md).
+([Review fixes](#review-fixes)).** The cost is about 0.32 ms per step on the M1: +11 %
+when first measured, +9.5 % of the longer step since effort 48
+([Bound on the face depth](#bound-on-the-face-depth)). The NVIDIA timings of phase 4 not started. See [plan.md](plan.md).
 
 ## Phase 1: reader and reference
 
@@ -336,6 +337,33 @@ Sixty random networks on cells of 0.7 m to 5 m, half with three manholes on one 
 stayed finite and never went below empty, and closed to 2e-13 m³. Some still sloshed after
 800 s, by up to 0.3 m in short wide pipes. The swing decays and hardly changes at a fifth
 of the step, so it is water swinging with little friction, not the scheme.
+
+## Bound on the face depth
+
+Effort 48 made the source's and the links' dt bound take the wave speed from the depth
+above each face. `network_bound` had copied the older form, from a cell's whole depth, for
+a cell that gained water from the network. It now uses the same rule as theirs.
+
+A manhole flooding into a 2 m pit with 1.5 m of water in it: 2,329 steps a minute before,
+under a quarter of the whole-depth bound's now. Water filling a pit over its rim from a
+manhole still creates no clamp mass. While no cell has water above a face, the step
+control runs at `dt_init`, as on a dry mesh.
+
+On the Kłodzko setup above it changes nothing measurable: 10,569 steps over 30 minutes
+before and after, and the same volumes. There the cells that gain water from the network
+do not set the step. The cost again, on top of effort 48, medians of 4 pairs of 30-minute
+runs per version:
+
+| Version | No network | With it | Added | Cost, median of pairs (range) |
+| --- | --- | --- | --- | --- |
+| Whole depth | 3.448 ms | 3.764 ms | 0.329 ms | +9.6 % (9.1 % to 11.0 %) |
+| Face depth | 3.453 ms | 3.773 ms | 0.320 ms | +9.3 % (8.8 % to 9.8 %) |
+
+The network adds the same time per step as before effort 48. The share is smaller because
+the step without it takes longer, not because the network got cheaper.
+
+`tests/unit/test_gpu_source_bound.py` holds the two pit cases; the first fails on the old
+kernel.
 
 ## Left for later phases
 
