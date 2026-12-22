@@ -172,6 +172,22 @@ SUITES: tuple[SuiteSpec, ...] = (
         gif_args=("--gif",),
     ),
     SuiteSpec(
+        name="coruna",
+        module="inundation.bench.coruna",
+        title="A Coruña rain street — measured rainfall-runoff",
+        description=(
+            "Purpose: rain on a real-scale laboratory street against measured depths and "
+            "inlet flows (Sañudo et al., Zenodo 7941067, CC BY 4.0).\n"
+            "Setup: 100 m² T-intersection street, the 5 cm lidar DEM as the mesh, n=0.016; "
+            "the grate and, in the free variant, the four inlets are overfalls.\n"
+            "Forcing and runtime: measured rain maps, 30, 50 and 80 mm/h for 240 s; measured "
+            "inlet flows as sinks in the prescribed variant; 600 s runs.\n"
+            "Validation: depth rise and its timing at the gutter gauges, and the free inlets' "
+            "timing and share of the flow, against the measurements; determinism."
+        ),
+        gif_args=(),
+    ),
+    SuiteSpec(
         name="parabolic_bowl",
         module="inundation.bench.parabolic_bowl",
         title="Thacker parabolic bowl (exact wetting and drying)",
