@@ -19,8 +19,10 @@ from inundation.links import SHAPE_BOX
 from inundation.mesh.geometry import build_geometry, hilbert_reorder
 from inundation.network import (
     NODE_OUTFALL,
+    OUTFALL_CELL,
     OUTFALL_FREE,
     OUTFALL_STAGE,
+    Street,
     conduit_section,
     critical_depth,
     initial_state,
@@ -32,9 +34,13 @@ from inundation.network import (
     node_volume,
     normal_depth,
     read_network,
+    street_inflow,
 )
 from inundation.tuning import (
     GRAVITY_G,
+    NETWORK_HELD_FRACTION,
+    NETWORK_INLET_ORIFICE,
+    NETWORK_INLET_WEIR,
     NETWORK_MANNING_N_DEFAULT,
     NETWORK_NODE_AREA_M2,
     NETWORK_SLOT_FRACTION,
@@ -205,6 +211,7 @@ def test_a_stage_outfall_keeps_its_stage(tmp_path: Path) -> None:
         ("nodes", 0, {"kind": "pump"}, r"node 10: kind 'pump'"),
         ("nodes", 2, {"outfall": "stage"}, r"node 30: a stage outfall needs stage_m"),
         ("nodes", 0, {"outfall": "free"}, r"node 10: only an outfall"),
+        ("nodes", 2, {"inlet_area_m2": 0.1}, r"node 30: only a manhole takes a street inlet"),
         ("conduits", 0, {"to_node": 99}, r"conduit 1: to_node 99 is not a node"),
         ("conduits", 0, {"to_node": 10}, r"conduit 1: both ends are one node"),
         ("conduits", 0, {"diameter_m": ""}, r"conduit 1: no size"),
@@ -231,6 +238,19 @@ def test_an_outfall_ends_one_conduit(tmp_path: Path) -> None:
     conduits.append(conduit_row(3, 20, 30))
     with pytest.raises(ValueError, match=r"node 30: an outfall ends one conduit, not 2"):
         read(tmp_path, grid, nodes, conduits)
+
+
+def test_a_cell_outfall_has_its_cell_to_itself(tmp_path: Path) -> None:
+    """Node 20 has an inlet on file row 8; an outfall discharging onto that cell is
+    refused, and so is a cell outfall beside it on a plain manhole's cell."""
+    grid = Grid()
+    nodes, conduits = three_nodes(grid)
+    nodes[2].update(outfall="cell", cell_id=int(grid.ids[8]))
+    with pytest.raises(ValueError, match=r"node 30: a cell outfall shares its cell with node 20"):
+        read(tmp_path, grid, nodes, conduits)
+    nodes[1].update(inlet_area_m2="")
+    table, _ = read(tmp_path, grid, nodes, conduits)
+    assert table.cell_outfall.tolist() == [False, False, True]
 
 
 def test_a_node_no_conduit_ends_at_is_refused(tmp_path: Path) -> None:
@@ -391,6 +411,92 @@ def test_the_step_bound_follows_wave_speed_and_length() -> None:
     assert 0.0 < bound < longer
     area, top, _ = conduit_section(table, np.full(3, 0.3))
     assert bound == pytest.approx(0.9 * 100.0 / np.sqrt(G * area[0] / top[0]), rel=1e-12)
+
+
+# ── The street ────────────────────────────────────────────────────────────────
+
+
+def _street(depth: list[float], side: float = 10.0) -> Street:
+    return Street(np.array(depth), np.full(len(depth), side * side))
+
+
+def test_an_inlet_takes_the_smaller_of_its_weir_and_orifice() -> None:
+    """Empty nodes under 0.05 m and 0.5 m of street water: the weir passes at the first
+    depth and the orifice at the second; each alone where the inlet has only one."""
+    rate = 1.0
+    for perimeter, opening in ((1.5, 0.1), (1.5, 0.0), (0.0, 0.1)):
+        nodes = [
+            Node(10.0, 13.0, perimeter=perimeter, opening=opening),
+            Node(9.0, 12.0, outfall=OUTFALL_FREE),
+        ]
+        table = network(nodes, [Pipe(0, 1, 100.0)])
+        for depth in (0.05, 0.5):
+            taken = street_inflow(table, initial_state(table), _street([depth, 0.0]), rate)
+            free = math.sqrt(2.0 * G * depth)
+            weir = NETWORK_INLET_WEIR * perimeter * depth * free
+            orifice = NETWORK_INLET_ORIFICE * opening * free
+            want = min(weir, orifice) if perimeter and opening else weir + orifice
+            assert taken[0] == pytest.approx(want, rel=1e-12)
+            assert taken[1] == 0.0
+
+
+def test_an_inlet_takes_nothing_from_a_dry_street_or_into_a_node_above_it() -> None:
+    nodes = [Node(10.0, 13.0, perimeter=1.5, opening=0.1), Node(9.0, 12.0, outfall=OUTFALL_FREE)]
+    table = network(nodes, [Pipe(0, 1, 100.0)])
+    dry = street_inflow(table, initial_state(table), _street([5e-5, 0.0]), 1.0)
+    assert dry[0] == 0.0
+    # The node full to its rim: the street's water over the rim drives a free weir.
+    full = initial_state(table, np.array([3.0, 0.0]))
+    taken = street_inflow(table, full, _street([0.05, 0.0]), 1.0)
+    weir = NETWORK_INLET_WEIR * 1.5 * 0.05 * math.sqrt(2.0 * G * 0.05)
+    assert taken[0] == pytest.approx(weir, rel=1e-12)
+
+
+def test_an_inlet_takes_at_most_what_its_cell_holds() -> None:
+    nodes = [Node(10.0, 13.0, opening=1.0), Node(9.0, 12.0, outfall=OUTFALL_FREE)]
+    table = network(nodes, [Pipe(0, 1, 100.0)])
+    taken = street_inflow(table, initial_state(table), _street([0.01, 0.0]), 60.0)
+    assert taken[0] == pytest.approx(NETWORK_HELD_FRACTION * 100.0 * 0.01, rel=1e-12)
+
+
+def test_inlets_on_one_cell_are_scaled_down_alike() -> None:
+    nodes = [
+        Node(10.0, 13.0, opening=1.0),
+        Node(10.0, 13.0, opening=0.5, cell=0),
+        Node(9.0, 12.0, outfall=OUTFALL_FREE, cell=1),
+    ]
+    table = network(nodes, [Pipe(0, 2, 100.0), Pipe(1, 2, 100.0)])
+    taken = street_inflow(table, initial_state(table), _street([0.01, 0.0]), 60.0)
+    assert taken[:2].sum() == pytest.approx(NETWORK_HELD_FRACTION * 1.0, rel=1e-12)
+    assert taken[0] == pytest.approx(2.0 * taken[1], rel=1e-12)
+
+
+def test_the_street_and_the_network_close_together() -> None:
+    """Inlets draining a street into a network that surcharges, floods back and empties
+    through a cell outfall onto another cell: nothing is made or lost."""
+    nodes = [
+        Node(10.0, 11.2, perimeter=2.0, opening=0.3),
+        Node(9.8, 11.0, perimeter=1.0),
+        Node(9.6, 10.8),
+        Node(9.4, 10.0, outfall=OUTFALL_CELL),
+    ]
+    table = network(nodes, [Pipe(0, 1, 50.0, 0.4), Pipe(1, 2, 50.0, 0.4), Pipe(2, 3, 50.0, 0.4)])
+    area = np.full(4, 400.0)
+    street = np.array([1.0, 0.3, 0.0, 0.0])
+    state = initial_state(table, None, np.where(table.cell_outfall, table.bed, table.stage))
+    start = (street * area).sum() + state.volume.sum()
+    taken = returned = 0.0
+    for _ in range(600):
+        state, moved = network_step(table, state, 0.5, street=Street(street, area))
+        assert moved.street_depth is not None
+        street = moved.street_depth
+        assert np.all(street >= 0.0)
+        assert np.all(moved.outfall == 0.0)
+        taken += moved.taken.sum()
+        returned += moved.returned.sum()
+    assert taken > 50.0
+    assert returned > 10.0
+    assert (street * area).sum() + state.volume.sum() == pytest.approx(start, rel=1e-13)
 
 
 # ── Against SWMM ──────────────────────────────────────────────────────────────

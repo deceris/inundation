@@ -1,8 +1,9 @@
 # Drainage Network in the Resident Solver (1D + 2D) — Results
 
-**Status: phases 1 and 2 done: the reader, the float64 reference checked against SWMM,
-and the pipe kernels in the resident step, checked against the reference.** Phase 3
-(street exchange) and the NVIDIA timings of phase 4 not started. See [plan.md](plan.md).
+**Status: phases 1 to 3 done: the reader, the float64 reference checked against SWMM,
+the kernels in the resident step, and the street exchange with its volume balance and
+outputs, all checked against the reference.** The NVIDIA timings of phase 4 not
+started. See [plan.md](plan.md).
 
 ## Phase 1: reader and reference
 
@@ -87,6 +88,9 @@ container: 565 passed, 297 skipped. The links and cache tests on the M1's GPU: 7
 
 ## Phase 2: kernels
 
+Phase 3 reworked these kernels (see [Phase 3](#phase-3-street-exchange)); this section
+records them as phase 2 built and measured them.
+
 The pipes run inside the resident step (`gpu_resident_batch`), after the links, as six
 kernels in `inundation/vulkan/shaders/resident.py` (`NETWORK_*_GLSL`). Each takes the
 step's dt from the device and does nothing on a no-op step:
@@ -170,11 +174,134 @@ did not shorten the steps: its bound stayed above the surface's.
 
 They take 40 s on the M1.
 
+## Phase 3: street exchange
+
+The network now takes water from the street and gives it back, and the workflow reads it
+beside the mesh.
+
+### Exchange
+
+- **Inlets.** A manhole with `inlet_perimeter_m` or `inlet_area_m2` takes water from its
+  cell. A weir over the perimeter passes `C_w P H sqrt(2 g dH)`; a drowned orifice through
+  the area passes `C_o A sqrt(2 g dH)`. The smaller passes, or the one the inlet has
+  (`NETWORK_INLET_WEIR` 0.4, `NETWORK_INLET_ORIFICE` 0.6). `H` is the street's water
+  over the rim. `dH` is the street's level over the node's head or the rim, whichever is
+  higher, so a full node takes water as a free weir would.
+- **Caps.** An inlet takes at most `NETWORK_HELD_FRACTION` of the water its cell holds
+  over its rim. Inlets on one cell are scaled down alike when together they ask for more
+  than the cell holds over the lowest of their rims.
+- **Back onto the street.** A node's head never rises above its rim: water above it goes
+  back onto the node's cell in the same step. A full node under a deep street therefore
+  takes what its pipes carry away and floods the rest straight back. The tally records
+  the net per node and step, so taking and returning in one step do not both count.
+  Water reaches the street only this way, never back through an inlet. The plan's
+  level-fraction cap is not needed: the exchange only ever runs toward a node whose head
+  cannot pass the rim.
+- **Cell outfalls.** A `cell` outfall passes its water onto its cell and stands at the
+  cell's level. When the cell is higher it backs water up the network, at most
+  `NETWORK_HELD_FRACTION` of the cell's water above the outfall's invert per step. The
+  reader refuses a cell outfall that shares its cell with an inlet or another cell
+  outfall, since nothing would share out that cell's water between them. It also refuses
+  an inlet on an outfall.
+
+`network.street_inflow` and `network_step(..., street=Street(depth, area))` hold this
+in float64. `StepVolumes` gains `taken`, `returned` and the street's depths after the
+step.
+
+### Kernels
+
+Five kernels after the links, down from phase 2's six, although the step now also
+changes the surface. Dispatches cost the time (phase 2), so the work was regrouped into
+fewer passes:
+
+| Kernel | Threads | Does |
+| --- | --- | --- |
+| `network_conduit` | conduit | momentum; the new flow goes to a word of its own, so the old one stays until `settle` |
+| `network_scale` | node | what the inlet takes (the cell's nodes recomputed in node order), then the outflow limit |
+| `network_node` | node | volume from lateral inflow, inlet and scaled flows; flooding; the net onto the street |
+| `network_settle` | cell, then conduit, then storage node | the cell's depth from its nodes (fixed order, compensated); the scaled flow, free fall and peak flow; the node's depth and peak depth |
+| `network_bound` | conduit, then cell | an outfall's depth from its single conduit; the conduit's dt bound; a cell the network wetted marks its block, and one that gained water bounds the surface's dt |
+
+The three jobs in `settle` read nothing the others write. A node and its cell change by
+the same float. The static tables are packed into one buffer (binding 19), so the
+kernels stay under the 35 bindings MoltenVK has run so far (bindings 0 to 33).
+
+### Against the reference
+
+Each node on a walled 20 m cell of its own: still water there stays still, so the
+reference with a `Street` follows the coupled run exactly. Steps of 0.5 s:
+
+| Case | Steps | Depth, worst | Flow, worst m³/s | Street, worst | Taken m³ | Returned m³ | Out m³ |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Chain, 0.15 m³/s, dry streets | 1,200 | 2.4e-7 m | 2.7e-7 | 0 | 0 | 0 | 62.25 |
+| Surcharged, floods onto its cell | 600 | 1.3e-6 m | 2.1e-7 | 3.1e-8 m | 0 | 37.38 | 48.44 |
+| Tree, dry streets | 1,200 | 9.9e-7 m | 2.2e-7 | 0 | 0 | 0 | 93.37 |
+| Three inlets: weir and orifice, weir, orifice | 600 | 3.8e-8 m | 4.5e-8 | 6.3e-9 m | 66.29 | 0 | 42.95 |
+| A full node under 1 m of street | 600 | 4.2e-6 m | 7.0e-8 | 2.4e-8 m | 68.50 | 0 | 49.32 |
+| Chain into a cell outfall | 1,200 | 6.8e-7 m | 1.4e-7 | 8.2e-9 m | 0 | 32.61 | 0 |
+| Cell outfall under 2.5 m, backing up | 600 | 1.7e-6 m | 1.6e-7 | 1.0e-7 m | 147.69 | 87.34 | 0 |
+
+The volumes agree with the reference to the digits shown. Street and network together
+close to 1e-6 of the volume moved, and the network's own tally closes to its
+compensated pairs.
+
+### Workflow
+
+`WorkflowConfig.network_source` and `use_network` work like the links options. By
+default the run reads `<mesh>.nodes.csv` and `<mesh>.conduits.csv` beside the mesh when
+they are there, and refuses one without the other. `WorkflowResult` gains:
+
+- `network_volumes_m3`: per snapshot, the cumulative volumes named in
+  `NETWORK_VOLUME_COLUMNS` (held, lateral inflow, taken, returned, out);
+- per node: peak depth, taken, returned, outfall volume;
+- per conduit: peak flow;
+- the node and conduit ids.
+
+A run's balance: rain and sources plus lateral inflow equal the street, plus the water
+held in the network, plus what left through outfalls, open edges and the ground.
+
+### Cost
+
+`just benchmark-network-cost` on the same Kłodzko setup as phase 2, with a street inlet
+on every manhole (1 m perimeter, 0.1 m²). The rain drains in: after 30 minutes the
+network holds 7,251 m³, having taken 9,823 m³ and flooded 2,572 m³ back. Best of two
+repeats:
+
+| Step | Network kernels | Per step | Cost |
+| --- | --- | --- | --- |
+| No network | | 3.011 ms | |
+| Seven kernels, a state barrier after the gather and the bound | 7 | 3.350 ms | +13.8 % |
+| Seven, without those barriers (10 min) | 7 | 3.358 ms | +12.4 % |
+| Five (`settle`, outfall depths in `bound`) | 5 | 3.297 ms | +9.5 % |
+
+The network's barrier already covers the surface buffers its kernels write, so the two
+state barriers were dropped. With five dispatches the full exchange costs less than
+phase 2's six kernels for the pipes alone. The baseline varies by about 2 % between
+sessions (2.94 to 3.01 ms), so the shares above compare runs from one session. Both
+five-kernel repeats moved the same volumes as the seven-kernel ones, to the cubic metre.
+
+### Tests
+
+- `tests/unit/test_gpu_network.py`, 19 on the GPU: the seven cases above, a flood landing
+  on its cell, still water, nodes sharing a shallow cell (scaled alike, never below
+  empty), bit-identical repeats, the dt bound, runs without a network or with one that
+  neither takes nor floods (bit for bit), bad inflow, and two through the workflow (the
+  sidecars read and the balance closing at every snapshot; `use_network=False` and a
+  missing pair).
+- `tests/unit/test_network.py`: 7 more on the host, covering the inlet formulas, a dry
+  street, a full node, the cell cap, inlets sharing a cell, the street and network
+  closing together to 1e-13, and the reader's two new refusals.
+
+The full container suite: 572 passed, 316 skipped. On the M1's GPU, every GPU, cache and
+network test: 353 passed, 5 skipped (the SWMM comparisons).
+
 ## Left for later phases
 
 - Lengthening is in (`lengthened`) but untested against SWMM's.
 - The critical and normal depths are bisections, in the kernels too (24). Dispatches,
   not arithmetic, cost the time today; revisit if profiling on NVIDIA says otherwise.
-- The network's volumes are not in the run's snapshots or the workflow yet.
-- Street inlets (`inlet_perimeter_m`, `inlet_area_m2`) are read but not used until
-  phase 3. Cell outfalls take the cell's level as a stage given by the caller.
+- The inlet coefficients are generic; HEC-22 curb and grate ratings would need inlet
+  types from the tool that writes the network.
+- A node's head stops at its rim, as SWMM's does without ponding, so a surcharged
+  manhole under a deep street does not push its pipes harder than its rim allows.
+- The network's dt bound is applied from a run's second step on, as for links.

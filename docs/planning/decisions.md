@@ -473,3 +473,15 @@ bound, many times `dt_init`, because the step control reads any bound under the 
 as wet cells. The first step of a run still comes before any network bound, as for the
 links. Evidence:
 [`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-2-kernels).
+
+## Street water enters the network through inlets and leaves it only over the rim
+
+In the drainage network's street exchange (effort 49), an inlet takes water from its
+cell as the smaller of a weir and a drowned orifice, and water reaches the street only
+by flooding over a node's rim, in the same step. A node's head never passes its rim, so
+no flow runs back through an inlet, and the plan's level-fraction cap is dropped. A full
+node under a deep street takes what its pipes carry and floods the rest back, and the
+tally keeps the net per step. A cell outfall has its cell to itself. The step runs five
+network kernels, not seven, because dispatches are what cost the time on the M1: +9.5 %
+per step on Kłodzko with 3,026 manholes with inlets, against +12.4 % for seven. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-3-street-exchange).

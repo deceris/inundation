@@ -1,6 +1,7 @@
 # Drainage Network in the Resident Solver (1D + 2D) — Plan
 
-**Status: phase 1 done (reader and float64 reference), see [results.md](results.md).**
+**Status: phases 1 to 3 done (reader, reference, kernels, street exchange), see
+[results.md](results.md).**
 The input format (§ Input) still has to be agreed with the tool that writes the network.
 
 ## Why

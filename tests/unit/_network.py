@@ -41,6 +41,11 @@ class Node:
     outfall: int | None = None
     stage: float = 0.0
     area: float = NETWORK_NODE_AREA_M2
+    # A street inlet: weir perimeter [m] and orifice area [m^2].
+    perimeter: float = 0.0
+    opening: float = 0.0
+    # The cell it sits on; None: a cell of its own, numbered as the node.
+    cell: int | None = None
 
 
 @dataclass(frozen=True)
@@ -71,13 +76,13 @@ def network(nodes: list[Node], pipes: list[Pipe]) -> NetworkTable:
     return NetworkTable(
         node=i(list(range(1, n + 1))),
         kind=i([NODE_MANHOLE if node.outfall is None else NODE_OUTFALL for node in nodes]),
-        cell=i(list(range(n))),
+        cell=i([k if node.cell is None else node.cell for k, node in enumerate(nodes)]),
         bed=f([node.rim for node in nodes]),
         invert=invert,
         rim=f([node.rim for node in nodes]),
         area=f([node.area for node in nodes]),
-        inlet_perimeter=np.zeros(n),
-        inlet_area=np.zeros(n),
+        inlet_perimeter=f([node.perimeter for node in nodes]),
+        inlet_area=f([node.opening for node in nodes]),
         outfall=i([OUTFALL_FREE if node.outfall is None else node.outfall for node in nodes]),
         stage=f([node.stage for node in nodes]),
         conduit=i(list(range(1, len(pipes) + 1))),

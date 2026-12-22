@@ -6,10 +6,11 @@ mesh for ``--t-end`` seconds, once without a network and once with a synthetic o
 about ``--nodes`` manholes. The network is a grid of manholes around the mesh's centre,
 ``--spacing`` metres apart, each on the cell nearest its point. Each row drains west
 into a trunk along the westmost column, which drains south to one free outfall. Pipes
-are sized for the inflow every node takes (``--node-inflow``), and inverts lie 2 m under
-the bed, so some pipes run uphill and surcharge.
-The network does not touch the surface yet (phase 3), so both runs move the same water
-on the mesh, and any step-count difference is the network's dt bound.
+are sized for ``--design-inflow`` into every manhole, and inverts lie 2 m under the
+bed, so some pipes run uphill and surcharge. Every manhole has a street inlet
+(``--inlet-perimeter``, ``--inlet-area``), so the rain drains into the network and
+floods back where it surcharges: the two runs move different water, and the cost to
+compare is per step.
 
 Run::
 
@@ -68,9 +69,14 @@ def _nearest_cells(geom: MeshGeometry, points: NDArray[np.float64]) -> NDArray[n
 
 
 def synthetic_network(
-    geom: MeshGeometry, nodes: int, spacing: float, node_inflow: float
+    geom: MeshGeometry,
+    nodes: int,
+    spacing: float,
+    design_inflow: float,
+    inlet: tuple[float, float] = (0.0, 0.0),
 ) -> NetworkTable:
-    """A grid tree of about ``nodes`` manholes and one outfall around the mesh's centre."""
+    """A grid tree of about ``nodes`` manholes and one outfall around the mesh's centre,
+    every manhole with an ``inlet`` of (perimeter, area)."""
     side = max(round(math.sqrt(nodes)), 2)
     valid = geom.area > 1e-6
     centre = geom.centroid[valid].astype(np.float64) + geom.origin
@@ -107,7 +113,7 @@ def synthetic_network(
     bed = geom.zb[cells].astype(np.float64)
     where = np.vstack([points, outfall_point])
     length = np.array([float(np.hypot(*(where[a] - where[b]))) for a, b in pipes])
-    design = DESIGN_MARGIN * node_inflow * count[[a for a, _ in pipes]].astype(np.float64)
+    design = DESIGN_MARGIN * design_inflow * count[[a for a, _ in pipes]].astype(np.float64)
     # Full-pipe Manning: Q = (1/n) (pi D^2 / 4) (D / 4)^(2/3) sqrt(S).
     diameter = (
         design
@@ -134,8 +140,8 @@ def synthetic_network(
         invert=invert,
         rim=bed,
         area=np.full(n, NETWORK_NODE_AREA_M2),
-        inlet_perimeter=np.zeros(n),
-        inlet_area=np.zeros(n),
+        inlet_perimeter=np.where(kind == NODE_MANHOLE, inlet[0], 0.0),
+        inlet_area=np.where(kind == NODE_MANHOLE, inlet[1], 0.0),
         outfall=np.full(n, OUTFALL_FREE, dtype=np.int64),
         stage=np.zeros(n),
         conduit=np.arange(1, nc + 1, dtype=np.int64),
@@ -161,6 +167,8 @@ class Timing:
     steps: int
     network_volume_m3: float = 0.0
     network_out_m3: float = 0.0
+    network_taken_m3: float = 0.0
+    network_returned_m3: float = 0.0
 
     @property
     def per_step_ms(self) -> float:
@@ -186,6 +194,8 @@ def _run(wf: SWEWorkflow, t_end: float, rain: NDArray[np.float32], label: str) -
         readout = sv.download_network()
         timing.network_volume_m3 = float(readout.volume.sum())
         timing.network_out_m3 = float(readout.outfall.sum())
+        timing.network_taken_m3 = float(readout.taken.sum())
+        timing.network_returned_m3 = float(readout.returned.sum())
     return timing
 
 
@@ -197,7 +207,10 @@ def main() -> None:
     ap.add_argument("--t-end", type=float, default=1800.0)
     ap.add_argument("--nodes", type=int, default=3000)
     ap.add_argument("--spacing", type=float, default=50.0)
-    ap.add_argument("--node-inflow", type=float, default=0.005, help="m^3/s into every manhole")
+    ap.add_argument("--design-inflow", type=float, default=0.005, help="m^3/s pipes are sized for")
+    ap.add_argument("--node-inflow", type=float, default=0.0, help="m^3/s into every manhole")
+    ap.add_argument("--inlet-perimeter", type=float, default=1.0, help="m, every manhole")
+    ap.add_argument("--inlet-area", type=float, default=0.1, help="m^2, every manhole")
     ap.add_argument("--repeats", type=int, default=2)
     args = ap.parse_args()
 
@@ -223,7 +236,13 @@ def main() -> None:
     sv: Any = wf.solver
     rain_m_s = RAIN_MM_H / 1000.0 / 3600.0
     rain = np.where(geom.area > wf.config.area_tol, rain_m_s * geom.area, 0.0).astype(np.float32)
-    table = synthetic_network(geom, args.nodes, args.spacing, args.node_inflow)
+    table = synthetic_network(
+        geom,
+        args.nodes,
+        args.spacing,
+        args.design_inflow,
+        (args.inlet_perimeter, args.inlet_area),
+    )
     inflow = np.where(table.kind == NODE_MANHOLE, args.node_inflow, 0.0).astype(np.float32)
     print(
         f"cells {geom.N:,}  nodes {table.n_nodes:,}  conduits {table.n_conduits:,}  "
@@ -243,6 +262,7 @@ def main() -> None:
         print(
             f"{t.label:12s} wall {t.wall_s:7.2f} s  steps {t.steps:,}  "
             f"{t.per_step_ms:6.3f} ms/step  network held {t.network_volume_m3:8.0f} m3  "
+            f"taken {t.network_taken_m3:8.0f} m3  returned {t.network_returned_m3:8.0f} m3  "
             f"out {t.network_out_m3:8.0f} m3",
             flush=True,
         )

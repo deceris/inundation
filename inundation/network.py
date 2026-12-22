@@ -11,11 +11,14 @@ The equations are SWMM's dynamic wave in node-link form, one explicit step at a 
   friction and local losses, partial inertial damping and SWMM's normal flow limit);
 - each node's volume from the flows of its conduits and its lateral inflow (continuity);
 - each node's depth from its volume, through the node's storage: its shaft plus half of
-  every conduit it ends, with a Preissmann slot above a full conduit's crown.
+  every conduit it ends, with a Preissmann slot above a full conduit's crown;
+- with the street (``Street``): a node with an inlet takes water from its cell's street
+  through a weir or a drowned orifice, and water above a node's rim floods back onto
+  its cell, as does whatever a ``cell`` outfall passes on.
 
 The node volume, not its depth, is what the step carries, so the network's volume closes
-exactly: what is in the nodes, plus what flooded out of them and what left through
-outfalls, is what was put in.
+exactly: what is in the nodes, plus what went back onto the street and what left through
+outfalls, is what was put in and what was taken from the street.
 """
 
 from __future__ import annotations
@@ -28,11 +31,14 @@ import numpy as np
 
 from .links import SHAPE_BOX, SHAPE_CIRCULAR, CellLookup, read_link_rows, row_number, section
 from .tuning import (
+    DRY_TOL_DEFAULT,
     GRAVITY_G,
     NETWORK_CFL,
     NETWORK_DAMPING_FROUDE,
     NETWORK_DRY_DEPTH_M,
     NETWORK_HELD_FRACTION,
+    NETWORK_INLET_ORIFICE,
+    NETWORK_INLET_WEIR,
     NETWORK_MANNING_N_DEFAULT,
     NETWORK_NODE_AREA_M2,
     NETWORK_SLOT_FRACTION,
@@ -122,6 +128,16 @@ class NetworkTable:
     def full_depth(self) -> NDArray[np.float64]:
         """Depth at which each node floods: its rim above its invert."""
         return self.rim - self.invert
+
+    @property
+    def open(self) -> NDArray[np.bool_]:
+        """Manholes with a street inlet: they take water from their cell's street."""
+        return self.storage & ((self.inlet_perimeter > 0.0) | (self.inlet_area > 0.0))
+
+    @property
+    def cell_outfall(self) -> NDArray[np.bool_]:
+        """Outfalls that pass their water onto their cell, at its level."""
+        return (self.kind == NODE_OUTFALL) & (self.outfall == OUTFALL_CELL)
 
 
 @dataclass(frozen=True)
@@ -232,6 +248,8 @@ def read_network(
                     stage = declared
             elif (row.get("outfall") or "").strip():
                 raise ValueError("only an outfall takes an outfall column")
+            if kind == NODE_OUTFALL and (perimeter > 0.0 or inlet_area > 0.0):
+                raise ValueError("only a manhole takes a street inlet")
         except ValueError as exc:
             raise ValueError(f"{nodes_path}: node {row.get('node', '?')}: {exc}") from exc
         index_of[node] = len(nodes)
@@ -337,6 +355,25 @@ def read_network(
                 f"{nodes_path}: node {int(node_row['node'])}: an outfall ends one conduit, "
                 f"not {int(degree[k])}"
             )
+    # A cell outfall draws on its cell's water with no share of it agreed with an inlet
+    # or another cell outfall there, so it has its cell to itself.
+    drawing: dict[int, int] = {}
+    for node_row in nodes:
+        draws = (node_row["kind"] == NODE_OUTFALL and node_row["outfall"] == OUTFALL_CELL) or (
+            node_row["inlet_perimeter"] > 0.0 or node_row["inlet_area"] > 0.0
+        )
+        if not draws:
+            continue
+        cell = int(node_row["cell"])
+        if cell in drawing and (
+            node_row["outfall"] == OUTFALL_CELL
+            or nodes[index_of[drawing[cell]]]["outfall"] == OUTFALL_CELL
+        ):
+            raise ValueError(
+                f"{nodes_path}: node {int(node_row['node'])}: a cell outfall shares its "
+                f"cell with node {drawing[cell]}, which also draws water from it"
+            )
+        drawing.setdefault(cell, int(node_row["node"]))
 
     def nodes_i(key: str) -> NDArray[np.int64]:
         return np.array([r[key] for r in nodes], dtype=np.int64)
@@ -577,9 +614,69 @@ class StepVolumes:
     """Volumes [m^3] one step moved across the network's bounds, per node."""
 
     inflow: NDArray[np.float64]
+    # Above each node's rim, before what its inlet took this step is set against it.
     flooded: NDArray[np.float64]
-    # Through each outfall out of the network; negative where a stage pushed water in.
+    # Through each outfall out of the model; negative where a stage pushed water in. A
+    # cell outfall's water goes onto the street instead, with a street.
     outfall: NDArray[np.float64]
+    # With a street: what each node took from it and gave back, net over the step (a
+    # node does one or the other), and the street's depths after the step, per cell.
+    taken: NDArray[np.float64]
+    returned: NDArray[np.float64]
+    street_depth: NDArray[np.float64] | None = None
+
+
+@dataclass(frozen=True)
+class Street:
+    """The surface a step exchanges with: water depth [m] and plan area [m^2] of every
+    mesh cell, and the depth below which a cell is dry."""
+
+    depth: NDArray[np.float64]
+    area: NDArray[np.float64]
+    dry_tol: float = DRY_TOL_DEFAULT
+
+
+def street_inflow(
+    table: NetworkTable,
+    state: NetworkState,
+    street: Street,
+    dt: float,
+    *,
+    g: float = GRAVITY_G,
+) -> NDArray[np.float64]:
+    """Volume [m^3] each node's inlet takes from its cell's street in a step of ``dt``.
+
+    A weir over the inlet's perimeter, ``C_w P H sqrt(2 g dH)``, and a drowned orifice
+    through its area, ``C_o A sqrt(2 g dH)``: the smaller passes, or the one the inlet
+    has. ``H`` is the street's water over the rim and ``dH`` its level over the node's
+    head or the rim, whichever is higher, so a full node takes as a free weir would and
+    floods the excess back. A node takes at most ``NETWORK_HELD_FRACTION`` of the water
+    its cell holds over its rim; the nodes of one cell are scaled down alike when they
+    ask for more than it holds over the lowest of their rims.
+    """
+    cell = table.cell
+    crest = table.rim - table.bed
+    level = street.depth[cell]
+    over = level - crest
+    drop = level - np.maximum(table.invert - table.bed + state.depth, crest)
+    takes = table.open & (over > street.dry_tol) & (drop > 0.0)
+    rate = np.sqrt(2.0 * g * np.maximum(drop, 0.0))
+    weir = NETWORK_INLET_WEIR * table.inlet_perimeter * np.maximum(over, 0.0) * rate
+    orifice = NETWORK_INLET_ORIFICE * table.inlet_area * rate
+    has_weir, has_orifice = table.inlet_perimeter > 0.0, table.inlet_area > 0.0
+    q = np.where(
+        has_weir & has_orifice, np.minimum(weir, orifice), np.where(has_weir, weir, orifice)
+    )
+    asked = np.where(takes, q * dt, 0.0)
+    held = NETWORK_HELD_FRACTION * street.area[cell] * np.maximum(over, 0.0)
+    cells = street.depth.size
+    total = np.bincount(cell, weights=asked, minlength=cells)
+    most = np.zeros(cells, dtype=F64)
+    asking = asked > 0.0
+    np.maximum.at(most, cell[asking], held[asking])
+    over_asked = total > most
+    scale = np.where(over_asked, most / np.where(over_asked, total, 1.0), 1.0)
+    return np.minimum(asked * scale[cell], held)
 
 
 def fall_depth(
@@ -742,19 +839,29 @@ def network_step(
     lateral: NDArray[np.float64] | None = None,
     stage: NDArray[np.float64] | None = None,
     *,
+    street: Street | None = None,
     g: float = GRAVITY_G,
 ) -> tuple[NetworkState, StepVolumes]:
     """One step of ``dt`` seconds with ``lateral`` inflow [m^3/s] per node.
 
     Conduit flows come from the heads at the step's start; a storage node gives at most
-    ``NETWORK_HELD_FRACTION`` of its water and this step's lateral inflow, so a node
-    whose conduits would take more has all of them scaled down alike. Water above a
-    node's rim floods out of it. An outfall passes on whatever its conduit brings.
+    ``NETWORK_HELD_FRACTION`` of its water and this step's inflow, so a node whose
+    conduits would take more has all of them scaled down alike. Water above a node's rim
+    floods out of it. An outfall passes on whatever its conduit brings.
+
+    With a ``street``, inlets take water from it first (``street_inflow``), flooded
+    water goes back onto each node's cell, and a cell outfall passes its water onto its
+    cell and stands at the cell's level; it gives the network at most
+    ``NETWORK_HELD_FRACTION`` of its cell's water above its invert. ``stage`` is then
+    ignored for cell outfalls.
     """
     n = table.n_nodes
     inflow = np.zeros(n, dtype=F64) if lateral is None else np.asarray(lateral, F64)
     if np.any(inflow < 0.0):
         raise ValueError("lateral inflow must not be negative")
+    taken_in = (
+        np.zeros(n, dtype=F64) if street is None else street_inflow(table, state, street, dt, g=g)
+    )
     q, a_mid = conduit_flow(table, state, dt, g=g)
 
     # Scale the outflows of a node that would give more than it holds.
@@ -763,8 +870,15 @@ def network_step(
     leaving = np.bincount(table.node_from, weights=leaving_from, minlength=n) + np.bincount(
         table.node_to, weights=leaving_to, minlength=n
     )
-    allowed = NETWORK_HELD_FRACTION * (state.volume / dt + inflow)
-    over = table.storage & (leaving > allowed)
+    allowed = NETWORK_HELD_FRACTION * (state.volume / dt + inflow + taken_in / dt)
+    if street is not None:
+        cell = table.cell
+        water = street.area[cell] * np.maximum(
+            street.depth[cell] - np.maximum(table.invert - table.bed, 0.0), 0.0
+        )
+        allowed = np.where(table.cell_outfall, NETWORK_HELD_FRACTION * water / dt, allowed)
+    limits = table.storage | (table.cell_outfall & (street is not None))
+    over = limits & (leaving > allowed)
     scale = np.where(over, allowed / np.where(over, leaving, 1.0), 1.0)
     q = np.where(q > 0.0, q * scale[table.node_from], q * scale[table.node_to])
 
@@ -773,15 +887,37 @@ def network_step(
         + np.bincount(table.node_to, weights=q, minlength=n)
         - np.bincount(table.node_from, weights=q, minlength=n)
     )
-    volume = np.where(table.storage, state.volume + dt * net, 0.0)
+    volume = np.where(table.storage, state.volume + dt * net + taken_in, 0.0)
     brim = node_volume(table, table.full_depth)
     flooded = np.where(table.storage, np.maximum(volume - brim, 0.0), 0.0)
     volume = volume - flooded
-    outfall = np.where(table.storage, 0.0, dt * net)
+    passed = np.where(table.storage, 0.0, dt * net)
+    if street is None:
+        surface = np.zeros(n, dtype=F64)
+        outfall = passed
+        street_depth = None
+        levels = stage
+    else:
+        onto = table.cell_outfall
+        surface = np.where(table.storage, flooded - taken_in, np.where(onto, passed, 0.0))
+        outfall = np.where(onto, 0.0, passed)
+        street_depth = street.depth + np.bincount(
+            table.cell, weights=surface, minlength=street.depth.size
+        ) / np.where(street.area > 0.0, street.area, 1.0)
+        base = np.where(onto, -np.inf, table.stage) if stage is None else np.asarray(stage, F64)
+        levels = np.where(onto, table.bed + street_depth[table.cell], base)
     fall = fall_depth(table, q, g=g)
-    depth = node_depth(table, volume, state.depth) + outfall_depth(table, q, fall, stage)
+    depth = node_depth(table, volume, state.depth) + outfall_depth(table, q, fall, levels)
     new = NetworkState(volume, depth, q, a_mid, fall)
-    return new, StepVolumes(inflow * dt, flooded, outfall)
+    moved = StepVolumes(
+        inflow * dt,
+        flooded,
+        outfall,
+        np.maximum(-surface, 0.0),
+        np.maximum(surface, 0.0) if street is not None else flooded,
+        street_depth,
+    )
+    return new, moved
 
 
 def network_dt_bound(table: NetworkTable, state: NetworkState, *, g: float = GRAVITY_G) -> float:
@@ -805,19 +941,33 @@ def network_dt_bound(table: NetworkTable, state: NetworkState, *, g: float = GRA
 # flags, then floats. Heights are relative to the conduit's ``from`` node's invert.
 NC_WORDS = 16
 # Static words per node (NN_WORDS): flags, shaft area, full depth, the volume it holds
-# at its rim, its stage above its invert, one spare.
-NN_WORDS = 6
-# Per conduit: flow, middle flow area, free-fall depth (NQ_WORDS).
-NQ_WORDS = 3
+# at its rim, its stage above its invert (a cell outfall: its cell's bed above its
+# invert), the index of the cell it shares water with in ``NetworkWords.cells`` (all
+# ones for a free or stage outfall), its invert above its cell's bed, the inlet's
+# perimeter and area, its mesh cell.
+NN_WORDS = 10
+# Per conduit: flow, middle flow area, free-fall depth, and this step's flow before the
+# nodes scale it (NQ_WORDS).
+NQ_WORDS = 4
 # Per node: volume (hi, lo), depth (NV_WORDS).
 NV_WORDS = 3
-# Per node since the start: lateral inflow, flooded, through the outfall, each a
-# compensated pair (NT_WORDS).
-NT_WORDS = 6
+# Per node since the start: lateral inflow, returned onto the street, out through the
+# outfall and taken from the street, each a compensated pair, then the largest depth and
+# a spare (NT_WORDS). After every node's words, each conduit's largest flow.
+NT_WORDS = 10
+# Per node and step: what its inlet took from the street, and the net onto it (NX_WORDS).
+NX_WORDS = 2
 NC_BOX = 1
 NC_FLAP = 2
 NN_OUTFALL = 1
 NN_STAGED = 2
+NN_CELL = 4
+NN_OPEN = 8
+NO_CELL = 0xFFFFFFFF
+# The columns of a run's network volumes per snapshot [m^3]: held in the network, put
+# into it from outside the model, taken from the street, returned onto it, gone out of
+# the model through outfalls.
+NETWORK_VOLUME_COLUMNS = ("held", "inflow", "taken", "returned", "outfall")
 
 
 @dataclass(frozen=True)
@@ -826,13 +976,33 @@ class NetworkWords:
 
     ``ptr``/``entries`` list each node's conduit ends in conduit order: entry
     ``2 * c + side``, ``side`` 0 where the node is the conduit's ``from`` node and 1 where
-    it is its ``to`` node.
+    it is its ``to`` node. ``cells`` are the mesh cells nodes share water with (every
+    manhole's and cell outfall's), and ``cell_ptr``/``cell_entries`` each one's nodes in
+    node order.
     """
 
     conduits: NDArray[np.uint32]
     nodes: NDArray[np.uint32]
     ptr: NDArray[np.uint32]
     entries: NDArray[np.uint32]
+    cells: NDArray[np.uint32]
+    cell_ptr: NDArray[np.uint32]
+    cell_entries: NDArray[np.uint32]
+
+    def packed(self) -> tuple[NDArray[np.uint32], tuple[int, ...]]:
+        """Every section in one buffer, and the offsets of all but the first: nodes,
+        ptr, entries, cells, cell_ptr, cell_entries."""
+        parts = [
+            self.conduits,
+            self.nodes,
+            self.ptr,
+            self.entries,
+            self.cells,
+            self.cell_ptr,
+            self.cell_entries,
+        ]
+        offsets = np.cumsum([part.size for part in parts])[:-1]
+        return np.concatenate(parts).astype(np.uint32), tuple(int(o) for o in offsets)
 
 
 def _f32_words(values: NDArray[np.float64]) -> NDArray[np.uint32]:
@@ -872,10 +1042,30 @@ def network_words(table: NetworkTable, *, g: float = GRAVITY_G) -> NetworkWords:
     nodes = np.zeros((nn, NN_WORDS), dtype=np.uint32)
     outfall = table.kind == NODE_OUTFALL
     staged = outfall & (table.outfall != OUTFALL_FREE)
-    nodes[:, 0] = np.where(outfall, NN_OUTFALL, 0) | np.where(staged, NN_STAGED, 0)
+    onto = table.cell_outfall
+    nodes[:, 0] = (
+        np.where(outfall, NN_OUTFALL, 0)
+        | np.where(staged, NN_STAGED, 0)
+        | np.where(onto, NN_CELL, 0)
+        | np.where(table.open, NN_OPEN, 0)
+    )
     brim = node_volume(table, table.full_depth)
     stage = np.where(table.outfall == OUTFALL_STAGE, table.stage - table.invert, 0.0)
+    stage = np.where(onto, table.bed - table.invert, stage)
     nodes[:, 1:5] = _f32_words(np.column_stack([table.area, table.full_depth, brim, stage]))
+    shares = table.storage | onto
+    cells, where = np.unique(table.cell[shares], return_inverse=True)
+    index = np.full(nn, NO_CELL, dtype=np.uint32)
+    index[shares] = where.astype(np.uint32)
+    nodes[:, 5] = index
+    nodes[:, 6:9] = _f32_words(
+        np.column_stack([table.invert - table.bed, table.inlet_perimeter, table.inlet_area])
+    )
+    nodes[:, 9] = table.cell.astype(np.uint32)
+    sharing = np.flatnonzero(shares)
+    # Stable: each cell's nodes stay in node order.
+    by_cell = sharing[np.argsort(where, kind="stable")]
+    cell_ptr = np.r_[0, np.cumsum(np.bincount(where, minlength=cells.size))]
 
     owner = np.r_[table.node_from, table.node_to]
     entry = np.r_[2 * np.arange(nc), 2 * np.arange(nc) + 1]
@@ -886,15 +1076,19 @@ def network_words(table: NetworkTable, *, g: float = GRAVITY_G) -> NetworkWords:
         nodes.ravel(),
         ptr.astype(np.uint32),
         entry[order].astype(np.uint32),
+        cells.astype(np.uint32),
+        cell_ptr.astype(np.uint32),
+        by_cell.astype(np.uint32),
     )
 
 
 def state_words(state: NetworkState) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """A state as the kernels hold it: per conduit (flow, middle area, fall), per node
+    """A state as the kernels hold it: per conduit (flow, middle area, fall, flow), per node
     (volume hi, volume lo, depth)."""
     hi = state.volume.astype(np.float32)
     lo = (state.volume - hi.astype(np.float64)).astype(np.float32)
-    conduits = np.column_stack([state.flow, state.area_mid, state.fall]).astype(np.float32)
+    conduits = np.column_stack([state.flow, state.area_mid, state.fall, state.flow])
+    conduits = conduits.astype(np.float32)
     nodes = np.column_stack([hi, lo, state.depth.astype(np.float32)])
     return np.ascontiguousarray(conduits.ravel()), np.ascontiguousarray(nodes.ravel())
 
@@ -933,13 +1127,18 @@ def empty_network() -> NetworkTable:
 __all__ = [
     "CONDUITS_SUFFIX",
     "NC_WORDS",
+    "NETWORK_VOLUME_COLUMNS",
+    "NN_CELL",
+    "NN_OPEN",
     "NN_WORDS",
     "NODES_SUFFIX",
     "NODE_MANHOLE",
     "NODE_OUTFALL",
+    "NO_CELL",
     "NQ_WORDS",
     "NT_WORDS",
     "NV_WORDS",
+    "NX_WORDS",
     "OUTFALL_CELL",
     "OUTFALL_FREE",
     "OUTFALL_STAGE",
@@ -948,6 +1147,7 @@ __all__ = [
     "NetworkTable",
     "NetworkWords",
     "StepVolumes",
+    "Street",
     "conduit_flow",
     "conduit_section",
     "critical_depth",
@@ -966,4 +1166,5 @@ __all__ = [
     "outfall_depth",
     "read_network",
     "state_words",
+    "street_inflow",
 ]

@@ -115,6 +115,14 @@ NETWORK_DRY_DEPTH_M = 1e-5
 # Inertial damping (SWMM's PARTIAL): full inertia below this Froude number at the
 # conduit's middle, none at 1, linear between.
 NETWORK_DAMPING_FROUDE = 0.5
+# A street inlet: a weir over its perimeter, C_w P H sqrt(2 g dH), which is (2/3) C_d
+# P sqrt(2 g) H^1.5 for a sharp crest falling free (C_d 0.6), and a drowned orifice
+# through its open area, C_o A sqrt(2 g dH). The smaller passes; H is the street's water
+# over the rim, dH its level over the node's head or the rim, whichever is higher.
+NETWORK_INLET_WEIR = 0.4
+NETWORK_INLET_ORIFICE = 0.6
+# Backends with the network kernels.
+NETWORK_BACKENDS = frozenset({"gpu_resident_batch"})
 
 # Infiltration (docs/implementation/36-infiltration/plan.md). The mesh column that
 # holds each cell's loss rate, and millimetres per hour as metres per second.

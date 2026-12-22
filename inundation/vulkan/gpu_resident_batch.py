@@ -59,6 +59,7 @@ from ..network import (
     NQ_WORDS,
     NT_WORDS,
     NV_WORDS,
+    NX_WORDS,
     initial_state,
     network_words,
     state_words,
@@ -254,30 +255,50 @@ def _pc_links(
     ]
 
 
-def _pc_network(n_conduits: int, n_nodes: int, g: float) -> list[float]:
+def _pc_network(
+    counts: tuple[int, int, int],
+    offsets: tuple[int, ...],
+    g: float,
+    dry_tol: float,
+    compensate: bool,
+    surface_cfl: float,
+) -> list[float]:
+    """Conduits, nodes and shared cells; the offsets of ``NetworkWords.packed``."""
     return [
-        uint_as_float_bits(n_conduits),
-        uint_as_float_bits(n_nodes),
+        *(uint_as_float_bits(n) for n in counts),
+        *(uint_as_float_bits(o) for o in offsets),
         g,
         NETWORK_DRY_DEPTH_M,
         NETWORK_HELD_FRACTION,
         NETWORK_CFL,
         NETWORK_DAMPING_FROUDE,
+        dry_tol,
+        1.0 if compensate else 0.0,
+        surface_cfl,
     ]
 
 
-# The network kernels in the order a step runs them (NETWORK_*_GLSL); the first,
-# second-to-last and last run one thread per conduit, the others one per node.
-_NETWORK_KERNELS = ("conduit", "scale", "node", "finish", "depth", "bound")
-_NETWORK_PER_CONDUIT = frozenset({"conduit", "finish", "bound"})
+# The network kernels in the order a step runs them (NETWORK_*_GLSL), with what each
+# runs one thread for: conduits, nodes, conduits then cells, or cells then conduits
+# then nodes.
+_NETWORK_KERNELS = ("conduit", "scale", "node", "settle", "bound")
+_NETWORK_THREADS = {
+    "conduit": "conduits",
+    "scale": "nodes",
+    "node": "nodes",
+    "settle": "all",
+    "bound": "both",
+}
 
 
 @dataclasses.dataclass(frozen=True)
 class NetworkReadout:
     """The drainage network as the kernels hold it, in float64.
 
-    Per node: volume and depth; per conduit: flow, middle area, free-fall depth; per
-    node since the start: lateral inflow, flooded and passed through an outfall [m^3].
+    Per node: volume and depth; per conduit: flow, middle area, free-fall depth. Since
+    the start, per node [m^3]: lateral inflow, taken from its street and returned onto
+    it (net per step: flooding, or a cell outfall's water), out of the model through an
+    outfall; and the largest depth per node and flow per conduit.
     """
 
     volume: NDArray[np.float64]
@@ -286,8 +307,23 @@ class NetworkReadout:
     area_mid: NDArray[np.float64]
     fall: NDArray[np.float64]
     inflow: NDArray[np.float64]
-    flooded: NDArray[np.float64]
+    taken: NDArray[np.float64]
+    returned: NDArray[np.float64]
     outfall: NDArray[np.float64]
+    peak_depth: NDArray[np.float64]
+    peak_flow: NDArray[np.float64]
+
+    def totals(self) -> NDArray[np.float64]:
+        """``NETWORK_VOLUME_COLUMNS`` [m^3], summed over the nodes."""
+        return np.array(
+            [
+                self.volume.sum(),
+                self.inflow.sum(),
+                self.taken.sum(),
+                self.returned.sum(),
+                self.outfall.sum(),
+            ]
+        )
 
 
 def _pc_block_mark(nc: int, n_blocks: int, dry_tol: float, all_active: bool) -> list[float]:
@@ -382,11 +418,14 @@ class SWESolverGpuResidentBatch(SWESolver):
         self._n_link_ends = 0
         # (links, 2) volume inlet to outlet and back at every snapshot of a run.
         self.link_volume_snapshots: list[NDArray[np.float64]] = []
+        # Per snapshot, NetworkReadout.totals().
+        self.network_volume_snapshots: list[NDArray[np.float64]] = []
         # Drainage network; none until set_network(). The state words it starts from,
         # which reset() restores.
         self._n_conduits = 0
         self._n_nodes = 0
         self._network_start: tuple[NDArray[np.float32], NDArray[np.float32]] | None = None
+        self._network_push: list[float] = []
         # Infiltration; no cell loses water until set_infiltration().
         self._n_loss = 0
         self._loss_cells = np.zeros(0, dtype=np.int64)
@@ -964,51 +1003,84 @@ class SWESolverGpuResidentBatch(SWESolver):
         if int(table.cell.max()) >= self.N:
             raise ValueError("a node names a cell beyond the mesh")
         words = network_words(table, g=self._g)
-        self.t_net_conduits = self._mgr.tensor(_f32_bits(words.conduits))
-        self.t_net_nodes = self._mgr.tensor(_f32_bits(words.nodes))
-        self.t_net_ptr = self._mgr.tensor(_f32_bits(words.ptr))
-        self.t_net_entries = self._mgr.tensor(_f32_bits(words.entries))
-        self.t_net_q = self._mgr.tensor(np.zeros(NQ_WORDS * table.n_conduits, dtype=np.float32))
-        self.t_net_v = self._mgr.tensor(np.zeros(NV_WORDS * table.n_nodes, dtype=np.float32))
-        self.t_net_scale = self._mgr.tensor(np.ones(table.n_nodes, dtype=np.float32))
-        self.t_net_lateral = self._mgr.tensor(np.zeros(table.n_nodes, dtype=np.float32))
-        self.t_net_tally = self._mgr.tensor(np.zeros(NT_WORDS * table.n_nodes, dtype=np.float32))
-        network = [
-            self.t_net_conduits,
-            self.t_net_nodes,
-            self.t_net_ptr,
-            self.t_net_entries,
+        packed, offsets = words.packed()
+        n_cells = int(words.cells.size)
+        nc, nn = table.n_conduits, table.n_nodes
+        self.t_net_words = self._mgr.tensor(_f32_bits(packed))
+        self.t_net_q = self._mgr.tensor(np.zeros(NQ_WORDS * nc, dtype=np.float32))
+        self.t_net_v = self._mgr.tensor(np.zeros(NV_WORDS * nn, dtype=np.float32))
+        self.t_net_scale = self._mgr.tensor(np.ones(nn, dtype=np.float32))
+        self.t_net_lateral = self._mgr.tensor(np.zeros(nn, dtype=np.float32))
+        self.t_net_tally = self._mgr.tensor(np.zeros(NT_WORDS * nn + nc, dtype=np.float32))
+        self.t_net_exchange = self._mgr.tensor(np.zeros(NX_WORDS * nn, dtype=np.float32))
+        self.t_net_gain = self._mgr.tensor(_f32_bits(np.zeros(max(n_cells, 1), dtype=np.uint32)))
+        dynamic = [
             self.t_net_q,
             self.t_net_v,
             self.t_net_scale,
             self.t_net_lateral,
             self.t_net_tally,
+            self.t_net_exchange,
+            self.t_net_gain,
         ]
-        self._mgr.sequence().record(kp.OpTensorSyncDevice(network)).eval()
-        # Bindings 0-18, the network's at 19-27.
-        tensors = [*self._all_tensors, *network]
-        push = _pc_network(table.n_conduits, table.n_nodes, self._g)
+        self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_net_words, *dynamic])).eval()
+        # Bindings 0-18, the network's static words at 19, the active set at 20-23, the
+        # compensated low word at 24, the per-cell edge CSR at 25-26, the network's
+        # dynamic buffers at 27-33.
+        tensors = [
+            *self._all_tensors,
+            self.t_net_words,
+            *self._active_extra,
+            self.t_h_lo,
+            self.t_cell_edge_ptr,
+            self.t_cell_edge_idx,
+            *dynamic,
+        ]
+        counts = (nc, nn, n_cells)
+        self._network_push = _pc_network(
+            counts, offsets, self._g, self._dry_tol, self.compensated, self._cfl
+        )
+        threads = {
+            "conduits": nc,
+            "nodes": nn,
+            "both": nc + n_cells,
+            "all": n_cells + nc + nn,
+        }
         self._algo_network = {
             name: self._mgr.algorithm(
                 tensors,
                 self._network_spv[name],
                 workgroup=(
-                    math.ceil(
-                        (table.n_conduits if name in _NETWORK_PER_CONDUIT else table.n_nodes)
-                        / self._work_group_size
-                    ),
+                    max(math.ceil(threads[_NETWORK_THREADS[name]] / self._work_group_size), 1),
                     1,
                     1,
                 ),
                 spec_consts=[],
-                push_consts=push,
+                push_consts=self._network_push,
             )
             for name in _NETWORK_KERNELS
         }
         self._barrier_network = kp.OpComputeBarrier(
-            [self.t_net_q, self.t_net_v, self.t_net_scale, self.t_net_tally, self.t_dtbuf]
+            [
+                self.t_net_q,
+                self.t_net_v,
+                self.t_net_scale,
+                self.t_net_tally,
+                self.t_net_exchange,
+                self.t_net_gain,
+                self.t_dtbuf,
+                self.t_h,
+                self.t_hu,
+                self.t_hv,
+                self.t_h_lo,
+                *self._active_extra[:1],
+            ]
         )
-        self._n_conduits, self._n_nodes = table.n_conduits, table.n_nodes
+        self._n_conduits, self._n_nodes = nc, nn
+        if stage is None and table.cell_outfall.any():
+            # A cell outfall starts at its cell's level.
+            h0 = np.asarray(self._h0, dtype=np.float64)
+            stage = np.where(table.cell_outfall, table.bed + h0[table.cell], table.stage)
         self._network_start = state_words(initial_state(table, depth, stage, g=self._g))
         self._restart_network()
 
@@ -1041,7 +1113,8 @@ class SWESolverGpuResidentBatch(SWESolver):
             raise RuntimeError("no network: call set_network() first")
         q = self._download(self.t_net_q).astype(np.float64).reshape(-1, NQ_WORDS)
         v = self._download(self.t_net_v).astype(np.float64).reshape(-1, NV_WORDS)
-        tally = self._download(self.t_net_tally).astype(np.float64).reshape(-1, NT_WORDS)
+        words = self._download(self.t_net_tally).astype(np.float64)
+        tally = words[: NT_WORDS * self._n_nodes].reshape(-1, NT_WORDS)
         return NetworkReadout(
             volume=v[:, 0] + v[:, 1],
             depth=v[:, 2].copy(),
@@ -1049,8 +1122,11 @@ class SWESolverGpuResidentBatch(SWESolver):
             area_mid=q[:, 1].copy(),
             fall=q[:, 2].copy(),
             inflow=tally[:, 0] + tally[:, 1],
-            flooded=tally[:, 2] + tally[:, 3],
+            taken=tally[:, 6] + tally[:, 7],
+            returned=tally[:, 2] + tally[:, 3],
             outfall=tally[:, 4] + tally[:, 5],
+            peak_depth=tally[:, 8].copy(),
+            peak_flow=words[NT_WORDS * self._n_nodes :].copy(),
         )
 
     def download_link_tally(
@@ -1221,9 +1297,10 @@ class SWESolverGpuResidentBatch(SWESolver):
                 rec(seq, self._barrier_link, f"  barrier link {name}")
                 rec(seq, self._barrier_state, f"  barrier link {name} state")
         if self._n_conduits:
-            push = _pc_network(self._n_conduits, self._n_nodes, self._g)
+            push = self._network_push
             for name in _NETWORK_KERNELS:
                 rec(seq, kp.OpAlgoDispatch(self._algo_network[name], push), f"network {name}")
+                # Covers the surface buffers the kernels write too (h, hu, hv, h_lo, blk).
                 rec(seq, self._barrier_network, f"  barrier network {name}")
         if self.active_set:
             self._record_dilation(seq, force=False)
@@ -1401,6 +1478,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             self._reset_to_initial()
             self.open_volume_snapshots = []
             self.link_volume_snapshots = []
+            self.network_volume_snapshots = []
             self.infiltration_volume_snapshots = []
         if self.compensated or self.n_open or self._n_links or self._n_loss or self._n_conduits:
             self._check_error_free_arithmetic()
@@ -1430,6 +1508,8 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.open_volume_snapshots.append(self.download_open_volumes())
             if self._n_links:
                 self.link_volume_snapshots.append(self.download_link_tally()[0])
+            if self._n_conduits:
+                self.network_volume_snapshots.append(self.download_network().totals())
             if self._n_loss:
                 self.infiltration_volume_snapshots.append(self._infiltrated_volume())
 

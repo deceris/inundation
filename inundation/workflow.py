@@ -34,6 +34,15 @@ from .mesh.loader import (
     load_mesh_infiltration_decay,
 )
 from .mesh.roof_rain import RoofCatchment, roof_catchment
+from .network import (
+    CONDUITS_SUFFIX,
+    NODES_SUFFIX,
+    NetworkReport,
+    NetworkTable,
+    empty_network,
+    network_sidecars,
+    read_network,
+)
 from .tuning import (
     ATMOSPHERE_BACKENDS,
     DRY_TOL_DEFAULT,
@@ -44,6 +53,7 @@ from .tuning import (
     MIN_NDIM_NPY_INPUT,
     MM_PER_HOUR,
     MOMENTUM_SNAPSHOT_BACKENDS,
+    NETWORK_BACKENDS,
     NPY_COLS_HUV,
     NPY_COLS_WITH_MANNING,
     OPEN_BOUNDARY_BACKENDS,
@@ -266,6 +276,13 @@ class WorkflowConfig:
     # Run the rows with cover under LINK_MIN_COVER_M too. They are skipped by default:
     # the terrain already has an open path where a line crosses no embankment.
     links_run_low_cover: bool = False
+    # Drainage network (docs/implementation/49-drainage-network/plan.md),
+    # gpu_resident_batch only. None reads ``<mesh name>.nodes.csv`` and
+    # ``<mesh name>.conduits.csv`` beside the mesh when they are there; a path names
+    # another nodes file, whose conduits file sits beside it as ``<name>.conduits.csv``.
+    network_source: str | os.PathLike[str] | None = None
+    # False runs without a network whatever files exist.
+    use_network: bool = True
     # Infiltration: the loss rate of each cell is the mesh file's ``infiltration_mm_h``
     # column (docs/implementation/36-infiltration/plan.md). False runs without it.
     use_infiltration: bool = True
@@ -377,6 +394,25 @@ class WorkflowResult:
     link_volumes_m3: NDArray[np.float64] | None = None
     link_peak_m3s: NDArray[np.float64] | None = None
     link_limited_steps: NDArray[np.int64] | None = None
+    # Drainage network, None when no network ran. ``network_node_ids`` and
+    # ``network_conduit_ids`` are the files' numbers, in their order. Per snapshot
+    # (aligned with snap_times), cumulative [m^3]: ``network_volumes_m3`` (snapshots, 5),
+    # the columns network.NETWORK_VOLUME_COLUMNS: water held in the network, put into it from
+    # outside the model (lateral inflow), taken from the street, returned onto it
+    # (flooding, and what cell outfalls pass on) and gone out of the model through
+    # outfalls. Per node since the start: the largest depth [m], what it took from its
+    # street and returned onto it [m^3] (net per step) and what left through it as an
+    # outfall; per conduit: the largest flow [m^3/s]. A run's balance is
+    # volume_injected_m3 + lateral = volume_final_m3 + held + out + what left through
+    # open edges and the ground.
+    network_node_ids: NDArray[np.int64] | None = None
+    network_conduit_ids: NDArray[np.int64] | None = None
+    network_volumes_m3: NDArray[np.float64] | None = None
+    network_peak_depth_m: NDArray[np.float64] | None = None
+    network_taken_m3: NDArray[np.float64] | None = None
+    network_returned_m3: NDArray[np.float64] | None = None
+    network_outfall_m3: NDArray[np.float64] | None = None
+    network_peak_m3s: NDArray[np.float64] | None = None
     # Infiltration: the volume [m^3] the ground took over the run, the same cumulative
     # at every snapshot (aligned with snap_times), and the depth [m] each cell lost, in
     # solver order. A run's balance is volume_injected_m3 = volume_final_m3 + what left
@@ -910,6 +946,9 @@ class SWEWorkflow:
         self.infiltration_final: NDArray[np.float32] | None = None
         self.infiltration_scale_m: NDArray[np.float32] | None = None
         self.link_report: LinkReport | None = None
+        # The drainage network; empty until prepare() reads its files.
+        self.network: NetworkTable = empty_network()
+        self.network_report: NetworkReport | None = None
         # With route_roof_rain, the area [m^2] each cell rains over in solver order, and
         # the catchment it came from (file order); None when rain falls on every cell.
         self.rain_area: NDArray[np.float64] | None = None
@@ -937,6 +976,27 @@ class SWEWorkflow:
         sidecar = links_sidecar(self.config.mesh_source)
         return sidecar if sidecar.is_file() else None
 
+    def _network_paths(self) -> tuple[Path, Path] | None:
+        """The nodes and conduits files this run reads, if any."""
+        if not self.config.use_network:
+            return None
+        if self.config.network_source is not None:
+            nodes = Path(os.fspath(self.config.network_source))
+            if not nodes.name.endswith(NODES_SUFFIX):
+                raise ValueError(f"network_source must name a {NODES_SUFFIX} file, got {nodes}")
+            conduits = nodes.with_name(nodes.name[: -len(NODES_SUFFIX)] + CONDUITS_SUFFIX)
+            for path in (nodes, conduits):
+                if not path.is_file():
+                    raise FileNotFoundError(f"network file not found: {path}")
+            return nodes, conduits
+        if self.config.mesh_source is None:
+            return None
+        nodes, conduits = network_sidecars(self.config.mesh_source)
+        if nodes.is_file() != conduits.is_file():
+            missing = conduits if nodes.is_file() else nodes
+            raise FileNotFoundError(f"network file not found: {missing} (its pair is there)")
+        return (nodes, conduits) if nodes.is_file() else None
+
     def prepare(self) -> None:
         """Prepare geometry, compile shaders, and allocate solver resources."""
         progress = self.config.progress
@@ -951,6 +1011,7 @@ class SWEWorkflow:
         mesh_source = self.config.mesh_source
         cache_source = self.config.geometry_cache_source
         links_path = self._links_path()
+        network_paths = self._network_paths()
 
         if cache_source is not None:
             # Explicit artifact: the geometry travels on its own, so this path
@@ -1084,6 +1145,23 @@ class SWEWorkflow:
                     f"use one of {sorted(LINK_BACKENDS)}, or set use_links=False"
                 )
 
+        network, network_report = empty_network(), None
+        if network_paths is not None:
+            if mesh_source is None:
+                raise ValueError(
+                    "a network names cells by the mesh file's id column, so it needs "
+                    "mesh_source as well as geometry_cache_source"
+                )
+            network, network_report = read_network(
+                *network_paths, load_mesh_ids(mesh_source), perm, geom
+            )
+            _log(network_report.summary())
+            if network.n_conduits and self.config.solver_impl not in NETWORK_BACKENDS:
+                raise ValueError(
+                    f"a network is not supported by solver_impl {self.config.solver_impl!r}; "
+                    f"use one of {sorted(NETWORK_BACKENDS)}, or set use_network=False"
+                )
+
         infiltration_rate: NDArray[np.float32] | None = None
         infiltration_final: NDArray[np.float32] | None = None
         infiltration_scale_m: NDArray[np.float32] | None = None
@@ -1197,6 +1275,10 @@ class SWEWorkflow:
         self.link_report = link_report
         if links.n:
             cast("Any", solver).set_links(links)
+        self.network = network
+        self.network_report = network_report
+        if network.n_conduits:
+            cast("Any", solver).set_network(network)
         self.infiltration_rate = infiltration_rate
         self.rain_area = rain_area
         self.roof_catchment = catchment
@@ -1372,6 +1454,21 @@ class SWEWorkflow:
                 "link_limited_steps": limited,
             }
 
+        network_fields: dict[str, Any] = {}
+        if self.network.n_conduits:
+            network_solver = cast("Any", self.solver)
+            readout = network_solver.download_network()
+            network_fields = {
+                "network_node_ids": self.network.node.copy(),
+                "network_conduit_ids": self.network.conduit.copy(),
+                "network_volumes_m3": np.stack(network_solver.network_volume_snapshots),
+                "network_peak_depth_m": readout.peak_depth,
+                "network_taken_m3": readout.taken,
+                "network_returned_m3": readout.returned,
+                "network_outfall_m3": readout.outfall,
+                "network_peak_m3s": readout.peak_flow,
+            }
+
         infiltration_fields: dict[str, Any] = {}
         if self.infiltration_rate is not None:
             loss_solver = cast("Any", self.solver)
@@ -1386,6 +1483,7 @@ class SWEWorkflow:
 
         return WorkflowResult(
             **link_fields,
+            **network_fields,
             **infiltration_fields,
             snapshots=snapshots,
             snap_times=snap_times,
