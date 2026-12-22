@@ -46,6 +46,7 @@ from .tuning import (
 
 if TYPE_CHECKING:
     import os
+    from collections.abc import Callable
 
     from numpy.typing import NDArray
 
@@ -194,7 +195,7 @@ def _word(row: dict[str, str], column: str, choices: dict[str, int], default: st
 def read_network(
     nodes_path: str | os.PathLike[str],
     conduits_path: str | os.PathLike[str],
-    cell_ids: NDArray[np.int64],
+    cell_ids: NDArray[np.int64] | Callable[[], NDArray[np.int64]],
     perm: NDArray[np.int32],
     geom: MeshGeometry,
 ) -> tuple[NetworkTable, NetworkReport]:
@@ -202,7 +203,8 @@ def read_network(
 
     ``cell_ids`` is the mesh file's ``id`` column in file row order and ``perm`` the
     file row of each solver cell. A node names its cell by ``cell_id``, by its point
-    ``x``, ``y``, or by both, which must agree. Raises ``ValueError`` naming the node or
+    ``x``, ``y``, or by both, which must agree. ``cell_ids`` may be a function that loads
+    the column: it is called only if a node gives a ``cell_id``. Raises ``ValueError`` naming the node or
     conduit for a row that cannot be run.
     """
     lookup = CellLookup(cell_ids, perm, geom, "the network")

@@ -26,6 +26,7 @@ from .tuning import (
 
 if TYPE_CHECKING:
     import os
+    from collections.abc import Callable
 
     from numpy.typing import NDArray
 
@@ -312,21 +313,29 @@ class CellLookup:
     """Solver cells by the mesh file's ``id`` column, by a point inside them, or both.
 
     ``cell_ids`` is the ``id`` column in file row order and ``perm`` the file row of each
-    solver cell. Shared by the readers of files that name cells: links and the drainage
-    network.
+    solver cell. A function in place of ``cell_ids`` is called on the first lookup by id,
+    so a file that names cells by point alone needs no ids. Shared by the readers of files
+    that name cells: links and the drainage network.
     """
 
     def __init__(
-        self, cell_ids: NDArray[np.int64], perm: NDArray[np.int32], geom: MeshGeometry, what: str
+        self,
+        cell_ids: NDArray[np.int64] | Callable[[], NDArray[np.int64]],
+        perm: NDArray[np.int32],
+        geom: MeshGeometry,
+        what: str,
     ) -> None:
-        if cell_ids.size != geom.N or perm.size != geom.N:
+        if perm.size != geom.N:
             raise ValueError(
-                f"the mesh has {cell_ids.size} ids for {geom.N} cells, so {what} cannot be resolved"
+                f"the cell order has {perm.size} rows for {geom.N} cells, so {what} cannot be "
+                "resolved"
             )
-        self._by_id = np.argsort(cell_ids, kind="stable")
-        self._sorted_ids = cell_ids[self._by_id]
-        if np.any(self._sorted_ids[1:] == self._sorted_ids[:-1]):
-            raise ValueError(f"the mesh's id column repeats a value, so {what} cannot be resolved")
+        self._what = what
+        self._load_ids = cell_ids if callable(cell_ids) else None
+        # The ids in rising order and the file row of each; None until they are loaded.
+        self._ids: tuple[NDArray[np.int64], NDArray[np.int64]] | None = None
+        if not callable(cell_ids):
+            self._ids = self._sorted(cell_ids, geom.N)
         self._solver_of_row = np.empty(geom.N, dtype=np.int64)
         self._solver_of_row[perm] = np.arange(geom.N)
         self._geom = geom
@@ -338,6 +347,22 @@ class CellLookup:
         self._x_sorted: NDArray[np.float64] = np.empty(0, dtype=F64)
         self._widest = 0.0
 
+    def _sorted(
+        self, cell_ids: NDArray[np.int64], n: int
+    ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+        if cell_ids.size != n:
+            raise ValueError(
+                f"the mesh has {cell_ids.size} ids for {n} cells, so {self._what} cannot be "
+                "resolved"
+            )
+        rows = np.argsort(cell_ids, kind="stable")
+        ids = cell_ids[rows]
+        if np.any(ids[1:] == ids[:-1]):
+            raise ValueError(
+                f"the mesh's id column repeats a value, so {self._what} cannot be resolved"
+            )
+        return ids, rows
+
     def outside_by(self, cell: int, x: float, y: float) -> float:
         """How far a world point lies outside a solver cell [m]; zero inside it."""
         geom = self._geom
@@ -346,10 +371,15 @@ class CellLookup:
         return _outside_by(np.array([x, y]) - self._origin, polygon)
 
     def by_id(self, cell_id: float) -> int:
-        at = int(np.searchsorted(self._sorted_ids, int(cell_id)))
-        if at >= self._sorted_ids.size or int(self._sorted_ids[at]) != int(cell_id):
+        if self._ids is None:
+            if self._load_ids is None:
+                raise RuntimeError("no ids and nothing to load them with")
+            self._ids = self._sorted(self._load_ids(), self._geom.N)
+        ids, rows = self._ids
+        at = int(np.searchsorted(ids, int(cell_id)))
+        if at >= ids.size or int(ids[at]) != int(cell_id):
             raise ValueError(f"id {int(cell_id)} is not in the mesh's id column")
-        return int(self._solver_of_row[self._by_id[at]])
+        return int(self._solver_of_row[rows[at]])
 
     def by_point(self, x: float, y: float) -> int:
         """The cell a world point lies in, within the tolerance; the lowest cell on a tie."""

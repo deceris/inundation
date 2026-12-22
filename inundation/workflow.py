@@ -6,6 +6,7 @@ called from an existing Python application.
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 import time
@@ -1164,7 +1165,7 @@ class SWEWorkflow:
                     "mesh_source as well as geometry_cache_source"
                 )
             network, network_report = read_network(
-                *network_paths, load_mesh_ids(mesh_source), perm, geom
+                *network_paths, functools.partial(load_mesh_ids, mesh_source), perm, geom
             )
             _log(network_report.summary())
             step = self.config.network_lengthen_step_s

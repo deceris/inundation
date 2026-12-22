@@ -15,6 +15,7 @@ from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+import pyarrow.parquet as pq
 import pytest
 
 from inundation.network import (
@@ -311,6 +312,21 @@ def test_still_water_at_the_stage_stays_still(tmp_path: Path) -> None:
     # Float32 heights relative to each invert settle within a few micrometres.
     np.testing.assert_allclose(got.depth[:2], [0.7, 0.9], atol=2e-5)
     _closes(bench, got)
+
+
+def test_a_stage_given_with_the_network_holds_for_the_whole_run(tmp_path: Path) -> None:
+    """Still water at a stage of 10.7 m, where the table says 9.6 m."""
+    nodes = [Node(10.0, 13.0), Node(9.8, 13.0), Node(9.6, 12.0, outfall=OUTFALL_STAGE, stage=9.6)]
+    bench = _bench(tmp_path, network(nodes, [Pipe(0, 1, 100.0), Pipe(1, 2, 100.0)]))
+    bench.solver.set_network(
+        bench.table, np.array([0.7, 0.9, 0.0]), stage=np.array([0.0, 0.0, 10.7])
+    )
+    _run(bench.solver, 120.0)
+    got = bench.solver.download_network()
+    np.testing.assert_allclose(got.depth, [0.7, 0.9, 1.1], atol=2e-5)
+    np.testing.assert_allclose(got.flow, 0.0, atol=1e-6)
+    with pytest.raises(ValueError, match="expected 3 nodes"):
+        bench.solver.set_network(bench.table, stage=np.zeros(2))
 
 
 # ── The street ────────────────────────────────────────────────────────────────
@@ -612,6 +628,35 @@ def test_a_run_reads_the_network_beside_its_mesh_and_balances(tmp_path: Path) ->
     assert result.network_peak_m3s is not None
     assert result.network_peak_m3s[0] > 0.0
     assert (np.diff(volumes[:, 2]) >= 0.0).all()
+
+
+def test_an_uncompensated_run_keeps_the_network_uncompensated_too(tmp_path: Path) -> None:
+    """The workflow turns compensation off after it sets the network: no kernel may leave
+    a low word behind. The nodes are named by point, on a mesh with no id column."""
+    mesh = write_mesh(tmp_path / "town.parquet", [Basin(0.0, 0.0, 2, 1, 10.0, 100.0)])
+    pq.write_table(pq.read_table(mesh.path).drop_columns(["id"]), mesh.path)
+    (x0, y0), (x1, y1) = mesh.centre
+    nodes = [
+        {"node": 1, "x": x0, "y": y0, "invert": 98.0, "kind": "manhole", "inlet_area_m2": 0.1},
+        {"node": 2, "x": x1, "y": y1, "invert": 97.0, "kind": "outfall", "inlet_area_m2": ""},
+    ]
+    _write_rows(tmp_path / "town.nodes.csv", nodes)
+    _write_rows(
+        tmp_path / "town.conduits.csv",
+        [{"conduit": 1, "from_node": 1, "to_node": 2, "length_m": 10.0, "diameter_m": 0.3}],
+    )
+    depth = np.full(2, 0.3, dtype=np.float32)
+    compensated = _workflow(mesh.path, depth, np.zeros(2, dtype=np.float32))
+    plain = SWEWorkflow(replace(compensated.config, compensated=False))
+    plain.prepare()
+    for workflow in (compensated, plain):
+        result = workflow.run([SimulationPhase(20.0, [])])
+        assert result.network_taken_m3 is not None
+        assert result.network_taken_m3[0] > 0.1
+    solver: Any = compensated.solver
+    assert np.any(solver.download_h_residual() != 0.0)
+    solver = plain.solver
+    np.testing.assert_array_equal(solver.download_h_residual(), 0.0)
 
 
 def test_use_network_false_runs_without_it(tmp_path: Path) -> None:

@@ -191,6 +191,28 @@ def test_a_network_reads_onto_its_cells(tmp_path: Path) -> None:
     assert "3 nodes (1 outfalls, 2 open to the street)" in report.summary()
 
 
+def test_ids_are_loaded_only_for_a_node_that_gives_one(tmp_path: Path) -> None:
+    """Nodes named by point alone read on a mesh with no id column."""
+    grid = Grid()
+
+    def no_ids() -> NDArray[np.int64]:
+        raise ValueError("the mesh has no ids")
+
+    nodes, conduits = three_nodes(grid)
+    want, _ = read(tmp_path, grid, nodes, conduits)
+    paths = network_sidecars(tmp_path / "city.parquet")
+    with pytest.raises(ValueError, match=r"node 10: the mesh has no ids"):
+        read_network(*paths, no_ids, grid.perm, grid.geom)
+    by_point = [
+        node_row(grid, 10, 1, 17.0, cell_id=""),
+        node_row(grid, 20, 8, 16.5, cell_id=""),
+        node_row(grid, 30, 22, 16.0, cell_id="", kind="outfall"),
+    ]
+    write_csv(paths[0], NODE_COLUMNS, by_point)
+    table, _ = read_network(*paths, no_ids, grid.perm, grid.geom)
+    np.testing.assert_array_equal(table.cell, want.cell)
+
+
 def test_a_stage_outfall_keeps_its_stage(tmp_path: Path) -> None:
     grid = Grid()
     nodes, conduits = three_nodes(grid)

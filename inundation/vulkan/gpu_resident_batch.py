@@ -268,9 +268,10 @@ def _pc_network(
     dry_tol: float,
     compensate: bool,
     surface_cfl: float,
+    start_s: float = 0.0,
 ) -> list[float]:
     """Conduits, nodes and shared cells; the offsets of ``NetworkWords.packed``. The last
-    word is the time the run starts at, set when its steps are recorded."""
+    word is the time the run starts at."""
     return [
         *(uint_as_float_bits(n) for n in counts),
         *(uint_as_float_bits(o) for o in offsets),
@@ -283,7 +284,7 @@ def _pc_network(
         1.0 if compensate else 0.0,
         surface_cfl,
         NETWORK_FLOODING_M3S,
-        0.0,
+        start_s,
     ]
 
 
@@ -434,16 +435,14 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.link_volume_snapshots: list[NDArray[np.float64]] = []
         # Per snapshot, NetworkReadout.totals().
         self.network_volume_snapshots: list[NDArray[np.float64]] = []
-        # Drainage network; none until set_network(). With it, the node depths and stages
-        # a fresh run starts from.
+        # Drainage network; none until set_network(). With it, the node depths a fresh run
+        # starts from, the layout of its static words and the time the run starts at.
         self._n_conduits = 0
         self._n_nodes = 0
         self._network: NetworkTable | None = None
-        self._network_start: tuple[NDArray[np.float64] | None, NDArray[np.float64] | None] = (
-            None,
-            None,
-        )
-        self._network_push: list[float] = []
+        self._network_depth0: NDArray[np.float64] | None = None
+        self._network_layout: tuple[tuple[int, int, int], tuple[int, ...]] = ((0, 0, 0), ())
+        self._network_start_s = 0.0
         # Infiltration; no cell loses water until set_infiltration().
         self._n_loss = 0
         self._loss_cells = np.zeros(0, dtype=np.int64)
@@ -1006,6 +1005,8 @@ class SWESolverGpuResidentBatch(SWESolver):
     ) -> None:
         """A drainage network to run from now on, from still conduits over nodes at
         ``depth`` (default empty, at most the rim or the street over it); call before a run.
+        ``stage`` [m] per node replaces the table's stages for the whole run; only stage
+        outfalls read it.
 
         See ``docs/implementation/49-drainage-network/plan.md``. Nodes take no lateral
         inflow until ``set_network_inflow``. A table with no conduits records no network
@@ -1019,6 +1020,13 @@ class SWESolverGpuResidentBatch(SWESolver):
             raise RuntimeError("the network kernels were not compiled (compile_all)")
         if int(table.cell.max()) >= self.N:
             raise ValueError("a node names a cell beyond the mesh")
+        if stage is not None:
+            stages = np.asarray(stage, dtype=np.float64).reshape(-1)
+            if stages.size != table.n_nodes:
+                raise ValueError(
+                    f"network stage: expected {table.n_nodes} nodes, got {stages.size}"
+                )
+            table = dataclasses.replace(table, stage=stages)
         words = network_words(table, g=self._g)
         packed, offsets = words.packed()
         n_cells = int(words.cells.size)
@@ -1055,10 +1063,8 @@ class SWESolverGpuResidentBatch(SWESolver):
             self.t_cell_edge_idx,
             *dynamic,
         ]
-        counts = (nc, nn, n_cells)
-        self._network_push = _pc_network(
-            counts, offsets, self._g, self._dry_tol, self.compensated, self._cfl
-        )
+        self._network_layout = ((nc, nn, n_cells), offsets)
+        push = self._pc_network_now()
         threads = {
             "conduits": nc,
             "nodes": nn,
@@ -1075,7 +1081,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     1,
                 ),
                 spec_consts=[],
-                push_consts=self._network_push,
+                push_consts=push,
             )
             for name in _NETWORK_KERNELS
         }
@@ -1096,8 +1102,22 @@ class SWESolverGpuResidentBatch(SWESolver):
             ]
         )
         self._n_conduits, self._n_nodes = nc, nn
-        self._network, self._network_start = table, (depth, stage)
+        self._network, self._network_depth0 = table, depth
         self._restart_network(self._h0)
+
+    def _pc_network_now(self) -> list[float]:
+        """The network's push constants for the solver's settings now: ``compensated`` may
+        be set after ``set_network``."""
+        counts, offsets = self._network_layout
+        return _pc_network(
+            counts,
+            offsets,
+            self._g,
+            self._dry_tol,
+            self.compensated,
+            self._cfl,
+            self._network_start_s,
+        )
 
     def _restart_network(self, h: NDArray[np.float32]) -> None:
         """The network's starting state again under a street at depths ``h``, and its
@@ -1107,9 +1127,8 @@ class SWESolverGpuResidentBatch(SWESolver):
         street = Street(
             np.asarray(h, dtype=np.float64), self._area.astype(np.float64), self._dry_tol
         )
-        depth, stage = self._network_start
         conduits, nodes = state_words(
-            initial_state(self._network, depth, stage, street=street, g=self._g)
+            initial_state(self._network, self._network_depth0, street=street, g=self._g)
         )
         tally = np.zeros(self.t_net_tally.size(), dtype=np.float32)
         tally[NT_WORDS - 1 : NT_WORDS * self._n_nodes : NT_WORDS] = NOT_FLOODED
@@ -1331,7 +1350,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                 rec(seq, self._barrier_link, f"  barrier link {name}")
                 rec(seq, self._barrier_state, f"  barrier link {name} state")
         if self._n_conduits:
-            push = self._network_push
+            push = self._pc_network_now()
             for name in _NETWORK_KERNELS:
                 rec(seq, kp.OpAlgoDispatch(self._algo_network[name], push), f"network {name}")
                 # Covers the surface buffers the kernels write too (h, hu, hv, h_lo, blk).
@@ -1560,8 +1579,7 @@ class SWESolverGpuResidentBatch(SWESolver):
         ctrl["cfl_safety"] = self.cfl_safety
         # The network bounds the first step too, a later phase's as well: its state goes on.
         ctrl["last_network"] = self._network_bound()
-        if self._n_conduits:
-            self._network_push[-1] = ticks_to_seconds(start_ticks)
+        self._network_start_s = ticks_to_seconds(start_ticks)
 
         steps_seq = self._record_steps(self.steps_per_graph, use_source)
         retarget_seq = self._record_retarget()
