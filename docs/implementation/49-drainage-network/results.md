@@ -2,8 +2,9 @@
 
 **Status: phases 1 to 3 done: the reader, the float64 reference checked against SWMM,
 the kernels in the resident step, and the street exchange with its volume balance and
-outputs, all checked against the reference.** The NVIDIA timings of phase 4 not
-started. See [plan.md](plan.md).
+outputs, all checked against the reference, then a review that fixed eight things
+([Review fixes](#review-fixes)).** The cost is about +11 % per step on the M1, just
+over the plan's 10 %. The NVIDIA timings of phase 4 not started. See [plan.md](plan.md).
 
 ## Phase 1: reader and reference
 
@@ -16,8 +17,8 @@ a node may name its cell by id, by point or by both. Constants are in `tuning.py
 Each step, in the order the kernels will take:
 
 1. **Conduits**: SWMM's momentum equation, once, from the heads at the step's start.
-   It has semi-implicit friction and local losses, partial inertial damping, SWMM's
-   upstream area weighting and its normal flow limit. A conduit end above its node's
+   It has semi-implicit friction and local losses, partial inertial damping, upstream
+   area weighting toward the end the flow comes from, and SWMM's normal flow limit. A conduit end above its node's
    water takes the lower of its critical and normal depths, as SWMM's free fall does.
 2. **Limit**: a node whose conduits would take more than `NETWORK_HELD_FRACTION` of its
    water and this step's inflow has all its outflows scaled down alike, so no volume
@@ -114,8 +115,8 @@ The network's dt bound goes to word 3 of the dt buffer, not into the surface's
 `atomicMin`. The step control applies it after the surface's bound and after the dry
 fallback (`dt_init` when no cell is wet), so it only ever shortens a step. Folded into
 the surface's minimum, a dry mesh with a wet network would have taken the network's
-bound as the surface's own and run at many times `dt_init`. As for the links, the first
-step of a run comes before any network bound.
+bound as the surface's own and run at many times `dt_init`. The first step of
+a run came before any network bound until the [review fixes](#review-fixes).
 
 The network does not touch the surface yet (phase 3): its inflow is a per-node rate the
 caller sets.
@@ -186,17 +187,17 @@ beside the mesh.
   the area passes `C_o A sqrt(2 g dH)`. The smaller passes, or the one the inlet has
   (`NETWORK_INLET_WEIR` 0.4, `NETWORK_INLET_ORIFICE` 0.6). `H` is the street's water
   over the rim. `dH` is the street's level over the node's head or the rim, whichever is
-  higher, so a full node takes water as a free weir would.
+  higher.
 - **Caps.** An inlet takes at most `NETWORK_HELD_FRACTION` of the water its cell holds
   over its rim. Inlets on one cell are scaled down alike when together they ask for more
   than the cell holds over the lowest of their rims.
-- **Back onto the street.** A node's head never rises above its rim: water above it goes
-  back onto the node's cell in the same step. A full node under a deep street therefore
-  takes what its pipes carry away and floods the rest straight back. The tally records
-  the net per node and step, so taking and returning in one step do not both count.
-  Water reaches the street only this way, never back through an inlet. The plan's
-  level-fraction cap is not needed: the exchange only ever runs toward a node whose head
-  cannot pass the rim.
+- **Back onto the street.** A node floods above its rim, or above the street's level where
+  the street stands over the rim. Under water its shaft goes on to the street's level, so
+  its head reaches the street's and still water stays still. Water crossing between a
+  node and a street over its rim moves both levels, so a step moves at most the volume
+  that makes the two meet (`network.street_exchange`), each of a cell's nodes counting on
+  an equal share of the cell. The tally records the net per node and step. The water in
+  a drowned node's shaft counts as held in the network.
 - **Cell outfalls.** A `cell` outfall passes its water onto its cell and stands at the
   cell's level. When the cell is higher it backs water up the network, at most
   `NETWORK_HELD_FRACTION` of the cell's water above the outfall's invert per step. The
@@ -218,7 +219,7 @@ fewer passes:
 | --- | --- | --- |
 | `network_conduit` | conduit | momentum; the new flow goes to a word of its own, so the old one stays until `settle` |
 | `network_scale` | node | what the inlet takes (the cell's nodes recomputed in node order), then the outflow limit |
-| `network_node` | node | volume from lateral inflow, inlet and scaled flows; flooding; the net onto the street |
+| `network_node` | node | volume from lateral inflow and scaled flows, then the exchange with the street; flooding time |
 | `network_settle` | cell, then conduit, then storage node | the cell's depth from its nodes (fixed order, compensated); the scaled flow, free fall and peak flow; the node's depth and peak depth |
 | `network_bound` | conduit, then cell | an outfall's depth from its single conduit; the conduit's dt bound; a cell the network wetted marks its block, and one that gained water bounds the surface's dt |
 
@@ -234,12 +235,12 @@ reference with a `Street` follows the coupled run exactly. Steps of 0.5 s:
 | Case | Steps | Depth, worst | Flow, worst m³/s | Street, worst | Taken m³ | Returned m³ | Out m³ |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Chain, 0.15 m³/s, dry streets | 1,200 | 2.4e-7 m | 2.7e-7 | 0 | 0 | 0 | 62.25 |
-| Surcharged, floods onto its cell | 600 | 1.3e-6 m | 2.1e-7 | 3.1e-8 m | 0 | 37.38 | 48.44 |
+| Surcharged, floods onto its cell | 600 | 5.4e-7 m | 5.9e-8 | 1.7e-8 m | 0 | 36.38 | 49.19 |
 | Tree, dry streets | 1,200 | 9.9e-7 m | 2.2e-7 | 0 | 0 | 0 | 93.37 |
 | Three inlets: weir and orifice, weir, orifice | 600 | 3.8e-8 m | 4.5e-8 | 6.3e-9 m | 66.29 | 0 | 42.95 |
-| A full node under 1 m of street | 600 | 4.2e-6 m | 7.0e-8 | 2.4e-8 m | 68.50 | 0 | 49.32 |
+| A node under 1 m of street | 600 | 1.9e-7 m | 3.6e-8 | 7.4e-9 m | 92.48 | 13.72 | 58.10 |
 | Chain into a cell outfall | 1,200 | 6.8e-7 m | 1.4e-7 | 8.2e-9 m | 0 | 32.61 | 0 |
-| Cell outfall under 2.5 m, backing up | 600 | 1.7e-6 m | 1.6e-7 | 1.0e-7 m | 147.69 | 87.34 | 0 |
+| Cell outfall under 2.5 m, backing up | 600 | 4.9e-7 m | 7.5e-8 | 1.1e-7 m | 144.54 | 83.19 | 0 |
 
 The volumes agree with the reference to the digits shown. Street and network together
 close to 1e-6 of the volume moved, and the network's own tally closes to its
@@ -251,57 +252,97 @@ compensated pairs.
 default the run reads `<mesh>.nodes.csv` and `<mesh>.conduits.csv` beside the mesh when
 they are there, and refuses one without the other. `WorkflowResult` gains:
 
-- `network_volumes_m3`: per snapshot, the cumulative volumes named in
-  `NETWORK_VOLUME_COLUMNS` (held, lateral inflow, taken, returned, out);
-- per node: peak depth, taken, returned, outfall volume;
-- per conduit: peak flow;
+- `network_volumes_m3`: per snapshot, the volumes named in `NETWORK_VOLUME_COLUMNS`: held
+  then, and lateral inflow, taken, returned and out since the start;
+- per node: peak depth, taken, returned, outfall volume, seconds spent flooding (more
+  than `NETWORK_FLOODING_M3S`) and when it first flooded;
+- per conduit: peak flow and peak fill;
 - the node and conduit ids.
 
-A run's balance: rain and sources plus lateral inflow equal the street, plus the water
+Conduits whose own step limit, running full, is under `network_lengthen_step_s` (0.2 s)
+run as longer ones with the same friction loss and normal flow, and the log says how
+many. A 0.5 m pipe is affected under 4.4 m. A longer conduit holds more water; 0 turns
+this off.
+
+A run's balance: the water at the start, rain and sources plus lateral inflow equal the
+street, plus the water
 held in the network, plus what left through outfalls, open edges and the ground.
 
 ### Cost
 
 `just benchmark-network-cost` on the same Kłodzko setup as phase 2, with a street inlet
-on every manhole (1 m perimeter, 0.1 m²). The rain drains in: after 30 minutes the
-network holds 7,251 m³, having taken 9,823 m³ and flooded 2,572 m³ back. Best of two
-repeats:
+on every manhole (1 m perimeter, 0.1 m²). After 30 minutes of rain the network holds
+7,470 m³, having taken 9,963 m³ and given back 2,493 m³.
 
-| Step | Network kernels | Per step | Cost |
-| --- | --- | --- | --- |
-| No network | | 3.011 ms | |
-| Seven kernels, a state barrier after the gather and the bound | 7 | 3.350 ms | +13.8 % |
-| Seven, without those barriers (10 min) | 7 | 3.358 ms | +12.4 % |
-| Five (`settle`, outfall depths in `bound`) | 5 | 3.297 ms | +9.5 % |
+The baseline alone varies by several percent between runs, more than the difference
+between versions, so one or two repeats do not settle the cost. The figures here are
+medians of 12 pairs of 10-minute runs per version, the two versions taking turns:
 
-The network's barrier already covers the surface buffers its kernels write, so the two
-state barriers were dropped. With five dispatches the full exchange costs less than
-phase 2's six kernels for the pipes alone. The baseline varies by about 2 % between
-sessions (2.94 to 3.01 ms), so the shares above compare runs from one session. Both
-five-kernel repeats moved the same volumes as the seven-kernel ones, to the cubic metre.
+| Version | No network | With it | Added | Cost, median of pairs (range) |
+| --- | --- | --- | --- | --- |
+| Phase 3 as first committed (9ec544a) | 2.956 ms | 3.269 ms | 0.313 ms | +10.5 % (7.0 % to 12.0 %) |
+| After the review fixes | 2.961 ms | 3.286 ms | 0.325 ms | +11.2 % (7.4 % to 13.8 %) |
+
+The plan's target of 10 % is narrowly missed on the M1. Phase 3 first reported +9.5 %
+from two repeats, which the longer comparison does not support. Regrouping seven
+kernels into five did help: single sessions gave +13.8 % and +12.4 % for seven. The time
+is dispatches and barriers, not arithmetic (phase 2).
 
 ### Tests
 
-- `tests/unit/test_gpu_network.py`, 19 on the GPU: the seven cases above, a flood landing
-  on its cell, still water, nodes sharing a shallow cell (scaled alike, never below
-  empty), bit-identical repeats, the dt bound, runs without a network or with one that
-  neither takes nor floods (bit for bit), bad inflow, and two through the workflow (the
-  sidecars read and the balance closing at every snapshot; `use_network=False` and a
-  missing pair).
-- `tests/unit/test_network.py`: 7 more on the host, covering the inlet formulas, a dry
-  street, a full node, the cell cap, inlets sharing a cell, the street and network
-  closing together to 1e-13, and the reader's two new refusals.
+- `tests/unit/test_gpu_network.py`, 26 on the GPU: the seven cases above, with peak fill
+  and flooding time; a flood landing on its cell; still water at a stage; a still lake
+  over grates of different rims and a cell outfall; a lake filling an empty network and
+  coming to rest; nodes sharing a shallow cell; bit-identical repeats of four setups; the
+  dt bound, on the first step and in a later phase; runs without a network, or with one
+  that neither takes nor floods (bit for bit); bad inflow. Three go through the workflow:
+  the sidecars read and the balance closing at every snapshot of two phases;
+  `use_network=False` and a missing pair; short conduits and the final volumes.
+- `tests/unit/test_network.py`: 52 on the host, 5 of them against SWMM. For the street:
+  the inlet formulas, a dry street, a full node, the cell cap, inlets sharing a cell,
+  the street and network closing together to 1e-13, a still lake on cells from 1 m to
+  100 m, water never running from a lower street to a higher one.
 
-The full container suite: 572 passed, 316 skipped. On the M1's GPU, every GPU, cache and
-network test: 353 passed, 5 skipped (the SWMM comparisons).
+The full container suite: 579 passed, 323 skipped. On the M1's GPU, every GPU, cache and
+network test: 367 passed, 5 skipped (the SWMM comparisons, which pass when run with
+`epaswmm`).
+
+## Review fixes
+
+A review after phase 3 found these, all fixed:
+
+1. **A node's head stopped at its rim whatever stood over it.** A still 1 m lake over two
+   grates with rims 0.5 m apart drove 0.55 m³/s through their pipe for good, and water
+   ran from a street at 13.1 m to one at 14.0 m. The plan asked for still water to stay
+   still with a network present; phase 3 had not tested it under water.
+2. **Flows depended on how a conduit was drawn.** The upstream weighting served flow from
+   `from` to `to` only. SWMM turns every conduit downhill first. Turning a chain's
+   conduits round changed its flow by up to 28 % of the peak; now by nothing.
+3. **An outfall whose pipe ends at or above its cell's bed was refused.**
+4. **Short conduits slowed the whole run.** `lengthened` was not used, and used the open
+   channel's wave speed, not the slot's, which is nine times faster and sets the bound. A
+   full 2 m pipe held every step to 0.09 s.
+5. **The first step of a run and of each phase ignored the network's bound.**
+6. **The last network volumes could be stale.** A run ending between output times added
+   its final snapshot only if the surface had changed, so a network still draining under
+   a still surface lost its final row.
+7. **Outputs the plan asked for were missing**: flooding time and duration, peak fill.
+8. **Claims.** The cost (above); the balance was tested at the last snapshot only, and
+   bit-identical repeats for one setup only.
+
+The comparison with SWMM is unchanged to the digits of its table.
+
+Sixty random networks on cells of 0.7 m to 5 m, half with three manholes on one cell,
+stayed finite and never went below empty, and closed to 2e-13 m³. Some still sloshed after
+800 s, by up to 0.3 m in short wide pipes. The swing decays and hardly changes at a fifth
+of the step, so it is water swinging with little friction, not the scheme.
 
 ## Left for later phases
 
-- Lengthening is in (`lengthened`) but untested against SWMM's.
+- `lengthened` differs from SWMM's, which uses the open channel's wave speed.
 - The critical and normal depths are bisections, in the kernels too (24). Dispatches,
   not arithmetic, cost the time today; revisit if profiling on NVIDIA says otherwise.
 - The inlet coefficients are generic; HEC-22 curb and grate ratings would need inlet
   types from the tool that writes the network.
-- A node's head stops at its rim, as SWMM's does without ponding, so a surcharged
-  manhole under a deep street does not push its pipes harder than its rim allows.
-- The network's dt bound is applied from a run's second step on, as for links.
+- A manhole with no inlet lets water out under a flooded street but none in.
+- SWMM's comparison covers the pipes with dry streets only.

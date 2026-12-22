@@ -13,8 +13,8 @@ The equations are SWMM's dynamic wave in node-link form, one explicit step at a 
 - each node's depth from its volume, through the node's storage: its shaft plus half of
   every conduit it ends, with a Preissmann slot above a full conduit's crown;
 - with the street (``Street``): a node with an inlet takes water from its cell's street
-  through a weir or a drowned orifice, and water above a node's rim floods back onto
-  its cell, as does whatever a ``cell`` outfall passes on.
+  through a weir or a drowned orifice, and water above a node's rim and the street over
+  it floods back onto its cell, as does whatever a ``cell`` outfall passes on.
 
 The node volume, not its depth, is what the step carries, so the network's volume closes
 exactly: what is in the nodes, plus what went back onto the street and what left through
@@ -229,7 +229,10 @@ def read_network(
             bed_rims += rim is None
             raised += rim is not None and rim < bed
             rim = bed if rim is None else max(rim, bed)
-            if invert >= rim:
+            if kind == NODE_OUTFALL:
+                # Nothing floods at an outfall: its pipe may end above its cell's bed.
+                rim = max(rim, invert)
+            elif invert >= rim:
                 raise ValueError(f"invert {invert} is not below the rim {rim}")
             area = row_number(row, "area_m2")
             default_area += area is None
@@ -315,7 +318,7 @@ def read_network(
             z_ends: list[float] = []
             for end, offset in zip(ends, offsets, strict=True):
                 z = nodes[end]["invert"] + offset
-                if z >= nodes[end]["rim"]:
+                if nodes[end]["kind"] == NODE_MANHOLE and z >= nodes[end]["rim"]:
                     raise ValueError(
                         f"its end at node {int(nodes[end]['node'])} is not below that node's rim"
                     )
@@ -429,14 +432,17 @@ def read_network(
 
 
 def lengthened(table: NetworkTable, step: float, *, g: float = GRAVITY_G) -> NetworkTable:
-    """The network with every conduit at least as long as a gravity wave travels in
-    ``step`` seconds when full, as SWMM's lengthening step does.
+    """The network with every conduit long enough that, running full, its own bound
+    (``network_dt_bound``) at rest is at least ``step`` seconds.
 
-    Roughness drops with the square root of the stretch, so a full conduit loses the
-    same head to friction as before. The end inverts stay, so its slope drops too.
+    As SWMM's lengthening does, but for the wave speed in the slot, which is what bounds
+    a surcharged conduit here. Roughness drops with the square root of the stretch, so
+    a conduit loses the same head to friction and carries the same normal flow as before.
+    It holds more water, in proportion to its length.
     """
-    least = step * np.sqrt(g * table.rise)
-    length = np.maximum(table.length, least)
+    area, _, _ = section(table.shape, table.rise, table.width, table.rise)
+    wave = np.sqrt(g * area / (NETWORK_SLOT_FRACTION * table.width))
+    length = np.maximum(table.length, step * wave / NETWORK_CFL)
     return replace(table, length=length, manning_n=table.manning_n * np.sqrt(table.length / length))
 
 
@@ -564,15 +570,18 @@ def node_depth(
     volume: NDArray[np.float64],
     guess: NDArray[np.float64] | None = None,
 ) -> NDArray[np.float64]:
-    """Each storage node's depth for a volume up to what it holds at its rim (inverse of
-    ``node_volume``, which rises with the depth). Zero at an outfall.
+    """Each storage node's depth for a volume (inverse of ``node_volume``, which rises
+    with the depth). Zero at an outfall. A node under a flooded street holds more than
+    at its rim: above it the shaft goes on.
 
     Newton's method from ``guess`` (default empty) on the node's surface, kept inside a
     bracket that halves whenever a Newton step would leave it, until the volume is met
     to float64 rounding.
     """
     lo = np.zeros(table.n_nodes, dtype=F64)
-    hi = table.full_depth.copy()
+    # The surface is never smaller than the shaft, so this is above the depth sought.
+    above = np.maximum(volume - node_volume(table, table.full_depth), 0.0)
+    hi = table.full_depth + above / table.area
     y = np.zeros_like(lo) if guess is None else np.clip(guess, lo, hi)
     tol = _VOLUME_RTOL * np.maximum(volume, table.area * table.full_depth)
     for _ in range(_DEPTH_ITERATIONS):
@@ -614,7 +623,7 @@ class StepVolumes:
     """Volumes [m^3] one step moved across the network's bounds, per node."""
 
     inflow: NDArray[np.float64]
-    # Above each node's rim, before what its inlet took this step is set against it.
+    # Out of each manhole over its rim, net of what its inlet took this step.
     flooded: NDArray[np.float64]
     # Through each outfall out of the model; negative where a stage pushed water in. A
     # cell outfall's water goes onto the street instead, with a street.
@@ -649,10 +658,10 @@ def street_inflow(
     A weir over the inlet's perimeter, ``C_w P H sqrt(2 g dH)``, and a drowned orifice
     through its area, ``C_o A sqrt(2 g dH)``: the smaller passes, or the one the inlet
     has. ``H`` is the street's water over the rim and ``dH`` its level over the node's
-    head or the rim, whichever is higher, so a full node takes as a free weir would and
-    floods the excess back. A node takes at most ``NETWORK_HELD_FRACTION`` of the water
+    head or the rim, whichever is higher. A node takes at most ``NETWORK_HELD_FRACTION`` of the water
     its cell holds over its rim; the nodes of one cell are scaled down alike when they
-    ask for more than it holds over the lowest of their rims.
+    ask for more than it holds over the lowest of their rims. ``street_exchange`` then
+    takes no more than would bring the node level with the street.
     """
     cell = table.cell
     crest = table.rim - table.bed
@@ -677,6 +686,45 @@ def street_inflow(
     over_asked = total > most
     scale = np.where(over_asked, most / np.where(over_asked, total, 1.0), 1.0)
     return np.minimum(asked * scale[cell], held)
+
+
+def street_over(table: NetworkTable, street: Street | None) -> NDArray[np.float64]:
+    """Depth [m] of street water over each manhole's rim; zero elsewhere."""
+    if street is None:
+        return np.zeros(table.n_nodes, dtype=F64)
+    over = street.depth[table.cell] - (table.rim - table.bed)
+    return np.where(table.storage, np.maximum(over, 0.0), 0.0)
+
+
+def street_exchange(
+    table: NetworkTable,
+    volume: NDArray[np.float64],
+    asked: NDArray[np.float64],
+    street: Street | None,
+) -> NDArray[np.float64]:
+    """Net volume [m^3] each manhole gives its street this step, negative where it takes.
+
+    ``volume`` is what the node holds before the exchange, ``asked`` what its inlet would
+    take. A node floods above its rim or the street's level over it, whichever is higher,
+    so under water its head reaches the street's and still water stays still. Water
+    crossing between a node and a street over its rim moves both levels: the volume that
+    makes them meet is the most that moves, either way, each of the cell's manholes
+    counting on an equal share of the cell.
+    """
+    over = street_over(table, street)
+    brim = table.full_depth + over
+    surplus = volume - node_volume(table, brim)
+    share = np.ones(table.n_nodes, dtype=F64)
+    if street is not None:
+        sharing = table.storage | table.cell_outfall
+        count = np.bincount(table.cell[sharing], minlength=street.depth.size)
+        area = street.area[table.cell] / np.maximum(count[table.cell], 1)
+        meet = area / (area + node_surface(table, brim))
+        share = np.where(over > 0.0, meet, 1.0)
+    # Never less than the node needs to stay above empty.
+    taken = np.minimum(asked, np.maximum(-surplus * share, -volume))
+    onto = np.where(surplus >= 0.0, surplus * share, -taken)
+    return np.where(table.storage, onto, 0.0)
 
 
 def fall_depth(
@@ -731,12 +779,19 @@ def initial_state(
     depth: NDArray[np.float64] | None = None,
     stage: NDArray[np.float64] | None = None,
     *,
+    street: Street | None = None,
     g: float = GRAVITY_G,
 ) -> NetworkState:
-    """Still conduits over nodes at ``depth`` (default empty)."""
+    """Still conduits over nodes at ``depth`` (default empty), at most their rims or the
+    ``street`` over them. With a street a cell outfall stands at its cell's level."""
+    if street is not None:
+        base = table.stage if stage is None else np.asarray(stage, F64)
+        stage = np.where(table.cell_outfall, table.bed + street.depth[table.cell], base)
     flow = np.zeros(table.n_conduits, dtype=F64)
     start = np.zeros(table.n_nodes, dtype=F64) if depth is None else np.asarray(depth, F64)
-    start = np.where(table.storage, np.minimum(start, table.full_depth), 0.0)
+    start = np.where(
+        table.storage, np.minimum(start, table.full_depth + street_over(table, street)), 0.0
+    )
     fall = fall_depth(table, flow, g=g)
     start = start + outfall_depth(table, flow, fall, stage)
     y_from, y_to = _end_depths(table, table.invert + start)
@@ -755,7 +810,10 @@ def conduit_flow(
     a conduit end's invert counts as the invert, so a free fall pulls no harder than the
     conduit's slope. Flow from an end with no water is zero, a flap stops reverse flow,
     and a conduit flowing downhill that is shallower upstream than downstream, or
-    supercritical upstream, carries at most its normal flow there.
+    supercritical upstream, carries at most its normal flow there. As the Froude number
+    rises the area and radius move from the conduit's middle to the end the flow comes
+    from, whichever end that is: SWMM weights the ``from`` end only, having turned every
+    conduit to run downhill, and here no result depends on how a conduit was drawn.
     """
     head = table.invert + state.depth
     y1, y2 = _end_depths(table, head)
@@ -779,9 +837,11 @@ def conduit_flow(
     full = (y1 >= table.rise) & (y2 >= table.rise)
     froude = np.abs(v) / np.maximum(_celerity(table, a_mid, t_mid, g), 1e-300)
     sigma = np.clip((1.0 - froude) / (1.0 - NETWORK_DAMPING_FROUDE), 0.0, 1.0)
-    rho = np.where(~full & (q_old > 0.0) & (h1 >= h2), sigma, 1.0)
-    a_wtd = a1 + (a_mid - a1) * rho
-    r_wtd = r1 + (r_mid - r1) * rho
+    down_head = ((q_old > 0.0) & (h1 >= h2)) | ((q_old < 0.0) & (h2 >= h1))
+    rho = np.where(~full & down_head, sigma, 1.0)
+    a_up, r_up = np.where(q_old < 0.0, a2, a1), np.where(q_old < 0.0, r2, r1)
+    a_wtd = a_up + (a_mid - a_up) * rho
+    r_wtd = r_up + (r_mid - r_up) * rho
     length = table.length
     wet_r = r_wtd > 0.0
     dq1 = np.where(
@@ -849,8 +909,8 @@ def network_step(
     conduits would take more has all of them scaled down alike. Water above a node's rim
     floods out of it. An outfall passes on whatever its conduit brings.
 
-    With a ``street``, inlets take water from it first (``street_inflow``), flooded
-    water goes back onto each node's cell, and a cell outfall passes its water onto its
+    With a ``street``, inlets take water from it (``street_inflow``), a node floods onto
+    its cell above the street's level over it (``street_exchange``), and a cell outfall passes its water onto its
     cell and stands at the cell's level; it gives the network at most
     ``NETWORK_HELD_FRACTION`` of its cell's water above its invert. ``stage`` is then
     ignored for cell outfalls.
@@ -887,10 +947,10 @@ def network_step(
         + np.bincount(table.node_to, weights=q, minlength=n)
         - np.bincount(table.node_from, weights=q, minlength=n)
     )
-    volume = np.where(table.storage, state.volume + dt * net + taken_in, 0.0)
-    brim = node_volume(table, table.full_depth)
-    flooded = np.where(table.storage, np.maximum(volume - brim, 0.0), 0.0)
-    volume = volume - flooded
+    volume = np.where(table.storage, state.volume + dt * net, 0.0)
+    exchanged = street_exchange(table, volume, taken_in, street)
+    volume = volume - exchanged
+    flooded = np.maximum(exchanged, 0.0)
     passed = np.where(table.storage, 0.0, dt * net)
     if street is None:
         surface = np.zeros(n, dtype=F64)
@@ -899,7 +959,7 @@ def network_step(
         levels = stage
     else:
         onto = table.cell_outfall
-        surface = np.where(table.storage, flooded - taken_in, np.where(onto, passed, 0.0))
+        surface = np.where(onto, passed, exchanged)
         outfall = np.where(onto, 0.0, passed)
         street_depth = street.depth + np.bincount(
             table.cell, weights=surface, minlength=street.depth.size
@@ -952,9 +1012,12 @@ NQ_WORDS = 4
 # Per node: volume (hi, lo), depth (NV_WORDS).
 NV_WORDS = 3
 # Per node since the start: lateral inflow, returned onto the street, out through the
-# outfall and taken from the street, each a compensated pair, then the largest depth and
-# a spare (NT_WORDS). After every node's words, each conduit's largest flow.
-NT_WORDS = 10
+# outfall, taken from the street and seconds spent flooding, each a compensated pair,
+# then the largest depth and when it first flooded (NT_WORDS; NOT_FLOODED before).
+NT_WORDS = 12
+NOT_FLOODED = -1.0
+# After every node's words, each conduit's largest flow and fill (NP_WORDS).
+NP_WORDS = 2
 # Per node and step: what its inlet took from the street, and the net onto it (NX_WORDS).
 NX_WORDS = 2
 NC_BOX = 1
@@ -1134,7 +1197,9 @@ __all__ = [
     "NODES_SUFFIX",
     "NODE_MANHOLE",
     "NODE_OUTFALL",
+    "NOT_FLOODED",
     "NO_CELL",
+    "NP_WORDS",
     "NQ_WORDS",
     "NT_WORDS",
     "NV_WORDS",
@@ -1166,5 +1231,7 @@ __all__ = [
     "outfall_depth",
     "read_network",
     "state_words",
+    "street_exchange",
     "street_inflow",
+    "street_over",
 ]

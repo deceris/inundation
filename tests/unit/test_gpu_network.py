@@ -11,7 +11,7 @@ the network's dt bound, volume, determinism, and runs without a network.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -22,13 +22,14 @@ from inundation.network import (
     OUTFALL_CELL,
     OUTFALL_FREE,
     OUTFALL_STAGE,
+    NetworkState,
     Street,
     empty_network,
     initial_state,
     network_dt_bound,
     network_step,
 )
-from inundation.tuning import SIM_TICKS_PER_SECOND
+from inundation.tuning import NETWORK_FLOODING_M3S, SIM_TICKS_PER_SECOND
 from inundation.workflow import SimulationPhase, SWEWorkflow, WorkflowConfig
 
 from ._fixtures import requires_vulkan
@@ -41,7 +42,7 @@ if TYPE_CHECKING:
 
     from numpy.typing import NDArray
 
-    from inundation.network import NetworkState, NetworkTable
+    from inundation.network import NetworkTable
     from inundation.vulkan.gpu_resident_batch import NetworkReadout
 
 pytestmark = requires_vulkan
@@ -145,15 +146,23 @@ class Reference:
     taken: float
     returned: float
     outfall: float
+    flooding_s: NDArray[np.float64]
+    peak_fill: NDArray[np.float64]
+
+
+def _start(bench: Bench) -> NetworkState:
+    street = Street(bench.street0, bench.area, bench.solver._dry_tol)
+    return initial_state(bench.table, bench.depth0, street=street)
 
 
 def _reference(bench: Bench, steps: int) -> Reference:
     """``steps`` float64 steps of ``DT`` with the street, from where the bench starts."""
     table = bench.table
-    stage = np.where(table.cell_outfall, table.bed + bench.street0[table.cell], table.stage)
-    state = initial_state(table, bench.depth0, stage)
+    state = _start(bench)
     street = bench.street0.copy()
     totals = np.zeros(4)
+    flooding = np.zeros(table.n_nodes)
+    fill = np.zeros(table.n_conduits)
     for _ in range(steps):
         state, moved = network_step(
             table,
@@ -165,7 +174,13 @@ def _reference(bench: Bench, steps: int) -> Reference:
         assert moved.street_depth is not None
         street = moved.street_depth
         totals += [x.sum() for x in (moved.inflow, moved.taken, moved.returned, moved.outfall)]
-    return Reference(state, street, *(float(x) for x in totals))
+        flooding += DT * (table.storage & (moved.returned > NETWORK_FLOODING_M3S * DT))
+        head = table.invert + state.depth
+        y_from = np.maximum(head[table.node_from] - table.z_from, 0.0)
+        y_to = np.maximum(head[table.node_to] - table.z_to, 0.0)
+        fill = np.maximum(fill, np.minimum(0.5 * (y_from + y_to) / table.rise, 1.0))
+    inflow, taken, returned, outfall = (float(x) for x in totals)
+    return Reference(state, street, inflow, taken, returned, outfall, flooding, fill)
 
 
 def _steps(bench: Bench, seconds: float) -> tuple[NetworkReadout, Reference]:
@@ -182,6 +197,9 @@ def _matches(bench: Bench, got: NetworkReadout, want: Reference, flow_scale: flo
     np.testing.assert_allclose(got.volume, want.state.volume, rtol=1e-4, atol=2e-4)
     street = bench.solver.download_h().astype(np.float64)
     np.testing.assert_allclose(street, want.street, atol=5e-5)
+    np.testing.assert_allclose(got.peak_fill, want.peak_fill, atol=1e-4)
+    np.testing.assert_allclose(got.flooding_s, want.flooding_s, atol=4 * DT)
+    np.testing.assert_array_equal(np.isnan(got.first_flooded_s), got.flooding_s == 0.0)
     assert got.taken.sum() == pytest.approx(want.taken, rel=1e-4, abs=1e-5)
     assert got.returned.sum() == pytest.approx(want.returned, rel=1e-4, abs=1e-5)
     assert got.outfall.sum() == pytest.approx(want.outfall, rel=1e-4, abs=1e-5)
@@ -192,10 +210,7 @@ def _closes(bench: Bench, got: NetworkReadout) -> None:
     """The network's own tally closes, and so does the street with the network: what
     is on the street, in the nodes and gone through outfalls is what was there and put
     into the nodes."""
-    stage = np.where(
-        bench.table.cell_outfall, bench.table.bed + bench.street0[bench.table.cell], 0.0
-    )
-    start = float(initial_state(bench.table, bench.depth0, stage).volume.sum())
+    start = float(_start(bench).volume.sum())
     held = got.volume.sum() + got.returned.sum() + got.outfall.sum()
     assert held == pytest.approx(start + got.inflow.sum() + got.taken.sum(), rel=1e-6, abs=1e-9)
     street = bench.solver.download_h().astype(np.float64)
@@ -276,10 +291,13 @@ def test_a_surcharged_network_floods_onto_its_cell(tmp_path: Path) -> None:
     bench = _bench(tmp_path, _surcharged(), lateral=[0.35, 0.0, 0.0, 0.0])
     got, _ = _steps(bench, 300.0)
     assert got.returned[0] > 10.0
-    assert got.depth[0] == pytest.approx(1.2, abs=1e-5)
-    assert got.peak_depth[0] == pytest.approx(1.2, abs=1e-5)
     cell = bench.table.cell[0]
     street = bench.solver.download_h().astype(np.float64)
+    # Full to its rim, 1.2 m, and then level with what it put on the street.
+    assert got.depth[0] == pytest.approx(1.2 + street[cell], abs=1e-3)
+    assert got.peak_depth[0] == pytest.approx(got.depth[0], abs=1e-3)
+    assert 10.0 < got.first_flooded_s[0] < 290.0
+    assert got.flooding_s[0] == pytest.approx(300.0 - got.first_flooded_s[0], abs=2 * DT)
     assert street[cell] * bench.area[cell] == pytest.approx(got.returned[0], rel=1e-5)
     _closes(bench, got)
 
@@ -308,18 +326,58 @@ def test_inlets_take_street_water_as_the_reference(tmp_path: Path) -> None:
     _matches(bench, got, want, 0.2)
 
 
-def test_a_full_node_floods_back_what_its_pipes_cannot_carry(tmp_path: Path) -> None:
-    """A deep street over a large inlet: the node fills to its rim and the street loses
-    only what the pipes carry away; the rest floods straight back."""
+def test_a_node_under_a_deep_street_takes_what_its_pipes_carry(tmp_path: Path) -> None:
+    """A deep street over a large inlet: the node fills to near the street's level, and
+    the street loses only what filled the network and what the pipes carry away."""
     bench = _bench(tmp_path, _surcharged(2.0, 0.3), street=[1.0, 0.0, 0.0, 0.0])
     got, want = _steps(bench, 300.0)
-    assert got.depth[0] == pytest.approx(1.2, abs=1e-5)
-    assert got.returned[0] == 0.0
-    # Net per step: the node took what filled the network and left it.
-    assert got.taken[0] == pytest.approx(
+    street = float(bench.solver.download_h()[bench.table.cell[0]])
+    assert 1.2 < got.depth[0] < 1.2 + street
+    assert got.taken[0] - got.returned[0] == pytest.approx(
         got.volume.sum() + got.outfall.sum() + got.returned[1:].sum(), rel=1e-5
     )
     _matches(bench, got, want, 0.5)
+
+
+def _lake(tmp_path: Path, depth: list[float]) -> tuple[Any, NetworkTable]:
+    """A still 1 m lake over 16 cells of 2 m, with grates at rims 100.5 and 100.0 joined
+    by a pipe, and a cell outfall under the same lake."""
+    mesh = write_mesh(tmp_path / "mesh.parquet", [Basin(0.0, 0.0, 4, 4, 2.0, 100.0)])
+    workflow = _workflow(mesh.path, np.ones(16, np.float32), np.zeros(16, np.float32))
+    assert workflow.perm is not None
+    nodes = [
+        Node(98.0, 100.5, perimeter=2.0, opening=0.3),
+        Node(97.8, 100.0, perimeter=2.0, opening=0.3),
+        Node(97.6, 99.0, outfall=OUTFALL_CELL),
+    ]
+    table = network(nodes, [Pipe(0, 1, 20.0), Pipe(1, 2, 20.0)])
+    cells = np.argsort(workflow.perm)[[0, 15, 5]]
+    table = replace(table, cell=cells, bed=np.full(3, 100.0))
+    solver: Any = workflow.solver
+    solver.set_network(table, np.array(depth))
+    return solver, table
+
+
+def test_a_still_lake_over_the_network_stays_still(tmp_path: Path) -> None:
+    solver, table = _lake(tmp_path, [9.0, 9.0, 0.0])
+    _run(solver, 300.0, dt_max=0.25, dt_init=0.25)
+    got = solver.download_network()
+    np.testing.assert_allclose(table.invert + got.depth, 101.0, atol=2e-5)
+    np.testing.assert_allclose(got.flow, 0.0, atol=2e-5)
+    np.testing.assert_allclose(solver.download_h(), 1.0, atol=1e-5)
+    assert np.hypot(solver.download_hu(), solver.download_hv()).max() < 1e-4
+
+
+def test_a_lake_fills_an_empty_network_and_comes_to_rest(tmp_path: Path) -> None:
+    solver, table = _lake(tmp_path, [0.0, 0.0, 0.0])
+    _run(solver, 900.0, dt_max=0.25, dt_init=0.25)
+    got = solver.download_network()
+    h = solver.download_h().astype(np.float64)
+    assert got.volume.sum() > 5.0
+    assert (h * 4.0).sum() + got.volume.sum() == pytest.approx(64.0, rel=1e-6)
+    np.testing.assert_allclose(table.invert + got.depth, 100.0 + h.mean(), atol=5e-3)
+    np.testing.assert_allclose(got.flow, 0.0, atol=0.02)
+    assert np.ptp(h) < 5e-3
 
 
 def test_a_cell_outfall_puts_its_water_on_its_cell(tmp_path: Path) -> None:
@@ -360,17 +418,32 @@ def test_nodes_sharing_a_cell_share_its_water(tmp_path: Path) -> None:
     _matches(bench, got, want, 0.1)
 
 
-def test_repeat_runs_are_bit_identical(tmp_path: Path) -> None:
-    table = _chain(inlets=((1.5, 0.1), (0.0, 0.0), (0.0, 0.0)), outfall=OUTFALL_CELL)
-    bench = _bench(tmp_path, table, street=[0.3, 0.0, 0.0, 0.1], lateral=[0.05, 0.0, 0.0, 0.0])
+@pytest.mark.parametrize(
+    ("make", "street", "lateral"),
+    [
+        (_tree, None, [0.12, 0.08, 0.0, 0.0, 0.0, 0.0]),
+        (_surcharged, [1.0, 0.0, 0.0, 0.0], [0.35, 0.0, 0.0, 0.0]),
+        (
+            lambda: _chain(inlets=((1.5, 0.1), (0.0, 0.0), (0.0, 0.0)), outfall=OUTFALL_CELL),
+            [0.3, 0.0, 0.0, 0.1],
+            [0.05, 0.0, 0.0, 0.0],
+        ),
+        (lambda: _chain(outfall=OUTFALL_CELL), [0.0, 0.0, 0.0, 2.5], None),
+    ],
+    ids=["tree", "surcharged", "inlet", "drowned outfall"],
+)
+def test_repeat_runs_are_bit_identical(
+    tmp_path: Path, make: Any, street: list[float] | None, lateral: list[float] | None
+) -> None:
+    bench = _bench(tmp_path, make(), street=street, lateral=lateral)
     readouts, streets = [], []
     for _ in range(2):
         _run(bench.solver, 200.0)
         readouts.append(bench.solver.download_network())
         streets.append(bench.solver.download_h())
-    first, second = readouts
-    for name in ("volume", "depth", "flow", "taken", "returned", "outfall", "peak_flow"):
-        np.testing.assert_array_equal(getattr(first, name), getattr(second, name))
+    for field in fields(readouts[0]):
+        first, second = (getattr(readout, field.name) for readout in readouts)
+        np.testing.assert_array_equal(first, second, err_msg=field.name)
     np.testing.assert_array_equal(streets[0], streets[1])
 
 
@@ -379,8 +452,7 @@ def test_repeat_runs_are_bit_identical(tmp_path: Path) -> None:
 
 def test_the_networks_bound_sets_the_step(tmp_path: Path) -> None:
     """On a dry mesh the surface falls back to dt_init (here 15 s); the network's bound
-    shortens that, and the GPU takes the reference's steps. The first step comes before
-    any bound, as on the surface."""
+    shortens that from the first step on, and the GPU takes the reference's steps."""
     nodes = [
         Node(10.0, 13.0),
         Node(9.9, 12.9),
@@ -392,7 +464,7 @@ def test_the_networks_bound_sets_the_step(tmp_path: Path) -> None:
     _run(bench.solver, 300.0, dt_max=15.0, dt_init=15.0)
 
     state = initial_state(bench.table)
-    t, steps, dt = 0.0, 0, 15.0
+    t, steps, dt = 0.0, 0, min(network_dt_bound(bench.table, state), 15.0)
     while t < 300.0 - 1e-9:
         dt = min(dt, 300.0 - t)
         state, _ = network_step(bench.table, state, dt, bench.lateral)
@@ -403,6 +475,33 @@ def test_the_networks_bound_sets_the_step(tmp_path: Path) -> None:
     assert steps > 10
     assert abs(bench.solver.steps_total - steps) <= 1
     np.testing.assert_allclose(bench.solver.download_network().depth, state.depth, atol=1e-4)
+
+
+def test_a_later_phase_starts_at_the_networks_bound(tmp_path: Path) -> None:
+    """Full pipes bound the step near 0.4 s; a phase resumed over a dry street must not
+    take its first step at dt_init, 2 s."""
+    nodes = [Node(10.0, 13.0), Node(9.95, 13.0), Node(9.9, 11.0, outfall=OUTFALL_FREE)]
+    table = network(nodes, [Pipe(0, 1, 10.0), Pipe(1, 2, 10.0)])
+    bench = _bench(tmp_path, table, lateral=[0.6, 0.0, 0.0])
+    solver = bench.solver
+    _run(solver, 100.0, dt_max=2.0, dt_init=2.0)
+    now = solver.download_network()
+    bound = network_dt_bound(
+        bench.table, NetworkState(now.volume, now.depth, now.flow, now.area_mid, now.fall)
+    )
+    assert bound < 1.0
+    before = solver.steps_total
+    solver.run(
+        t_end=102.0,
+        output_interval_s=100.0,
+        dt_max=2.0,
+        dt_init=2.0,
+        cfl_interval=1,
+        progress=False,
+        resume=True,
+        t_start=100.0,
+    )
+    assert solver.steps_total - before >= math.floor(2.0 / bound)
 
 
 def test_an_empty_network_leaves_the_run_as_it_was(tmp_path: Path) -> None:
@@ -479,7 +578,9 @@ def test_a_run_reads_the_network_beside_its_mesh_and_balances(tmp_path: Path) ->
     assert workflow.network.n_conduits == 1
     assert workflow.network_report is not None
     rain = 50.0 / 1000.0 / 3600.0
-    result = workflow.run([SimulationPhase(300.0, [], rain_m_per_s=rain)])
+    result = workflow.run(
+        [SimulationPhase(200.0, [], rain_m_per_s=rain), SimulationPhase(95.0, [])]
+    )
 
     assert result.network_volumes_m3 is not None
     volumes = result.network_volumes_m3
@@ -493,6 +594,19 @@ def test_a_run_reads_the_network_beside_its_mesh_and_balances(tmp_path: Path) ->
     assert result.volume_final_m3 + held == pytest.approx(
         before + result.volume_injected_m3, rel=1e-6
     )
+    # And at every snapshot, across the phases, to the run's end.
+    assert workflow.geom is not None
+    area = workflow.geom.area.astype(np.float64)
+    assert result.snap_times[-1] == 295.0
+    for time, h, row in zip(result.snap_times, result.snapshots, volumes, strict=True):
+        fallen = rain * min(time, 200.0) * area.sum()
+        assert float((h * area).sum()) + row[0] == pytest.approx(before + fallen, rel=1e-6)
+    assert result.network_peak_fill is not None
+    assert 0.0 < result.network_peak_fill[0] <= 1.0
+    assert result.network_flooding_s is not None
+    assert result.network_first_flooded_s is not None
+    assert result.network_flooding_s[0] == 0.0
+    assert np.isnan(result.network_first_flooded_s[0])
     assert result.network_conduit_ids is not None
     assert result.network_conduit_ids.tolist() == [7]
     assert result.network_peak_m3s is not None
@@ -522,3 +636,31 @@ def test_use_network_false_runs_without_it(tmp_path: Path) -> None:
     (tmp_path / "town.conduits.csv").unlink()
     with pytest.raises(FileNotFoundError, match="its pair is there"):
         _workflow(mesh.path, zeros, zeros)
+
+
+def test_short_conduits_do_not_slow_the_run_and_the_last_volumes_are_the_ends(
+    tmp_path: Path,
+) -> None:
+    """A 1 m pipe runs as a longer one unless told not to, and a network draining under
+    a dry surface still reports its volumes at the run's end, between output times."""
+    mesh = write_mesh(tmp_path / "town.parquet", [Basin(0.0, 0.0, 2, 1, 10.0, 100.0)])
+    nodes = [
+        {"node": 1, "cell_id": int(mesh.ids[0]), "invert": 98.0, "kind": "manhole"},
+        {"node": 2, "cell_id": int(mesh.ids[1]), "invert": 97.99, "kind": "outfall"},
+    ]
+    conduit = {"conduit": 1, "from_node": 1, "to_node": 2, "length_m": 1.0, "diameter_m": 0.5}
+    _write_rows(tmp_path / "town.nodes.csv", nodes)
+    _write_rows(tmp_path / "town.conduits.csv", [conduit])
+    zeros = np.zeros(2, dtype=np.float32)
+    workflow = _workflow(mesh.path, zeros, zeros)
+    assert workflow.network.length[0] == pytest.approx(4.36, abs=0.01)
+    as_given = SWEWorkflow(replace(workflow.config, network_lengthen_step_s=0.0))
+    as_given.prepare()
+    assert as_given.network.length[0] == 1.0
+
+    solver: Any = workflow.solver
+    solver.set_network_inflow(np.array([0.05, 0.0], dtype=np.float32))
+    result = workflow.run([SimulationPhase(15.0, [])])
+    assert result.snap_times == [0.0, 10.0, 15.0]
+    assert result.network_volumes_m3 is not None
+    assert result.network_volumes_m3[-1, 1] == pytest.approx(0.75, rel=1e-5)

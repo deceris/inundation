@@ -56,11 +56,16 @@ from ..mesh.blocks import (
 )
 from ..mesh.reconstruction import cell_bed_gradient, edge_midpoint_offsets
 from ..network import (
+    NOT_FLOODED,
+    NP_WORDS,
     NQ_WORDS,
     NT_WORDS,
     NV_WORDS,
     NX_WORDS,
+    NetworkState,
+    Street,
     initial_state,
+    network_dt_bound,
     network_words,
     state_words,
 )
@@ -73,6 +78,7 @@ from ..tuning import (
     NETWORK_CFL,
     NETWORK_DAMPING_FROUDE,
     NETWORK_DRY_DEPTH_M,
+    NETWORK_FLOODING_M3S,
     NETWORK_HELD_FRACTION,
     OPEN_INFLOW,
     OPEN_STAGE,
@@ -263,7 +269,8 @@ def _pc_network(
     compensate: bool,
     surface_cfl: float,
 ) -> list[float]:
-    """Conduits, nodes and shared cells; the offsets of ``NetworkWords.packed``."""
+    """Conduits, nodes and shared cells; the offsets of ``NetworkWords.packed``. The last
+    word is the time the run starts at, set when its steps are recorded."""
     return [
         *(uint_as_float_bits(n) for n in counts),
         *(uint_as_float_bits(o) for o in offsets),
@@ -275,6 +282,8 @@ def _pc_network(
         dry_tol,
         1.0 if compensate else 0.0,
         surface_cfl,
+        NETWORK_FLOODING_M3S,
+        0.0,
     ]
 
 
@@ -298,7 +307,9 @@ class NetworkReadout:
     Per node: volume and depth; per conduit: flow, middle area, free-fall depth. Since
     the start, per node [m^3]: lateral inflow, taken from its street and returned onto
     it (net per step: flooding, or a cell outfall's water), out of the model through an
-    outfall; and the largest depth per node and flow per conduit.
+    outfall. Also since the start: per node the largest depth, the seconds it flooded and
+    when it first did (NaN: never); per conduit the largest flow and the largest fill, its
+    middle depth as a share of its rise.
     """
 
     volume: NDArray[np.float64]
@@ -311,7 +322,10 @@ class NetworkReadout:
     returned: NDArray[np.float64]
     outfall: NDArray[np.float64]
     peak_depth: NDArray[np.float64]
+    flooding_s: NDArray[np.float64]
+    first_flooded_s: NDArray[np.float64]
     peak_flow: NDArray[np.float64]
+    peak_fill: NDArray[np.float64]
 
     def totals(self) -> NDArray[np.float64]:
         """``NETWORK_VOLUME_COLUMNS`` [m^3], summed over the nodes."""
@@ -420,11 +434,15 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.link_volume_snapshots: list[NDArray[np.float64]] = []
         # Per snapshot, NetworkReadout.totals().
         self.network_volume_snapshots: list[NDArray[np.float64]] = []
-        # Drainage network; none until set_network(). The state words it starts from,
-        # which reset() restores.
+        # Drainage network; none until set_network(). With it, the node depths and stages
+        # a fresh run starts from.
         self._n_conduits = 0
         self._n_nodes = 0
-        self._network_start: tuple[NDArray[np.float32], NDArray[np.float32]] | None = None
+        self._network: NetworkTable | None = None
+        self._network_start: tuple[NDArray[np.float64] | None, NDArray[np.float64] | None] = (
+            None,
+            None,
+        )
         self._network_push: list[float] = []
         # Infiltration; no cell loses water until set_infiltration().
         self._n_loss = 0
@@ -834,8 +852,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             self._upload(self.t_link_tally, np.zeros(self.t_link_tally.size(), dtype=np.float32))
         if self._n_loss:
             self._upload(self.t_loss_taken, np.zeros(self.t_loss_taken.size(), dtype=np.float32))
-        if self._network_start is not None:
-            self._restart_network()
+        self._restart_network(h0)
 
     def set_infiltration(
         self,
@@ -988,14 +1005,14 @@ class SWESolverGpuResidentBatch(SWESolver):
         stage: NDArray[np.float64] | None = None,
     ) -> None:
         """A drainage network to run from now on, from still conduits over nodes at
-        ``depth`` (default empty); call before a run.
+        ``depth`` (default empty, at most the rim or the street over it); call before a run.
 
         See ``docs/implementation/49-drainage-network/plan.md``. Nodes take no lateral
         inflow until ``set_network_inflow``. A table with no conduits records no network
         kernel, so the run is the one without a network, bit for bit.
         """
         self._n_conduits = self._n_nodes = 0
-        self._network_start = None
+        self._network = None
         if table.n_conduits == 0:
             return
         if len(self._network_spv) != len(_NETWORK_KERNELS):
@@ -1011,7 +1028,9 @@ class SWESolverGpuResidentBatch(SWESolver):
         self.t_net_v = self._mgr.tensor(np.zeros(NV_WORDS * nn, dtype=np.float32))
         self.t_net_scale = self._mgr.tensor(np.ones(nn, dtype=np.float32))
         self.t_net_lateral = self._mgr.tensor(np.zeros(nn, dtype=np.float32))
-        self.t_net_tally = self._mgr.tensor(np.zeros(NT_WORDS * nn + nc, dtype=np.float32))
+        self.t_net_tally = self._mgr.tensor(
+            np.zeros(NT_WORDS * nn + NP_WORDS * nc, dtype=np.float32)
+        )
         self.t_net_exchange = self._mgr.tensor(np.zeros(NX_WORDS * nn, dtype=np.float32))
         self.t_net_gain = self._mgr.tensor(_f32_bits(np.zeros(max(n_cells, 1), dtype=np.uint32)))
         dynamic = [
@@ -1077,26 +1096,37 @@ class SWESolverGpuResidentBatch(SWESolver):
             ]
         )
         self._n_conduits, self._n_nodes = nc, nn
-        if stage is None and table.cell_outfall.any():
-            # A cell outfall starts at its cell's level.
-            h0 = np.asarray(self._h0, dtype=np.float64)
-            stage = np.where(table.cell_outfall, table.bed + h0[table.cell], table.stage)
-        self._network_start = state_words(initial_state(table, depth, stage, g=self._g))
-        self._restart_network()
+        self._network, self._network_start = table, (depth, stage)
+        self._restart_network(self._h0)
 
-    def _restart_network(self) -> None:
-        """The network's starting state again, and its tally at zero."""
-        if self._network_start is None:
+    def _restart_network(self, h: NDArray[np.float32]) -> None:
+        """The network's starting state again under a street at depths ``h``, and its
+        tally at zero."""
+        if self._network is None:
             return
-        conduits, nodes = self._network_start
+        street = Street(
+            np.asarray(h, dtype=np.float64), self._area.astype(np.float64), self._dry_tol
+        )
+        depth, stage = self._network_start
+        conduits, nodes = state_words(
+            initial_state(self._network, depth, stage, street=street, g=self._g)
+        )
+        tally = np.zeros(self.t_net_tally.size(), dtype=np.float32)
+        tally[NT_WORDS - 1 : NT_WORDS * self._n_nodes : NT_WORDS] = NOT_FLOODED
         self._set_tensor_host_data(self.t_net_q, conduits)
         self._set_tensor_host_data(self.t_net_v, nodes)
-        self._set_tensor_host_data(
-            self.t_net_tally, np.zeros(self.t_net_tally.size(), dtype=np.float32)
-        )
+        self._set_tensor_host_data(self.t_net_tally, tally)
         self._mgr.sequence().record(
             kp.OpTensorSyncDevice([self.t_net_q, self.t_net_v, self.t_net_tally])
         ).eval()
+
+    def _network_bound(self) -> float:
+        """The longest step the network allows from its state now, before a run's first."""
+        if self._network is None:
+            return float(self._SENTINEL_F)
+        now = self.download_network()
+        state = NetworkState(now.volume, now.depth, now.flow, now.area_mid, now.fall)
+        return network_dt_bound(self._network, state, g=self._g)
 
     def set_network_inflow(self, inflow: NDArray[np.float32]) -> None:
         """Lateral inflow [m^3/s] into every node from now on, until set again."""
@@ -1115,6 +1145,7 @@ class SWESolverGpuResidentBatch(SWESolver):
         v = self._download(self.t_net_v).astype(np.float64).reshape(-1, NV_WORDS)
         words = self._download(self.t_net_tally).astype(np.float64)
         tally = words[: NT_WORDS * self._n_nodes].reshape(-1, NT_WORDS)
+        peaks = words[NT_WORDS * self._n_nodes :].reshape(-1, NP_WORDS)
         return NetworkReadout(
             volume=v[:, 0] + v[:, 1],
             depth=v[:, 2].copy(),
@@ -1125,8 +1156,11 @@ class SWESolverGpuResidentBatch(SWESolver):
             taken=tally[:, 6] + tally[:, 7],
             returned=tally[:, 2] + tally[:, 3],
             outfall=tally[:, 4] + tally[:, 5],
-            peak_depth=tally[:, 8].copy(),
-            peak_flow=words[NT_WORDS * self._n_nodes :].copy(),
+            peak_depth=tally[:, 10].copy(),
+            flooding_s=tally[:, 8] + tally[:, 9],
+            first_flooded_s=np.where(tally[:, 11] < 0.0, np.nan, tally[:, 11]),
+            peak_flow=peaks[:, 0].copy(),
+            peak_fill=peaks[:, 1].copy(),
         )
 
     def download_link_tally(
@@ -1524,8 +1558,10 @@ class SWESolverGpuResidentBatch(SWESolver):
         ctrl["dt_max_ticks"] = dt_max_ticks
         ctrl["dry_dt_ticks"] = dry_dt_ticks
         ctrl["cfl_safety"] = self.cfl_safety
-        # The network bounds a run's steps from its first step's end.
-        ctrl["last_network"] = self._SENTINEL_F
+        # The network bounds the first step too, a later phase's as well: its state goes on.
+        ctrl["last_network"] = self._network_bound()
+        if self._n_conduits:
+            self._network_push[-1] = ticks_to_seconds(start_ticks)
 
         steps_seq = self._record_steps(self.steps_per_graph, use_source)
         retarget_seq = self._record_retarget()
@@ -1637,7 +1673,9 @@ class SWESolverGpuResidentBatch(SWESolver):
 
         if finite:
             h_final = self.download_h()
-            if not np.allclose(snapshots[-1], h_final):
+            # A network can go on draining under a surface that no longer changes.
+            late = self._n_conduits > 0 and snap_times[-1] < ticks_to_seconds(end_ticks)
+            if late or not np.allclose(snapshots[-1], h_final):
                 snapshots.append(h_final.copy())
                 snap_times.append(ticks_to_seconds(int(ctrl["now_ticks"][0])))
                 capture_with_snapshot()

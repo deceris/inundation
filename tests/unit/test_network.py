@@ -232,6 +232,25 @@ def test_a_row_that_cannot_run_is_refused_by_name(
         read(tmp_path, grid, nodes, conduits)
 
 
+def test_an_outfalls_pipe_may_end_above_its_cells_bed(tmp_path: Path) -> None:
+    """A pipe daylighting on a bank: only a manhole has to lie below its rim."""
+    grid = Grid()
+    nodes, conduits = three_nodes(grid)
+    bed = float(grid.bed[22])
+    nodes[2].update(outfall="cell", invert=bed)
+    read(tmp_path, grid, nodes, conduits)
+    nodes[2].update(invert=bed + 0.3)
+    table, _ = read(tmp_path, grid, nodes, conduits)
+    assert table.z_to[1] == pytest.approx(bed + 0.3)
+    street = Street(np.zeros(grid.geom.N), grid.geom.area.astype(np.float64))
+    state = initial_state(table, np.array([1.0, 1.0, 0.0]), street=street)
+    for _ in range(20):
+        state, moved = network_step(table, state, 0.1, street=street)
+        assert moved.street_depth is not None
+        street = replace(street, depth=moved.street_depth)
+    assert np.isfinite(state.flow).all()
+
+
 def test_an_outfall_ends_one_conduit(tmp_path: Path) -> None:
     grid = Grid()
     nodes, conduits = three_nodes(grid)
@@ -318,9 +337,14 @@ def test_a_box_has_its_textbook_critical_and_normal_depths() -> None:
 
 def test_lengthening_keeps_a_full_conduits_friction() -> None:
     table = chain()
-    longer = lengthened(table, 60.0)
-    assert np.all(longer.length > table.length)
-    np.testing.assert_allclose(longer.length, 60.0 * np.sqrt(G * 0.5))
+    table = replace(table, length=np.array([1.0, 5.0, 100.0]))
+    longer = lengthened(table, 0.5)
+    assert (longer.length > table.length).tolist() == [True, True, False]
+    # Full to the crown and still, the network steps at least as long as was asked.
+    full = initial_state(longer, np.array([0.5, 0.5, 0.5, 0.0]))
+    full = replace(full, depth=np.full(4, 1.0) + table.invert[0] - table.invert)
+    assert network_dt_bound(longer, full) == pytest.approx(0.5, rel=0.03)
+    assert network_dt_bound(table, full) < 0.06
     np.testing.assert_allclose(
         longer.manning_n**2 * longer.length, table.manning_n**2 * table.length
     )
@@ -403,6 +427,24 @@ def test_negative_lateral_inflow_is_refused() -> None:
         network_step(table, initial_state(table), 1.0, np.array([-1.0, 0.0, 0.0, 0.0]))
 
 
+def test_flow_does_not_depend_on_how_a_conduit_was_drawn() -> None:
+    table = chain()
+    turned = replace(
+        table,
+        node_from=table.node_to,
+        node_to=table.node_from,
+        z_from=table.z_to,
+        z_to=table.z_from,
+    )
+    a, b = initial_state(table), initial_state(turned)
+    for step in range(1500):
+        lateral = np.array([0.15 * min(step / 240, 1.0) if step < 900 else 0.0, 0.0, 0.0, 0.0])
+        a, _ = network_step(table, a, 0.5, lateral)
+        b, _ = network_step(turned, b, 0.5, lateral)
+        np.testing.assert_allclose(b.flow, -a.flow, atol=1e-9)
+        np.testing.assert_allclose(b.depth, a.depth, atol=1e-9)
+
+
 def test_the_step_bound_follows_wave_speed_and_length() -> None:
     table = chain()
     state = initial_state(table, np.array([0.3, 0.3, 0.3, 0.0]))
@@ -469,6 +511,61 @@ def test_inlets_on_one_cell_are_scaled_down_alike() -> None:
     taken = street_inflow(table, initial_state(table), _street([0.01, 0.0]), 60.0)
     assert taken[:2].sum() == pytest.approx(NETWORK_HELD_FRACTION * 1.0, rel=1e-12)
     assert taken[0] == pytest.approx(2.0 * taken[1], rel=1e-12)
+
+
+def _drowned(rims: tuple[float, float] = (13.0, 12.0)) -> NetworkTable:
+    """Two grates of different rims joined by a pipe, and a flapped outfall under water."""
+    nodes = [
+        Node(10.0, rims[0], perimeter=2.0, opening=0.3),
+        Node(9.5, rims[1], perimeter=2.0, opening=0.3),
+        Node(9.0, 11.5, outfall=OUTFALL_STAGE, stage=14.0),
+    ]
+    return network(nodes, [Pipe(0, 1, 50.0), Pipe(1, 2, 50.0, flap=True)])
+
+
+@pytest.mark.parametrize("side", [1.0, 5.0, 100.0])
+def test_a_still_lake_over_the_manholes_stays_still(side: float) -> None:
+    """Level water at 14 m over rims at 13 m and 12 m, also on cells no larger than a
+    shaft: the nodes stand at the lake's level and nothing moves."""
+    table = _drowned()
+    street = _street([1.0, 2.0, 0.0], side)
+    state = initial_state(table, np.array([9.0, 9.0, 0.0]), street=street)
+    np.testing.assert_allclose(table.invert[:2] + state.depth[:2], 14.0)
+    for _ in range(400):
+        state, moved = network_step(table, state, 0.25, street=street)
+        assert moved.street_depth is not None
+        street = replace(street, depth=moved.street_depth)
+        np.testing.assert_allclose(state.flow, 0.0, atol=1e-9)
+        np.testing.assert_allclose(street.depth[:2], [1.0, 2.0], atol=1e-9)
+
+
+def test_empty_nodes_under_a_lake_fill_to_its_level_and_come_to_rest() -> None:
+    table = _drowned()
+    street = _street([1.0, 2.0, 0.0], 100.0)
+    state = initial_state(table, street=street)
+    for _ in range(4800):
+        state, moved = network_step(table, state, 0.25, street=street)
+        assert moved.street_depth is not None
+        street = replace(street, depth=moved.street_depth)
+    levels = table.invert[:2] + state.depth[:2]
+    np.testing.assert_allclose(levels, table.bed[:2] + street.depth[:2], atol=1e-3)
+    assert abs(levels[0] - levels[1]) < 5e-3
+    assert abs(state.flow[0]) < 0.02
+
+
+def test_water_never_runs_from_a_lower_street_to_a_higher_one() -> None:
+    table = _drowned()
+    street = _street([0.1, 2.0, 0.0], 100.0)
+    state = initial_state(table, street=street)
+    given = 0.0
+    for step in range(2400):
+        state, moved = network_step(table, state, 0.25, street=street)
+        assert moved.street_depth is not None
+        street = replace(street, depth=moved.street_depth)
+        if step >= 1200:
+            assert state.flow[0] < 0.0
+            given += moved.returned[0] - moved.taken[0]
+    assert given > 10.0
 
 
 def test_the_street_and_the_network_close_together() -> None:

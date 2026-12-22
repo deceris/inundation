@@ -121,6 +121,12 @@ NETWORK_DAMPING_FROUDE = 0.5
 # over the rim, dH its level over the node's head or the rim, whichever is higher.
 NETWORK_INLET_WEIR = 0.4
 NETWORK_INLET_ORIFICE = 0.6
+# The workflow lengthens a conduit whose own bound, running full, is under this [s]
+# (network.lengthened), so a few short pipes do not slow the whole mesh. Above the mean
+# step of a city mesh (0.13 s on Klodzko).
+NETWORK_LENGTHEN_STEP_S = 0.2
+# A manhole counts as flooding while it gives its street more than this [m^3/s].
+NETWORK_FLOODING_M3S = 1e-4
 # Backends with the network kernels.
 NETWORK_BACKENDS = frozenset({"gpu_resident_batch"})
 

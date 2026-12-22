@@ -40,6 +40,7 @@ from .network import (
     NetworkReport,
     NetworkTable,
     empty_network,
+    lengthened,
     network_sidecars,
     read_network,
 )
@@ -54,6 +55,7 @@ from .tuning import (
     MM_PER_HOUR,
     MOMENTUM_SNAPSHOT_BACKENDS,
     NETWORK_BACKENDS,
+    NETWORK_LENGTHEN_STEP_S,
     NPY_COLS_HUV,
     NPY_COLS_WITH_MANNING,
     OPEN_BOUNDARY_BACKENDS,
@@ -283,6 +285,10 @@ class WorkflowConfig:
     network_source: str | os.PathLike[str] | None = None
     # False runs without a network whatever files exist.
     use_network: bool = True
+    # A conduit whose own step limit, running full, is under this [s] runs as a longer one
+    # with the same friction loss (network.lengthened), so short pipes do not slow the
+    # whole mesh. 0 keeps every length as the file gives it.
+    network_lengthen_step_s: float = NETWORK_LENGTHEN_STEP_S
     # Infiltration: the loss rate of each cell is the mesh file's ``infiltration_mm_h``
     # column (docs/implementation/36-infiltration/plan.md). False runs without it.
     use_infiltration: bool = True
@@ -396,13 +402,15 @@ class WorkflowResult:
     link_limited_steps: NDArray[np.int64] | None = None
     # Drainage network, None when no network ran. ``network_node_ids`` and
     # ``network_conduit_ids`` are the files' numbers, in their order. Per snapshot
-    # (aligned with snap_times), cumulative [m^3]: ``network_volumes_m3`` (snapshots, 5),
-    # the columns network.NETWORK_VOLUME_COLUMNS: water held in the network, put into it from
-    # outside the model (lateral inflow), taken from the street, returned onto it
+    # (aligned with snap_times), [m^3]: ``network_volumes_m3`` (snapshots, 5), the columns
+    # network.NETWORK_VOLUME_COLUMNS: water held in the network then, and since the start
+    # put into it from outside the model (lateral inflow), taken from the street, returned onto it
     # (flooding, and what cell outfalls pass on) and gone out of the model through
     # outfalls. Per node since the start: the largest depth [m], what it took from its
     # street and returned onto it [m^3] (net per step) and what left through it as an
-    # outfall; per conduit: the largest flow [m^3/s]. A run's balance is
+    # outfall, the seconds it spent flooding and the run time it first did [s], NaN where
+    # it never did; per conduit: the largest flow [m^3/s] and fill, its middle depth as a
+    # share of its rise, 1 when full. A run's balance is the water at the start plus
     # volume_injected_m3 + lateral = volume_final_m3 + held + out + what left through
     # open edges and the ground.
     network_node_ids: NDArray[np.int64] | None = None
@@ -412,7 +420,10 @@ class WorkflowResult:
     network_taken_m3: NDArray[np.float64] | None = None
     network_returned_m3: NDArray[np.float64] | None = None
     network_outfall_m3: NDArray[np.float64] | None = None
+    network_flooding_s: NDArray[np.float64] | None = None
+    network_first_flooded_s: NDArray[np.float64] | None = None
     network_peak_m3s: NDArray[np.float64] | None = None
+    network_peak_fill: NDArray[np.float64] | None = None
     # Infiltration: the volume [m^3] the ground took over the run, the same cumulative
     # at every snapshot (aligned with snap_times), and the depth [m] each cell lost, in
     # solver order. A run's balance is volume_injected_m3 = volume_final_m3 + what left
@@ -1156,6 +1167,18 @@ class SWEWorkflow:
                 *network_paths, load_mesh_ids(mesh_source), perm, geom
             )
             _log(network_report.summary())
+            step = self.config.network_lengthen_step_s
+            if not np.isfinite(step) or step < 0.0:
+                raise ValueError("network_lengthen_step_s must be finite and not negative")
+            longer = lengthened(network, step, g=self.config.gravity)
+            short = longer.length > network.length
+            if short.any():
+                _log(
+                    f"network: {np.count_nonzero(short)} conduits, the shortest "
+                    f"{network.length[short].min():.2f} m, run as longer ones so that none "
+                    f"limits the step to under {step} s"
+                )
+            network = longer
             if network.n_conduits and self.config.solver_impl not in NETWORK_BACKENDS:
                 raise ValueError(
                     f"a network is not supported by solver_impl {self.config.solver_impl!r}; "
@@ -1466,7 +1489,10 @@ class SWEWorkflow:
                 "network_taken_m3": readout.taken,
                 "network_returned_m3": readout.returned,
                 "network_outfall_m3": readout.outfall,
+                "network_flooding_s": readout.flooding_s,
+                "network_first_flooded_s": readout.first_flooded_s,
                 "network_peak_m3s": readout.peak_flow,
+                "network_peak_fill": readout.peak_fill,
             }
 
         infiltration_fields: dict[str, Any] = {}

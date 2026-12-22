@@ -485,3 +485,21 @@ tally keeps the net per step. A cell outfall has its cell to itself. The step ru
 network kernels, not seven, because dispatches are what cost the time on the M1: +9.5 %
 per step on Kłodzko with 3,026 manholes with inlets, against +12.4 % for seven. Evidence:
 [`49-drainage-network/`](../implementation/49-drainage-network/results.md#phase-3-street-exchange).
+
+## A drowned manhole stands at the street's level, not at its rim
+
+This replaces the rule above that a node's head never passes its rim. That rule made a
+still lake over manholes of different rims circulate, and pushed water from a lower
+street to a higher one, which rules it out for flood runs. A node now floods above its
+rim or the street's level over it, whichever is higher, and a step moves at most the
+volume that brings the two levels together. Water still leaves a node only over its rim,
+and never through the inlet's rating.
+
+Three smaller decisions came with it. Upstream weighting follows the flow, whichever way
+a conduit is drawn; SWMM turns conduits downhill instead. The workflow lengthens conduits
+that would limit the step to under 0.2 s when full. The network bounds a run's first step
+too, which replaces the exception noted when its bound got its own slot.
+
+The cost is about +11 % per step on the M1 over 12 paired runs, not the +9.5 % given
+above from two. Evidence:
+[`49-drainage-network/`](../implementation/49-drainage-network/results.md#review-fixes).
