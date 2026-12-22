@@ -9,7 +9,7 @@ pass and the mass balance closes to rounding.
 A Heun step runs the flux, the long-cell gather and the update twice. On the 0.81 M
 rain run they are 74 % of a step. First-order reconstruction is first order in space,
 so one forward-Euler stage keeps the order of the scheme and halves those passes.
-Local time stepping ([`52-local-time-stepping/`](../52-local-time-stepping/plan.md))
+Local time stepping ([`53-local-time-stepping/`](../53-local-time-stepping/plan.md))
 also needs one stage per sub-step.
 
 ## Change

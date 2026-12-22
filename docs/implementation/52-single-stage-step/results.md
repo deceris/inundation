@@ -13,7 +13,7 @@ rounded square along the grid (isotropy spread 0 → 0.047, gate 0.08). Robert h
 water flow oddly under a forward-Euler step before and asked to look elsewhere. The
 code is kept as a patch beside the run scripts
 (`~/.cache/deceris/solver-snapshots/speed/euler-lts-wip.patch`), with
-[`52-local-time-stepping/`](../52-local-time-stepping/results.md).
+[`53-local-time-stepping/`](../53-local-time-stepping/results.md).
 
 ## Heun unchanged
 

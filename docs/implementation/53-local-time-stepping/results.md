@@ -2,7 +2,7 @@
 
 **Status: rejected, not merged.** Per [plan.md](plan.md), on the cluster's RTX 2060,
 2026-12-18, on top of the single-stage step of
-[`51-single-stage-step/`](../51-single-stage-step/results.md).
+[`52-single-stage-step/`](../52-single-stage-step/results.md).
 
 Local time stepping ran the 0.81 M-cell rain run in 14.8 s against 45.7 s for Heun
 (3.1x; 3.4x against `main` at `7f19df0`). Mass closes to 4e-10 of the stored volume

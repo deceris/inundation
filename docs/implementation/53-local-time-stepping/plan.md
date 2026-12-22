@@ -1,7 +1,7 @@
 # Local Time Stepping — Plan
 
 **Status: see [results.md](results.md).** Opt-in. Same acceptance rule as
-[`51-single-stage-step/`](../51-single-stage-step/plan.md).
+[`52-single-stage-step/`](../52-single-stage-step/plan.md).
 
 ## Why
 
@@ -26,7 +26,7 @@ most of the gain. Levels must be per cell.
 ## Design
 
 Power-of-two levels on top of the single-stage step
-([`51-single-stage-step/`](../51-single-stage-step/plan.md)), conservative by edge
+([`52-single-stage-step/`](../52-single-stage-step/plan.md)), conservative by edge
 accumulation (Sanders 2008, Dazzi et al. 2018). `WorkflowConfig.time_integration =
 "lts"`. One recorded step of the batch graph is one sub-step of the finest level.
 
