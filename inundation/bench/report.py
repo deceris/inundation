@@ -216,6 +216,22 @@ SUITES: tuple[SuiteSpec, ...] = (
         gif_args=(),
     ),
     SuiteSpec(
+        name="liege",
+        module="inundation.bench.liege",
+        title="Liège laboratory urban district (measured steady flow)",
+        description=(
+            "Purpose: depths and outflow split against laboratory measurements "
+            "(Li et al. 2022, Sci Data 9:159, CC BY 4.0).\n"
+            "Setup: the district model at its own scale, streets 0.2 m wide, smooth flat bed, "
+            "1 cm squares; Manning n per test from Colebrook-White with the side walls.\n"
+            "Forcing and runtime: measured inflows at three inlets, measured depths at three "
+            "outlets, 300 s to steady flow, one process per test.\n"
+            "Validation: inlet depths within 1.5 mm plus 15 % of the head across the network, "
+            "outflow shares within the measurement error plus 2 points, balance, determinism."
+        ),
+        gif_args=(),
+    ),
+    SuiteSpec(
         name="swashes",
         module="inundation.bench.swashes",
         title="SWASHES analytic solutions",
