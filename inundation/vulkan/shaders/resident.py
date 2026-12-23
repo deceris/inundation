@@ -294,9 +294,9 @@ _FLUX_BED_MUSCL = """\
 # The corrector reads the predictor state, except in an inactive block: its
 # predictor state was not computed this step and is stale, and the full step
 # would have left it equal to the start-of-step state.
-_LOAD_STATE_GLSL = """\
+_LOAD_STATE_TEMPLATE = """\
 bool use_predictor(int c) {
-    return pc.stage > 0.5 && block_active(block_of(uint(c)));
+    return pc.stage > 0.5 && (ACTIVE);
 }
 
 void load_state(int c, out float h_, out float hu_, out float hv_) {
@@ -312,6 +312,12 @@ void load_state(int c, out float h_, out float hu_, out float hv_) {
 }
 
 """
+
+_LOAD_STATE_GLSL = _LOAD_STATE_TEMPLATE.replace("ACTIVE", "block_active(block_of(uint(c)))")
+# Where the workgroup runs one active block, a cell in it skips the flag read.
+_LOAD_STATE_OWN_GLSL = _LOAD_STATE_TEMPLATE.replace(
+    "ACTIVE", "block_of(uint(c)) == gl_WorkGroupID.x || block_active(block_of(uint(c)))"
+)
 
 
 def _flux_resident(gather: bool, muscl: bool = False) -> str:
@@ -1006,7 +1012,7 @@ shared float rec[EF_WORDS * MAX_BLOCK_EDGES];
         + OPEN_GHOST_GLSL
         + (_MUSCL_FACE_GLSL if muscl else "")
         + (EFT_GLSL if compensated else "")
-        + _LOAD_STATE_GLSL
+        + _LOAD_STATE_OWN_GLSL
         + _DT_REDUCE_DECL
         + """
 uint blk_e0, blk_own, blk_x0;
