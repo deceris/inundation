@@ -528,6 +528,10 @@ void main() {
         float hn, hun, hvn;
         load_state(uint(nb), hn, hun, hvn);
         if (hn < wet) { usable = false; break; }
+        // Where either side's water stays below the face, the two levels are not
+        // connected (a film on a bank above a pond): the face is a wall. Counting
+        // it tilted a still pond's level by the bank's height and drove a jet.
+        if (hi - row.z < wet || hn - row.w < wet) continue;
         float rise = row.z - row.w;
         float push = pressure_head(nb) - psi;
         vec3 diff = vec3(hn - hi + rise + push, safe_vel(hn, hun) - ui, safe_vel(hn, hvn) - vi);
