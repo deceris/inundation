@@ -21,6 +21,7 @@ from ..tuning import (
     MIN_VALID_CELLS,
     MIN_VOLUME_RATIO,
     MIN_WET_CELLS,
+    SCHEMES,
     WET_CELL_THRESHOLD,
 )
 from ..workflow import (
@@ -31,6 +32,7 @@ from ..workflow import (
 )
 
 if TYPE_CHECKING:
+    import argparse
     from collections.abc import Mapping, Sequence
     from pathlib import Path
 
@@ -68,6 +70,30 @@ class RunFingerprint:
     steps_total: int
     invariant_ok: bool
     invariant_reason: str
+
+
+def add_scheme_argument(parser: argparse.ArgumentParser) -> None:
+    """``--scheme``: the scheme every run of a harness uses."""
+    parser.add_argument(
+        "--scheme",
+        choices=SCHEMES,
+        default="fv1_heun",
+        help="scheme for every run (WorkflowConfig.scheme)",
+    )
+
+
+def parse_schemes(text: str) -> list[str]:
+    """``--schemes``: a comma-separated list of SCHEMES, in order."""
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    unknown = [name for name in names if name not in SCHEMES]
+    if unknown:
+        raise ValueError(f"unsupported scheme(s) {unknown}; use {SCHEMES}")
+    return names
+
+
+def second_order(schemes: Sequence[str]) -> str:
+    """The scheme a harness compares with first order: the first other one it ran."""
+    return next((name for name in schemes if name != "fv1_heun"), "muscl_heun")
 
 
 def hash_array(arr: NDArray[np.floating[Any]]) -> str:

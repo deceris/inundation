@@ -129,7 +129,7 @@ def test_fused_kernel_changes_no_bit_beside_a_long_cell(
     _assert_same_bits(on, off, snaps_on, snaps_off)
 
 
-def _channel_run(tmp_path: Path, fused: bool, reconstruction: str) -> tuple[bytes, int]:
+def _channel_run(tmp_path: Path, fused: bool, scheme: str) -> tuple[bytes, int]:
     channel = Channel(3000.0, 300, 200.0, lambda x: 10.0 - 1e-3 * x, across=20)
     path = tmp_path / "channel.parquet"
     if not path.exists():
@@ -143,7 +143,7 @@ def _channel_run(tmp_path: Path, fused: bool, reconstruction: str) -> tuple[byte
             cfl_interval=1,
             progress=False,
             open_boundaries=[channel.end(0.0, "up"), channel.end(3000.0, "down")],
-            reconstruction=reconstruction,
+            scheme=scheme,
         )
     )
     workflow.prepare()
@@ -156,11 +156,9 @@ def _channel_run(tmp_path: Path, fused: bool, reconstruction: str) -> tuple[byte
     return result.h_final.tobytes() + volumes, int(solver.steps_total)
 
 
-@pytest.mark.parametrize("reconstruction", ["first_order", "muscl"])
-def test_fused_kernel_changes_no_bit_through_open_edges(
-    tmp_path: Path, reconstruction: str
-) -> None:
-    bits_on, steps_on = _channel_run(tmp_path, fused=True, reconstruction=reconstruction)
-    bits_off, steps_off = _channel_run(tmp_path, fused=False, reconstruction=reconstruction)
+@pytest.mark.parametrize("scheme", ["fv1_heun", "muscl_heun"])
+def test_fused_kernel_changes_no_bit_through_open_edges(tmp_path: Path, scheme: str) -> None:
+    bits_on, steps_on = _channel_run(tmp_path, fused=True, scheme=scheme)
+    bits_off, steps_off = _channel_run(tmp_path, fused=False, scheme=scheme)
     assert steps_on == steps_off > 20
     assert bits_on == bits_off

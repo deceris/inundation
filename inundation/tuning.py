@@ -72,6 +72,18 @@ MOMENTUM_SNAPSHOT_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})
 # Backends whose run() records the volume through each open stretch.
 OPEN_BOUNDARY_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})
 
+# WorkflowConfig.scheme values: first-order states with Heun's two stages, MUSCL
+# with Heun's two stages, and MUSCL with one MUSCL-Hancock stage.
+SCHEMES = ("fv1_heun", "muscl_heun", "muscl_hancock")
+
+
+def scheme_solver_args(scheme: str) -> dict[str, bool]:
+    """The ``SWESolverGpuResidentBatch`` keyword arguments for a scheme."""
+    if scheme not in SCHEMES:
+        raise ValueError(f"unsupported scheme: {scheme}")
+    return {"muscl": scheme != "fv1_heun", "hancock": scheme == "muscl_hancock"}
+
+
 # Open boundary condition of an edge; the ``OPEN_*`` constants in the shaders.
 OPEN_WALL = 0
 OPEN_FREE = 1

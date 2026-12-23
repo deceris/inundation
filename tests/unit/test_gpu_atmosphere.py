@@ -93,7 +93,7 @@ def _workflow(
             cfl_interval=1,
             progress=False,
             solver_impl="baseline" if variant == "baseline" else "gpu_resident_batch",
-            reconstruction="muscl" if variant == "muscl" else "first_order",
+            scheme="muscl_heun" if variant == "muscl" else "fv1_heun",
             capture_momentum_snapshots=True,
             initial_state_source={"h": depth, "hu": zeros, "hv": zeros},
             initial_state_order="original",

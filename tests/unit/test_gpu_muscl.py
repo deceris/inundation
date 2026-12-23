@@ -34,7 +34,7 @@ pytestmark = requires_vulkan
 LENGTH_M = 1000.0
 RUN_S = 40.0
 LEVEL_M = 11.2
-MUSCLS = ("muscl", "muscl_hancock")
+MUSCLS = ("muscl_heun", "muscl_hancock")
 # 191 cells of the Szczecin Derdowskiego mesh around a 1.5 m deep pond, with the still
 # first-order depths after 20 min of rain in column h0: rain films on the banks above it.
 POND_BANK = Path(__file__).parent / "assets" / "pond_bank" / "pond_bank.parquet"
@@ -43,7 +43,7 @@ POND_BANK = Path(__file__).parent / "assets" / "pond_bank" / "pond_bank.parquet"
 def _run(
     tmp_path: Path,
     cells: int,
-    reconstruction: str,
+    scheme: str,
     bed: Bed = _flat,
     depth: Callable[[NDArray[np.float64]], NDArray[np.float64]] | None = None,
     *,
@@ -52,7 +52,7 @@ def _run(
 ) -> tuple[NDArray[np.float64], float]:
     """Depth along the channel, in order, and the clamp mass."""
     channel = Channel(LENGTH_M, cells, 2.0 * LENGTH_M / cells, bed, across=2)
-    mesh = tmp_path / f"{name}-{cells}-{reconstruction}.parquet"
+    mesh = tmp_path / f"{name}-{cells}-{scheme}.parquet"
     _write_mesh(channel, mesh)
     x = channel.centres
     h0 = 1.0 + 0.1 * np.exp(-(((x - 500.0) / 60.0) ** 2)) if depth is None else depth(x)
@@ -68,7 +68,7 @@ def _run(
             track_clamp_mass=True,
             initial_state_source={"h": h0.astype(np.float32), "hu": zeros, "hv": zeros},
             initial_state_order="original",
-            reconstruction=reconstruction,
+            scheme=scheme,
             cfl=cfl,
         )
     )
@@ -81,37 +81,35 @@ def _run(
 
 
 @pytest.mark.parametrize(
-    ("reconstruction", "low", "high"),
-    [("muscl", 1.7, 2.3), ("muscl_hancock", 1.7, 2.3), ("first_order", 0.7, 1.3)],
+    ("scheme", "low", "high"),
+    [("muscl_heun", 1.7, 2.3), ("muscl_hancock", 1.7, 2.3), ("fv1_heun", 0.7, 1.3)],
 )
 def test_a_smooth_wave_converges_at_the_scheme_s_order(
-    tmp_path: Path, reconstruction: str, low: float, high: float
+    tmp_path: Path, scheme: str, low: float, high: float
 ) -> None:
-    reference = _run(tmp_path, 1600, reconstruction)[0]
+    reference = _run(tmp_path, 1600, scheme)[0]
     errors = []
     for cells in (100, 200, 400):
-        h = _run(tmp_path, cells, reconstruction)[0]
+        h = _run(tmp_path, cells, scheme)[0]
         errors.append(np.abs(h - reference.reshape(cells, -1).mean(axis=1)).mean())
     orders = np.log2(np.array(errors[:-1]) / np.array(errors[1:]))
     assert low < orders.min()
     assert orders.max() < high
 
 
-@pytest.mark.parametrize("reconstruction", MUSCLS)
-def test_a_lake_stays_at_rest_over_a_bumpy_bed(tmp_path: Path, reconstruction: str) -> None:
+@pytest.mark.parametrize("scheme", MUSCLS)
+def test_a_lake_stays_at_rest_over_a_bumpy_bed(tmp_path: Path, scheme: str) -> None:
     def depth(x: NDArray[np.float64]) -> NDArray[np.float64]:
         return np.maximum(LEVEL_M - _bumpy(x), 0.0)
 
-    h, clamp = _run(tmp_path, 200, reconstruction, _bumpy, depth)
+    h, clamp = _run(tmp_path, 200, scheme, _bumpy, depth)
     x = (np.arange(200) + 0.5) * LENGTH_M / 200
     assert np.abs(h + _bumpy(x) - LEVEL_M)[h > 0.01].max() < 1e-5
     assert clamp == 0.0
 
 
-@pytest.mark.parametrize("reconstruction", MUSCLS)
-def test_a_shallow_film_on_a_steep_bed_creates_no_water(
-    tmp_path: Path, reconstruction: str
-) -> None:
+@pytest.mark.parametrize("scheme", MUSCLS)
+def test_a_shallow_film_on_a_steep_bed_creates_no_water(tmp_path: Path, scheme: str) -> None:
     """A face far deeper than its cell would ask the cell for more than it holds."""
 
     def steep(x: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -120,39 +118,39 @@ def test_a_shallow_film_on_a_steep_bed_creates_no_water(
     def film(x: NDArray[np.float64]) -> NDArray[np.float64]:
         return np.full(x.shape, 0.05)
 
-    h, clamp = _run(tmp_path, 200, reconstruction, steep, film, cfl=None)
+    h, clamp = _run(tmp_path, 200, scheme, steep, film, cfl=None)
     assert clamp == 0.0
     assert h.mean() == pytest.approx(0.05, rel=1e-4)
 
 
-@pytest.mark.parametrize("reconstruction", MUSCLS)
+@pytest.mark.parametrize("scheme", MUSCLS)
 @pytest.mark.parametrize(("name", "below"), [("wet", 1.0), ("dry", 0.0)])
 def test_a_dam_break_stays_within_its_starting_depths(
-    tmp_path: Path, name: str, below: float, reconstruction: str
+    tmp_path: Path, name: str, below: float, scheme: str
 ) -> None:
     """The limiter's job: a shock must not ring. Without it this overshoots by 2 cm."""
 
     def dam(x: NDArray[np.float64]) -> NDArray[np.float64]:
         return np.where(x < 500.0, 2.0, below)
 
-    h, clamp = _run(tmp_path, 400, reconstruction, _flat, dam, cfl=None, name=name)
+    h, clamp = _run(tmp_path, 400, scheme, _flat, dam, cfl=None, name=name)
     assert h.max() <= 2.0 + 1e-5
     assert h.min() >= below - 1e-5
     # Depth falls along a dam break; gradients left over from the predictor make it rise.
     # Hancock's half-step predictor leaves a little more: 2.6 to 3.6 mm at CFL 0.3 to 0.8,
     # against 1.4 to 2.0 mm for Heun.
-    assert np.diff(h).max() < (4e-3 if reconstruction == "muscl_hancock" else 2e-3)
+    assert np.diff(h).max() < (4e-3 if scheme == "muscl_hancock" else 2e-3)
     assert clamp == 0.0
 
 
-@pytest.mark.parametrize("reconstruction", MUSCLS)
-def test_repeat_runs_are_bit_identical(tmp_path: Path, reconstruction: str) -> None:
-    runs = [_run(tmp_path, 200, reconstruction, name=name)[0] for name in ("first", "second")]
+@pytest.mark.parametrize("scheme", MUSCLS)
+def test_repeat_runs_are_bit_identical(tmp_path: Path, scheme: str) -> None:
+    runs = [_run(tmp_path, 200, scheme, name=name)[0] for name in ("first", "second")]
     assert runs[0].tobytes() == runs[1].tobytes()
 
 
-@pytest.mark.parametrize("reconstruction", ("first_order", *MUSCLS))
-def test_a_pond_beside_wet_banks_stays_still(reconstruction: str) -> None:
+@pytest.mark.parametrize("scheme", ("fv1_heun", *MUSCLS))
+def test_a_pond_beside_wet_banks_stays_still(scheme: str) -> None:
     """A bank's film is not connected to the pond below it. Taking its level into the
     pond cell's gradient tilted the pond's surface and drove an 8-13 m/s jet there,
     which then set dt for the whole Szczecin rain run. On this patch, with the rain going
@@ -170,12 +168,14 @@ def test_a_pond_beside_wet_banks_stays_still(reconstruction: str) -> None:
             initial_state_source={"h": h0, "hu": zeros, "hv": zeros},
             initial_state_order="original",
             capture_momentum_snapshots=True,
-            reconstruction=reconstruction,
+            scheme=scheme,
         )
     )
     workflow.prepare()
     result = workflow.run([SimulationPhase(600.0, [], rain_m_per_s=0.09 / 3600.0)])
-    for h, hu, hv in zip(result.snapshots, result.hu_snapshots, result.hv_snapshots, strict=True):
+    hu_snaps, hv_snaps = result.hu_snapshots, result.hv_snapshots
+    assert hu_snaps is not None and hv_snaps is not None
+    for h, hu, hv in zip(result.snapshots, hu_snaps, hv_snaps, strict=True):
         deep = h > 0.3
         assert deep.sum() >= 10
         speed = np.hypot(hu[deep], hv[deep]) / h[deep]
@@ -191,19 +191,19 @@ def test_muscl_needs_the_resident_backend() -> None:
             dt_max=1.0,
             cfl_interval=1,
             solver_impl="baseline",
-            reconstruction="muscl",
+            scheme="muscl_heun",
         )
 
 
-def test_an_unknown_reconstruction_raises() -> None:
-    with pytest.raises(ValueError, match="unsupported reconstruction"):
+def test_an_unknown_scheme_raises() -> None:
+    with pytest.raises(ValueError, match="unsupported scheme"):
         WorkflowConfig(
             mesh_source="x",
             manning_n=0.03,
             output_interval_s=1.0,
             dt_max=1.0,
             cfl_interval=1,
-            reconstruction="weno",
+            scheme="weno",
         )
 
 

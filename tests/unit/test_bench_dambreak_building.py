@@ -107,7 +107,7 @@ def _run(variant: str = "6A", *, g5_peak: float = 0.09, g6_shift: float = 0.0) -
     level[(lab > 4.0) & (lab < 8.0), 4] = g5_peak * scale
     return {
         "variant": variant,
-        "reconstruction": "muscl",
+        "scheme": "muscl_heun",
         "cells": 1,
         "times_s": times,
         "level_m": level,

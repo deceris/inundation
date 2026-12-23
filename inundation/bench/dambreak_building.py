@@ -39,6 +39,8 @@ from inundation.bench.common import (
     hash_array,
     load_ascii_grid,
     nearest_cell_indices,
+    parse_schemes,
+    second_order,
     write_mesh_parquet,
 )
 from inundation.workflow import SimulationPhase, SWEWorkflow, WorkflowConfig
@@ -206,7 +208,7 @@ def first_arrival(
 
 
 def run_case(
-    case: Case, work_dir: Path, *, reconstruction: str, cfl: float | None, keep_frames: bool
+    case: Case, work_dir: Path, *, scheme: str, cfl: float | None, keep_frames: bool
 ) -> dict[str, Any]:
     variant = case.variant
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -232,7 +234,7 @@ def run_case(
             progress=False,
             track_clamp_mass=True,
             capture_momentum_snapshots=True,
-            reconstruction=reconstruction,
+            scheme=scheme,
             initial_state_source={"h": depth0, "hu": zeros, "hv": zeros},
             initial_state_order="original",
         )
@@ -271,7 +273,7 @@ def run_case(
     h_final = np.asarray(result.h_final, dtype=np.float64)
     return {
         "variant": variant.name,
-        "reconstruction": reconstruction,
+        "scheme": scheme,
         "cells": int(open_flat.sum()),
         "times_s": times,
         "level_m": bed[cells] + depth,
@@ -302,7 +304,7 @@ def evaluate(
     if not run["finite"] or run["h_min_m"] < 0.0:
         reasons.append("depth not finite or negative")
     row: dict[str, Any] = {
-        "case": f"{run['variant']} {run['reconstruction']}",
+        "case": f"{run['variant']} {run['scheme']}",
         "cells": run["cells"],
         "volume_rel": volume_rel,
         "clamp_m3": run["clamp_m3"],
@@ -337,12 +339,14 @@ def evaluate(
     return row
 
 
-def compare_orders(correctness: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def compare_orders(
+    correctness: Sequence[dict[str, Any]], scheme: str = "muscl_heun"
+) -> list[dict[str, Any]]:
     """First order against second order on the figures read from the report, per test."""
     by_case = {row["case"]: row for row in correctness}
     rows: list[dict[str, Any]] = []
     for name, variant in VARIANTS.items():
-        first, second = by_case.get(f"{name} first_order"), by_case.get(f"{name} muscl")
+        first, second = by_case.get(f"{name} fv1_heun"), by_case.get(f"{name} {scheme}")
         if first is None or second is None:
             continue
         lab_time, lab_length = np.sqrt(variant.scale), variant.scale
@@ -411,7 +415,7 @@ def _save_series(
         ax = axes[k // 2][k % 2]
         for run in runs:
             keep = run["times_s"] <= window
-            ax.plot(run["times_s"][keep], run["level_m"][keep, k], label=run["reconstruction"])
+            ax.plot(run["times_s"][keep], run["level_m"][keep, k], label=run["scheme"])
         if name in laboratory and variant.name == "6A":
             lab = laboratory[name]
             ax.fill_between(
@@ -475,7 +479,7 @@ def _save_gif(run: dict[str, Any], case: Case, out_path: Path) -> None:
     def draw(k: int) -> list[Any]:
         image.set_data(run["frames"][k][:, cols])
         title.set_text(
-            f"EA Test {case.variant.name}, {run['reconstruction']}: t = {run['frame_times'][k]:.1f} s"
+            f"EA Test {case.variant.name}, {run['scheme']}: t = {run['frame_times'][k]:.1f} s"
         )
         return [image, title]
 
@@ -489,7 +493,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dataset-dir", type=Path, default=DEFAULT_DATASET_DIR)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/dambreak-building-bench"))
     parser.add_argument("--variants", default="6A,6B", help="CSV of 6A, 6B")
-    parser.add_argument("--reconstructions", default="first_order,muscl")
+    parser.add_argument("--schemes", default="fv1_heun,muscl_heun")
     parser.add_argument("--repeats", type=int, default=2, help="2 or more checks repeat runs")
     parser.add_argument("--warmup", type=int, default=0, help="untimed runs before the first")
     parser.add_argument("--cfl", type=float, default=None)
@@ -499,6 +503,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    schemes = parse_schemes(args.schemes)
     correctness: list[dict[str, Any]] = []
     performance: list[dict[str, Any]] = []
     for name in [v.strip() for v in args.variants.split(",") if v.strip()]:
@@ -506,14 +511,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         case = build_case(args.dataset_dir, variant)
         laboratory = load_laboratory(args.dataset_dir) if name == "6A" else {}
         shown: list[dict[str, Any]] = []
-        for reconstruction in [r.strip() for r in args.reconstructions.split(",") if r.strip()]:
+        for scheme in schemes:
             hashes: list[str] = []
             first: dict[str, Any] | None = None
             for k in range(max(0, args.warmup) + max(1, args.repeats)):
                 run = run_case(
                     case,
                     args.output_dir,
-                    reconstruction=reconstruction,
+                    scheme=scheme,
                     cfl=args.cfl,
                     keep_frames=args.gif and k == max(0, args.warmup),
                 )
@@ -540,7 +545,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 }
             )
             if args.gif:
-                _save_gif(first, case, args.output_dir / f"test{name}-{reconstruction}-depth.gif")
+                _save_gif(first, case, args.output_dir / f"test{name}-{scheme}-depth.gif")
             first["frames"] = []
             shown.append(first)
         _save_series(shown, variant, args.output_dir / f"test{name}-levels.png", laboratory)
@@ -554,7 +559,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "correctness": correctness,
         "performance": performance,
-        "comparison": compare_orders(correctness),
+        "comparison": compare_orders(correctness, second_order(schemes)),
         "passed": all(row["passed"] for row in correctness),
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)

@@ -25,7 +25,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from inundation.tuning import CFL_DEFAULT, GRAVITY_G
+from inundation.bench.common import add_scheme_argument
+from inundation.tuning import CFL_DEFAULT, GRAVITY_G, scheme_solver_args
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -105,7 +106,13 @@ class BowlMetrics:
 
 
 def run_case(
-    spv: dict[str, bytes], nx: int, cfl: float, periods: int, *, compensated: bool = True
+    spv: dict[str, bytes],
+    nx: int,
+    cfl: float,
+    periods: int,
+    *,
+    compensated: bool = True,
+    scheme: str = "fv1_heun",
 ) -> BowlMetrics:
     from inundation.vulkan.gpu_resident_batch import SWESolverGpuResidentBatch
 
@@ -122,6 +129,7 @@ def run_case(
         np.full(geom.N, MANNING_FLOOR, np.float32),
         dry_tol=DRY_TOL,
         cfl=cfl,
+        **scheme_solver_args(scheme),
     )
     solver.compensated = compensated
     solver.track_clamp = True
@@ -195,6 +203,7 @@ def main() -> int:
     parser.add_argument("--nx", type=int, default=GATE_NX)
     parser.add_argument("--periods", type=int, default=3)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
+    add_scheme_argument(parser)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/parabolic-bowl"))
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism checks")
     parser.add_argument("--warmup", type=int, default=0)
@@ -203,12 +212,12 @@ def main() -> int:
     spv = _compile_solver_shaders()
     cfl = CFL_DEFAULT if args.cfl is None else float(args.cfl)
     for _ in range(args.warmup):
-        run_case(spv, args.nx, cfl, args.periods)
+        run_case(spv, args.nx, cfl, args.periods, scheme=args.scheme)
     walls: list[float] = []
     runs: list[BowlMetrics] = []
     for _ in range(max(1, args.repeats)):
         t0 = time.perf_counter()
-        runs.append(run_case(spv, args.nx, cfl, args.periods))
+        runs.append(run_case(spv, args.nx, cfl, args.periods, scheme=args.scheme))
         walls.append(time.perf_counter() - t0)
 
     metrics = runs[0]

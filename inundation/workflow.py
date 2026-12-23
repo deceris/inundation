@@ -68,6 +68,8 @@ from .tuning import (
     OPEN_STAGE,
     OPEN_WALL,
     REQUIRED_CLI_ARGS,
+    SCHEMES,
+    scheme_solver_args,
 )
 from .vulkan.shaders import SOURCE_GLSL, compile_all, compile_glsl
 
@@ -266,10 +268,7 @@ class WorkflowConfig:
     # Stretches of boundary that phases can open. The backends in
     # OPEN_BOUNDARY_BACKENDS only; gpu_resident_batch needs deterministic accumulation.
     open_boundaries: Sequence[OpenBoundary] = ()
-    # "first_order", or "muscl" for linear reconstruction on gpu_resident_batch (Heun's two
-    # stages per step), or "muscl_hancock" for the same reconstruction with one
-    # MUSCL-Hancock stage per step.
-    reconstruction: str = "first_order"
+    scheme: str = "fv1_heun"
     # Wind stress and air pressure on the water, from each phase's atmosphere
     # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
     # it costs six words per cell.
@@ -349,9 +348,9 @@ class WorkflowConfig:
                 f"capture_momentum_snapshots is not supported by solver_impl "
                 f"{self.solver_impl!r}; use one of {sorted(MOMENTUM_SNAPSHOT_BACKENDS)}"
             )
-        if self.reconstruction not in ("first_order", "muscl", "muscl_hancock"):
-            raise ValueError(f"unsupported reconstruction: {self.reconstruction}")
-        if self.reconstruction != "first_order" and (
+        if self.scheme not in SCHEMES:
+            raise ValueError(f"unsupported scheme: {self.scheme}")
+        if self.scheme != "fv1_heun" and (
             self.solver_impl != "gpu_resident_batch" or self.deterministic is False
         ):
             raise ValueError("muscl needs gpu_resident_batch and deterministic accumulation")
@@ -1285,10 +1284,8 @@ class SWEWorkflow:
         open_args: dict[str, Any] = (
             {"open_edges": self._open_stretches} if self._open_stretches else {}
         )
-        if self.config.reconstruction != "first_order":
-            open_args["muscl"] = True
-        if self.config.reconstruction == "muscl_hancock":
-            open_args["hancock"] = True
+        if self.config.scheme != "fv1_heun":
+            open_args.update(scheme_solver_args(self.config.scheme))
         if self.config.atmosphere:
             open_args["atmosphere"] = True
         solver = solver_cls(

@@ -42,10 +42,12 @@ from inundation.bench.common import (
     hash_array,
     load_ascii_grid,
     nearest_cell_indices,
+    parse_schemes,
     resample_snapshots_uniform,
     save_depth_gif,
     save_line_plot,
     save_profile_gif,
+    second_order,
     write_mesh_parquet,
 )
 from inundation.workflow import (
@@ -163,7 +165,7 @@ def run_case(
     *,
     t_end_s: float,
     cfl: float | None = None,
-    reconstruction: str = "first_order",
+    scheme: str = "fv1_heun",
 ) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
     mesh_path = work_dir / f"test1-{case.nx}x{case.ny}.parquet"
@@ -187,7 +189,7 @@ def run_case(
             dt_max=5.0,
             cfl_interval=1,
             cfl=cfl,
-            reconstruction=reconstruction,
+            scheme=scheme,
             progress=False,
             track_clamp_mass=True,
             open_boundaries=[
@@ -318,13 +320,15 @@ def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> di
     }
 
 
-def compare_orders(correctness: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def compare_orders(
+    correctness: Sequence[dict[str, Any]], scheme: str = "muscl_heun"
+) -> list[dict[str, Any]]:
     """First order against second order on what the test has a target for."""
     by_case = {row["case"]: row for row in correctness}
     rows: list[dict[str, Any]] = []
     for point in (1, 2):
-        first = by_case.get(f"first_order: point {point}")
-        second = by_case.get(f"muscl: point {point}")
+        first = by_case.get(f"fv1_heun: point {point}")
+        second = by_case.get(f"{scheme}: point {point}")
         if first is None or second is None:
             return []
         for key, name, reference in (
@@ -354,7 +358,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=2, help="2 or more checks repeat runs")
     parser.add_argument("--warmup", type=int, default=0, help="untimed runs before the first")
     parser.add_argument("--cfl", type=float, default=None)
-    parser.add_argument("--reconstructions", default="first_order,muscl")
+    parser.add_argument("--schemes", default="fv1_heun,muscl_heun")
     parser.add_argument("--gif", action="store_true", help="depth map and profile animations")
     parser.add_argument("--gif-frames", type=int, default=GIF_FRAMES)
     return parser
@@ -362,13 +366,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    schemes = parse_schemes(args.schemes)
     case = build_case(args.dataset_dir, args.dx)
     points = load_points(args.dataset_dir / GAUGES_FILENAME)
     summary: dict[str, Any] = {"correctness": [], "performance": [], "fail_reasons": []}
     series: list[NDArray[np.float64]] = []
     labels: list[str] = []
     times: list[float] = []
-    for reconstruction in [r.strip() for r in args.reconstructions.split(",") if r.strip()]:
+    for scheme in schemes:
         runs = [
             run_case(
                 case,
@@ -376,7 +381,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output_dir,
                 t_end_s=args.t_end,
                 cfl=args.cfl,
-                reconstruction=reconstruction,
+                scheme=scheme,
             )
             for _ in range(max(0, args.warmup) + max(1, args.repeats))
         ][max(0, args.warmup) :]
@@ -393,18 +398,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         )
         for row in one["correctness"]:
-            row["case"] = f"{reconstruction}: {row['case']}"
+            row["case"] = f"{scheme}: {row['case']}"
         for row in one["performance"]:
-            row["case"] = reconstruction
+            row["case"] = scheme
         summary["correctness"] += one["correctness"]
         summary["performance"] += one["performance"]
-        summary["fail_reasons"] += [f"{reconstruction}: {reason}" for reason in one["fail_reasons"]]
+        summary["fail_reasons"] += [f"{scheme}: {reason}" for reason in one["fail_reasons"]]
         for key in ("nx", "ny", "dx_m", "gates", "sill_m"):
             summary[key] = one[key]
         times = list(runs[0]["times_s"])
         for k in range(points.shape[0]):
             series.append(runs[0]["level_m"][:, k])
-            labels.append(f"point {k + 1}, {reconstruction}")
+            labels.append(f"point {k + 1}, {scheme}")
         if args.gif:
             frames, frame_times = resample_snapshots_uniform(
                 runs[0]["snapshots"], times, args.gif_frames
@@ -413,20 +418,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runs[0]["workflow"],
                 frames,
                 frame_times,
-                args.output_dir / f"test1-{reconstruction}-depth-2d.gif",
+                args.output_dir / f"test1-{scheme}-depth-2d.gif",
                 vmax=GIF_VMAX_M,
-                title_prefix=f"EA Test 1, {reconstruction} — ",
+                title_prefix=f"EA Test 1, {scheme} — ",
             )
             save_profile_gif(
                 runs[0]["workflow"],
                 frames,
                 frame_times,
-                args.output_dir / f"test1-{reconstruction}-profile.gif",
+                args.output_dir / f"test1-{scheme}-profile.gif",
                 vmax=GIF_VMAX_M,
-                title_prefix=f"EA Test 1, {reconstruction} — ",
+                title_prefix=f"EA Test 1, {scheme} — ",
             )
     summary["passed"] = not summary["fail_reasons"]
-    summary["comparison"] = compare_orders(summary["correctness"])
+    summary["comparison"] = compare_orders(summary["correctness"], second_order(schemes))
     save_line_plot(
         times,
         series,

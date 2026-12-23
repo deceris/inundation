@@ -35,6 +35,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from inundation.tuning import SCHEMES
+
 DEFAULT_OUTPUT_ROOT = ".tmp/bench-report"
 
 
@@ -47,6 +49,8 @@ class SuiteSpec:
     title: str
     description: str
     gif_args: tuple[str, ...]
+    # Runs first order and a second-order scheme and compares them (--schemes).
+    compares_orders: bool = False
 
 
 SUITES: tuple[SuiteSpec, ...] = (
@@ -92,6 +96,7 @@ SUITES: tuple[SuiteSpec, ...] = (
             "the balance through the boundary, and determinism."
         ),
         gif_args=("--gif",),
+        compares_orders=True,
     ),
     SuiteSpec(
         name="floodplain_depressions",
@@ -154,6 +159,7 @@ SUITES: tuple[SuiteSpec, ...] = (
             "lower pond at rest, and determinism."
         ),
         gif_args=("--gif",),
+        compares_orders=True,
     ),
     SuiteSpec(
         name="dambreak_building",
@@ -170,6 +176,7 @@ SUITES: tuple[SuiteSpec, ...] = (
             "peak behind the building, volume conservation, and determinism."
         ),
         gif_args=("--gif",),
+        compares_orders=True,
     ),
     SuiteSpec(
         name="parabolic_bowl",
@@ -250,7 +257,18 @@ class PytestResult:
 # ── Suite execution ──────────────────────────────────────────────────────────
 
 
-def _run_suite(spec: SuiteSpec, output_root: Path, extra_args: list[str]) -> SuiteResult:
+def _scheme_args(spec: SuiteSpec, scheme: str) -> list[str]:
+    """A suite that compares orders keeps first order beside the chosen scheme."""
+    if not spec.compares_orders:
+        return ["--scheme", scheme]
+    if scheme == "fv1_heun":
+        return []
+    return ["--schemes", f"fv1_heun,{scheme}"]
+
+
+def _run_suite(
+    spec: SuiteSpec, output_root: Path, extra_args: list[str], scheme: str
+) -> SuiteResult:
     output_dir = output_root / spec.name
     output_dir.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -261,6 +279,7 @@ def _run_suite(spec: SuiteSpec, output_root: Path, extra_args: list[str]) -> Sui
         str(output_dir),
         *spec.gif_args,
         *extra_args,
+        *_scheme_args(spec, scheme),
     ]
     print(f"[{spec.name}] running: {' '.join(cmd)}", flush=True)
     t0 = time.perf_counter()
@@ -370,7 +389,7 @@ _COLUMN_DESCRIPTIONS = {
     "quantity": "What is compared between first-order and second-order runs.",
     "reference": "The value or range the quantity is compared with, and its source.",
     "first_order": "Result of the first-order run.",
-    "second_order": "Result of the second-order (MUSCL) run.",
+    "second_order": "Result of the second-order run (muscl_heun or muscl_hancock).",
     "closer": "Which order lies nearer the reference, or inside its range.",
     "backend": "Solver backend used for the run.",
     "repeats": "Number of timed solver repeats used for the performance summary.",
@@ -620,6 +639,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="CFL number passed to every suite (default: each suite's)",
     )
+    parser.add_argument(
+        "--scheme",
+        choices=SCHEMES,
+        default="fv1_heun",
+        help="scheme for every suite; a suite that compares orders runs it beside first order",
+    )
     return parser
 
 
@@ -641,7 +666,7 @@ def main() -> int:
     extra_args = ["--repeats", str(args.repeats), "--warmup", str(args.warmup)]
     if args.cfl is not None:
         extra_args += ["--cfl", str(args.cfl)]
-    results = [_run_suite(by_name[name], output_root, extra_args) for name in wanted]
+    results = [_run_suite(by_name[name], output_root, extra_args, args.scheme) for name in wanted]
 
     report_path = output_root / "report.html"
     report_path.write_text(render_html(pytest_result, results), encoding="utf-8")

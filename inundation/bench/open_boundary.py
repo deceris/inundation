@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    add_scheme_argument,
     build_channel_mesh,
     ritter_solution,
     stoker_middle_depth,
@@ -161,6 +162,17 @@ def _write_mesh(channel: Channel, path: Path) -> None:
     write_mesh_parquet(path, world, quads, channel.bed(channel.centres).astype(np.float32))
 
 
+@dataclass(frozen=True)
+class RunOptions:
+    """The CFL number (None: the solver's default) and the scheme of every run."""
+
+    cfl: float | None = None
+    scheme: str = "fv1_heun"
+
+
+DEFAULT_RUN_OPTIONS = RunOptions()
+
+
 def _run(
     channel: Channel,
     work_dir: Path,
@@ -171,7 +183,7 @@ def _run(
     output_interval_s: float,
     manning_n: float = MANNING,
     initial_depth: NDArray[np.float64] | None = None,
-    cfl: float | None = None,
+    options: RunOptions = DEFAULT_RUN_OPTIONS,
 ) -> Run:
     work_dir.mkdir(parents=True, exist_ok=True)
     mesh_path = work_dir / f"{name}.parquet"
@@ -189,7 +201,8 @@ def _run(
             output_interval_s=output_interval_s,
             dt_max=5.0,
             cfl_interval=1,
-            cfl=cfl,
+            cfl=options.cfl,
+            scheme=options.scheme,
             progress=False,
             track_clamp_mass=True,
             open_boundaries=boundaries,
@@ -284,7 +297,7 @@ def gradually_varied_profile(
     return depths
 
 
-def case_uniform(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
+def case_uniform(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     target = normal_depth(DISCHARGE_M3S, CHANNEL_WIDTH_M, SLOPE, MANNING)
     rows: list[dict[str, Any]] = []
     for cells in UNIFORM_GRIDS:
@@ -302,7 +315,7 @@ def case_uniform(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
             boundaries,
             [phase],
             output_interval_s=UNIFORM_RUN_S / 8.0,
-            cfl=cfl,
+            options=options,
         )
         x, h = _profile(run)
         middle = (x > 0.4 * UNIFORM_LENGTH_M) & (x < 0.6 * UNIFORM_LENGTH_M)
@@ -340,7 +353,7 @@ def _dam_run(
     h_down: float,
     end_x_m: float,
     condition: BoundaryCondition,
-    cfl: float | None,
+    options: RunOptions,
 ) -> Run:
     cells = round(end_x_m / DAM_DX_M)
     channel = Channel(end_x_m, cells, DAM_WIDTH_M, _flat)
@@ -354,7 +367,7 @@ def _dam_run(
         output_interval_s=DAM_RUN_S,
         manning_n=FRICTIONLESS_MANNING,
         initial_depth=depth,
-        cfl=cfl,
+        options=options,
     )
 
 
@@ -364,10 +377,10 @@ def _shared_difference(short: Run, long: Run) -> float:
     return float(np.abs(h - h_long[np.searchsorted(x_long, x - 1e-6)]).max())
 
 
-def case_ritter(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
-    long = _dam_run(work_dir, "ritter-long", 0.0, DAM_LONG_X_M, Wall(), cfl)
-    free = _dam_run(work_dir, "ritter-free", 0.0, DAM_CUT_X_M, FreeOutflow(), cfl)
-    closed = _dam_run(work_dir, "ritter-wall", 0.0, DAM_CUT_X_M, Wall(), cfl)
+def case_ritter(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
+    long = _dam_run(work_dir, "ritter-long", 0.0, DAM_LONG_X_M, Wall(), options)
+    free = _dam_run(work_dir, "ritter-free", 0.0, DAM_CUT_X_M, FreeOutflow(), options)
+    closed = _dam_run(work_dir, "ritter-wall", 0.0, DAM_CUT_X_M, Wall(), options)
     x, h = _profile(free)
     exact, _ = ritter_solution(x, DAM_RUN_S, h_up=DAM_UP_M, dam_x=DAM_X_M, g=GRAVITY_G)
     row: dict[str, Any] = {
@@ -386,10 +399,10 @@ def case_ritter(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
     return [row]
 
 
-def case_stoker(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
+def case_stoker(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     h_mid = stoker_middle_depth(DAM_UP_M, STOKER_DOWN_M, GRAVITY_G)
     speed_mid = 2.0 * (np.sqrt(GRAVITY_G * DAM_UP_M) - np.sqrt(GRAVITY_G * h_mid))
-    long = _dam_run(work_dir, "stoker-long", STOKER_DOWN_M, DAM_LONG_X_M, Wall(), cfl)
+    long = _dam_run(work_dir, "stoker-long", STOKER_DOWN_M, DAM_LONG_X_M, Wall(), options)
     jump = h_mid - STOKER_DOWN_M
     # NormalDepth is told the slope that carries the star state's velocity.
     star_slope = (speed_mid * FRICTIONLESS_MANNING / h_mid ** (2.0 / 3.0)) ** 2
@@ -401,7 +414,7 @@ def case_stoker(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     initial = (DAM_UP_M * DAM_X_M + STOKER_DOWN_M * (DAM_CUT_X_M - DAM_X_M)) * DAM_WIDTH_M
     for label, condition in conditions.items():
-        run = _dam_run(work_dir, f"stoker-{label}", STOKER_DOWN_M, DAM_CUT_X_M, condition, cfl)
+        run = _dam_run(work_dir, f"stoker-{label}", STOKER_DOWN_M, DAM_CUT_X_M, condition, options)
         row: dict[str, Any] = {
             "case": f"stoker-{label}",
             "reflection_rel": _shared_difference(run, long) / jump,
@@ -419,7 +432,7 @@ def _bumpy(x: NDArray[np.float64]) -> NDArray[np.float64]:
     return 10.0 + np.sin(2.0 * np.pi * x / 200.0) + 0.5 * np.sin(2.0 * np.pi * x / 73.0)
 
 
-def case_lake(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
+def case_lake(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     channel = Channel(LAKE_LENGTH_M, LAKE_CELLS, CHANNEL_WIDTH_M, _bumpy)
     depth = np.maximum(LAKE_LEVEL_M - channel.bed(channel.centres), 0.0)
     run = _run(
@@ -430,7 +443,7 @@ def case_lake(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
         [SimulationPhase(LAKE_RUN_S, [], {"up": Stage(LAKE_LEVEL_M), "down": Stage(LAKE_LEVEL_M)})],
         output_interval_s=LAKE_RUN_S,
         initial_depth=depth,
-        cfl=cfl,
+        options=options,
     )
     x, h = _profile(run)
     level = _bumpy(x) + h
@@ -452,7 +465,7 @@ def case_lake(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
     return [row]
 
 
-def case_backwater(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
+def case_backwater(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     channel = Channel(BACKWATER_LENGTH_M, BACKWATER_CELLS, CHANNEL_WIDTH_M, _sloped)
     level_bed = float(_sloped(np.array([BACKWATER_LENGTH_M]))[0])
@@ -470,7 +483,7 @@ def case_backwater(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
                 )
             ],
             output_interval_s=BACKWATER_RUN_S / 6.0,
-            cfl=cfl,
+            options=options,
         )
         x, h = _profile(run)
         reference = gradually_varied_profile(x, end_depth, DISCHARGE_M3S / CHANNEL_WIDTH_M)
@@ -494,7 +507,7 @@ def case_backwater(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
     return rows
 
 
-def case_basins(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
+def case_basins(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     whole = Channel(BASIN_LENGTH_M, BASIN_CELLS, CHANNEL_WIDTH_M, _sloped)
     cut = 0.5 * BASIN_LENGTH_M
     upper = Channel(cut, BASIN_CELLS // 2, CHANNEL_WIDTH_M, _sloped)
@@ -513,7 +526,7 @@ def case_basins(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
         [whole.end(0.0, "up"), whole.end(BASIN_LENGTH_M, "down")],
         hydrograph("down"),
         output_interval_s=BASIN_OUTPUT_S,
-        cfl=cfl,
+        options=options,
     )
     first = _run(
         upper,
@@ -522,7 +535,7 @@ def case_basins(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
         [upper.end(0.0, "up"), upper.end(cut, "cut")],
         hydrograph("cut"),
         output_interval_s=BASIN_OUTPUT_S,
-        cfl=cfl,
+        options=options,
     )
     second = _run(
         lower,
@@ -531,7 +544,7 @@ def case_basins(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
         [lower.end(cut, "from_upper"), lower.end(BASIN_LENGTH_M, "down")],
         inflow_phases(first.result, "cut", "from_upper", SLOPE, {"down": NormalDepth(SLOPE)}),
         output_interval_s=BASIN_OUTPUT_S,
-        cfl=cfl,
+        options=options,
     )
     passed = float(first.result.boundary_volumes_m3["cut"][-1, 0])
     received = float(second.result.boundary_volumes_m3["from_upper"][-1, 1])
@@ -564,7 +577,7 @@ def case_basins(work_dir: Path, cfl: float | None) -> list[dict[str, Any]]:
     return [row]
 
 
-CASES: dict[str, Callable[[Path, float | None], list[dict[str, Any]]]] = {
+CASES: dict[str, Callable[[Path, RunOptions], list[dict[str, Any]]]] = {
     "uniform": case_uniform,
     "ritter": case_ritter,
     "stoker": case_stoker,
@@ -583,19 +596,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Open boundaries against analytical solutions")
     parser.add_argument("--case", choices=sorted(CASES), action="append")
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
+    add_scheme_argument(parser)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/open-boundary"))
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism checks")
     parser.add_argument("--warmup", type=int, default=0, help="Runs of the lake case to discard")
     args = parser.parse_args()
+    options = RunOptions(args.cfl, args.scheme)
 
     work_dir = args.output_dir / "meshes"
     for _ in range(args.warmup):
-        case_lake(work_dir, args.cfl)
+        case_lake(work_dir, options)
 
     correctness: list[dict[str, Any]] = []
     performance: list[dict[str, Any]] = []
     for name in args.case or list(CASES):
-        repeats = [CASES[name](work_dir, args.cfl) for _ in range(max(1, args.repeats))]
+        repeats = [CASES[name](work_dir, options) for _ in range(max(1, args.repeats))]
         deterministic = all(_metrics(rows) == _metrics(repeats[0]) for rows in repeats)
         for row, *others in zip(*repeats, strict=True):
             row["backend"] = "gpu_resident_batch"

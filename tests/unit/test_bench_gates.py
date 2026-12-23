@@ -221,7 +221,7 @@ def test_each_new_suite_compares_its_two_orders() -> None:
             "final_above_sill_m": above,
             "peak_minus_boundary_m": 0.0015,
         }
-        for order, above in (("first_order", 0.0016), ("muscl", 0.0084))
+        for order, above in (("fv1_heun", 0.0016), ("muscl_heun", 0.0084))
         for k in (1, 2)
     ]
     rows = disconnected_water_body.compare_orders(water)
@@ -236,7 +236,7 @@ def test_each_new_suite_compares_its_two_orders() -> None:
 
     valley = [
         {"case": f"{order}: point {k}", "arrival_h": arrival, "peak_speed_ms": speed}
-        for order, arrival, speed in (("first_order", 3.6, 1.0), ("muscl", 3.1, 1.55))
+        for order, arrival, speed in (("fv1_heun", 3.6, 1.0), ("muscl_heun", 3.1, 1.55))
         for k in (4, 5, 7)
     ]
     rows = valley_flooding.compare_orders(valley)
@@ -249,13 +249,13 @@ def test_each_new_suite_compares_its_two_orders() -> None:
 
     dam = [
         {
-            "case": "6A first_order",
+            "case": "6A fv1_heun",
             "g6_level_error_max_m": 0.017,
             "g5_peak_level_m": 0.071,
             "g5_arrival_s": 3.7,
         },
         {
-            "case": "6A muscl",
+            "case": "6A muscl_heun",
             "g6_level_error_max_m": 0.012,
             "g5_peak_level_m": 0.089,
             "g5_arrival_s": 3.6,

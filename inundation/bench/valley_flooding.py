@@ -40,8 +40,10 @@ from inundation.bench.common import (
     hash_array,
     load_ascii_grid,
     nearest_cell_indices,
+    parse_schemes,
     resample_snapshots_uniform,
     save_depth_gif,
+    second_order,
     write_mesh_parquet,
 )
 from inundation.workflow import PointSource, SimulationPhase, SWEWorkflow, WorkflowConfig
@@ -187,7 +189,7 @@ def run_case(
     *,
     t_end_s: float,
     cfl: float | None,
-    reconstruction: str = "first_order",
+    scheme: str = "fv1_heun",
 ) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
     ny, nx = case.bed.shape
@@ -220,7 +222,7 @@ def run_case(
             progress=False,
             track_clamp_mass=True,
             capture_momentum_snapshots=True,
-            reconstruction=reconstruction,
+            scheme=scheme,
         )
     )
     workflow.prepare()
@@ -250,7 +252,7 @@ def run_case(
         float((np.hypot(hu_final, hv_final)[deep] / h_final[deep]).max()) if deep.any() else 0.0
     )
     return {
-        "reconstruction": reconstruction,
+        "scheme": scheme,
         "cells": int(rows.size),
         "area_km2": float(area.sum() / 1e6),
         "times_s": times,
@@ -332,13 +334,15 @@ def evaluate(run: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
     return rows, reasons
 
 
-def compare_orders(correctness: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def compare_orders(
+    correctness: Sequence[dict[str, Any]], scheme: str = "muscl_heun"
+) -> list[dict[str, Any]]:
     """First order against second order on what the report gives a figure for."""
     by_case = {row["case"]: row for row in correctness}
 
     def pair(point: int, key: str) -> tuple[float, float] | None:
-        first = by_case.get(f"first_order: point {point}")
-        second = by_case.get(f"muscl: point {point}")
+        first = by_case.get(f"fv1_heun: point {point}")
+        second = by_case.get(f"{scheme}: point {point}")
         return None if first is None or second is None else (first[key], second[key])
 
     arrival = pair(5, "arrival_h")
@@ -387,7 +391,7 @@ def _save_series(runs: Sequence[dict[str, Any]], out_dir: Path) -> None:
                 ax.plot(
                     run["times_s"] / 3600.0,
                     np.where(wet, run[key][:, k], np.nan),
-                    label=run["reconstruction"],
+                    label=run["scheme"],
                 )
             ax.set_title(f"Test 5, point {k + 1}")
             ax.set_ylabel(unit)
@@ -411,19 +415,20 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=2, help="2 or more checks repeat runs")
     parser.add_argument("--warmup", type=int, default=0, help="untimed runs before the first")
     parser.add_argument("--cfl", type=float, default=None)
-    parser.add_argument("--reconstructions", default="first_order,muscl")
+    parser.add_argument("--schemes", default="fv1_heun,muscl_heun")
     parser.add_argument("--gif", action="store_true", help="depth animation of the valley")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    schemes = parse_schemes(args.schemes)
     case = build_case(args.dataset_dir, args.dx)
     correctness: list[dict[str, Any]] = []
     performance: list[dict[str, Any]] = []
     reasons: list[str] = []
     shown: list[dict[str, Any]] = []
-    for reconstruction in [r.strip() for r in args.reconstructions.split(",") if r.strip()]:
+    for scheme in schemes:
         runs = [
             run_case(
                 case,
@@ -431,7 +436,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.output_dir,
                 t_end_s=args.t_end,
                 cfl=args.cfl,
-                reconstruction=reconstruction,
+                scheme=scheme,
             )
             for _ in range(max(0, args.warmup) + max(1, args.repeats))
         ][max(0, args.warmup) :]
@@ -449,12 +454,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             }
         )
         for row in rows:
-            row["case"] = f"{reconstruction}: {row['case']}"
+            row["case"] = f"{scheme}: {row['case']}"
         correctness += rows
-        reasons += [f"{reconstruction}: {reason}" for reason in own]
+        reasons += [f"{scheme}: {reason}" for reason in own]
         performance.append(
             {
-                "case": reconstruction,
+                "case": scheme,
                 "solver_impl": "gpu_resident_batch",
                 "cells": first["cells"],
                 "steps": first["steps"],
@@ -473,9 +478,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 first["workflow"],
                 frames,
                 frame_times,
-                args.output_dir / f"test5-{reconstruction}-depth-2d.gif",
+                args.output_dir / f"test5-{scheme}-depth-2d.gif",
                 vmax=GIF_VMAX_M,
-                title_prefix=f"EA Test 5, {reconstruction} — ",
+                title_prefix=f"EA Test 5, {scheme} — ",
             )
         first["snapshots"] = []
         first["workflow"] = None
@@ -491,7 +496,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         },
         "correctness": correctness,
         "performance": performance,
-        "comparison": compare_orders(correctness),
+        "comparison": compare_orders(correctness, second_order(schemes)),
         "fail_reasons": reasons,
         "passed": not reasons,
     }
