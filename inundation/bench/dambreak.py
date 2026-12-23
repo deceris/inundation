@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     add_scheme_argument,
     build_channel_mesh,
     check_state_health,
@@ -226,6 +227,7 @@ def _make_workflow(
     cfl_interval: int,
     cfl: float | None,
     scheme: str,
+    flux: str,
     progress: bool,
 ) -> SWEWorkflow:
     config = WorkflowConfig(
@@ -239,6 +241,7 @@ def _make_workflow(
         cfl_interval=cfl_interval,
         cfl=cfl,
         scheme=scheme,
+        flux=flux,
         progress=progress,
         initial_state_source=_initial_state(spec),
         initial_state_order="original",
@@ -259,6 +262,7 @@ def _run_once(
     cfl_interval: int,
     cfl: float | None,
     scheme: str,
+    flux: str,
     progress: bool,
 ) -> tuple[SWEWorkflow, WorkflowResult]:
     workflow = _make_workflow(
@@ -270,6 +274,7 @@ def _run_once(
         cfl_interval=cfl_interval,
         cfl=cfl,
         scheme=scheme,
+        flux=flux,
         progress=progress,
     )
     result = workflow.run([SimulationPhase(duration_s=spec.t_end_s, sources=[])])
@@ -434,6 +439,7 @@ def _run_group(
             cfl_interval=args.cfl_interval,
             cfl=args.cfl,
             scheme=args.scheme,
+            flux=args.flux,
             progress=args.solver_progress,
         )
 
@@ -452,6 +458,7 @@ def _run_group(
             cfl_interval=args.cfl_interval,
             cfl=args.cfl,
             scheme=args.scheme,
+            flux=args.flux,
             progress=args.solver_progress,
         )
         walls.append(time.perf_counter() - t0)
@@ -511,6 +518,7 @@ def _run_group(
             cfl_interval=args.cfl_interval,
             cfl=args.cfl,
             scheme=args.scheme,
+            flux=args.flux,
             progress=args.solver_progress,
         )
         _save_gif(
@@ -574,6 +582,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cfl-interval", type=int, default=CFL_INTERVAL_DEFAULT)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_flux_argument(parser)
     parser.add_argument(
         "--output-interval-s",
         type=float,

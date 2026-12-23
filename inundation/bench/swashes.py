@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     add_scheme_argument,
     build_channel_mesh,
     l1_relative_error,
@@ -273,6 +274,7 @@ def run_case(
     workdir: Path,
     cfl: float | None = None,
     scheme: str = "fv1_heun",
+    flux: str = "hllc",
 ) -> dict[str, float | bool | str]:
     """Run one case on one backend and score it against SWASHES."""
     ref = reference(case)
@@ -323,6 +325,7 @@ def run_case(
             solver_impl=solver_impl,  # pyright: ignore[reportArgumentType]
             cfl=cfl,
             scheme=scheme,
+            flux=flux,
             initial_state_source={
                 "h": h0.astype(np.float32),
                 "hu": hu0.astype(np.float32),
@@ -411,6 +414,7 @@ def main() -> None:
     parser.add_argument("--output-dir", help="write summary.json here (bench report)")
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_flux_argument(parser)
     parser.add_argument(
         "--repeats", type=int, default=1, help=">=2 checks gpu_resident_batch repeats match"
     )
@@ -428,11 +432,11 @@ def main() -> None:
     cases = [c for c in CASES if c.name in names]
     with tempfile.TemporaryDirectory() as tmp:
         for _ in range(args.warmup):
-            run_case(cases[0], impls[0], Path(tmp), args.cfl, args.scheme)
+            run_case(cases[0], impls[0], Path(tmp), args.cfl, args.scheme, args.flux)
         for case in cases:
             for impl in impls:
                 runs = [
-                    run_case(case, impl, Path(tmp), args.cfl, args.scheme)
+                    run_case(case, impl, Path(tmp), args.cfl, args.scheme, args.flux)
                     for _ in range(max(1, args.repeats))
                 ]
                 row = runs[0]

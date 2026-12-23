@@ -35,7 +35,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from inundation.tuning import SCHEMES
+from inundation.tuning import FLUXES, SCHEMES
 
 DEFAULT_OUTPUT_ROOT = ".tmp/bench-report"
 
@@ -645,6 +645,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default="fv1_heun",
         help="scheme for every suite; a suite that compares orders runs it beside first order",
     )
+    parser.add_argument(
+        "--flux", choices=FLUXES, default="hllc", help="face flux (Riemann solver) for every suite"
+    )
     return parser
 
 
@@ -663,7 +666,7 @@ def main() -> int:
 
     pytest_result = None if args.skip_unit_tests else _run_pytest(repo_root)
 
-    extra_args = ["--repeats", str(args.repeats), "--warmup", str(args.warmup)]
+    extra_args = ["--repeats", str(args.repeats), "--warmup", str(args.warmup), "--flux", args.flux]
     if args.cfl is not None:
         extra_args += ["--cfl", str(args.cfl)]
     results = [_run_suite(by_name[name], output_root, extra_args, args.scheme) for name in wanted]

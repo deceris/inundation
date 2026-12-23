@@ -15,6 +15,7 @@ import numpy as np
 from ..mesh.loader import load_mesh_file
 from ..tuning import (
     FINAL_TIME_TOLERANCE_S,
+    FLUXES,
     MIN_DEPTH_THRESHOLD_M,
     MIN_REPEATS_FOR_DETERMINISM,
     MIN_SNAPSHOTS,
@@ -79,6 +80,16 @@ def add_scheme_argument(parser: argparse.ArgumentParser) -> None:
         choices=SCHEMES,
         default="fv1_heun",
         help="scheme for every run (WorkflowConfig.scheme)",
+    )
+
+
+def add_flux_argument(parser: argparse.ArgumentParser) -> None:
+    """``--flux``: the face flux (Riemann solver) every run uses."""
+    parser.add_argument(
+        "--flux",
+        choices=FLUXES,
+        default="hllc",
+        help="face flux for every run (WorkflowConfig.flux)",
     )
 
 

@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     add_scheme_argument,
     build_channel_mesh,
     ritter_solution,
@@ -164,10 +165,11 @@ def _write_mesh(channel: Channel, path: Path) -> None:
 
 @dataclass(frozen=True)
 class RunOptions:
-    """The CFL number (None: the solver's default) and the scheme of every run."""
+    """The CFL number (None: the solver's default), the scheme and the flux of every run."""
 
     cfl: float | None = None
     scheme: str = "fv1_heun"
+    flux: str = "hllc"
 
 
 DEFAULT_RUN_OPTIONS = RunOptions()
@@ -203,6 +205,7 @@ def _run(
             cfl_interval=1,
             cfl=options.cfl,
             scheme=options.scheme,
+            flux=options.flux,
             progress=False,
             track_clamp_mass=True,
             open_boundaries=boundaries,
@@ -597,11 +600,12 @@ def main() -> int:
     parser.add_argument("--case", choices=sorted(CASES), action="append")
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_flux_argument(parser)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/open-boundary"))
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism checks")
     parser.add_argument("--warmup", type=int, default=0, help="Runs of the lake case to discard")
     args = parser.parse_args()
-    options = RunOptions(args.cfl, args.scheme)
+    options = RunOptions(args.cfl, args.scheme, args.flux)
 
     work_dir = args.output_dir / "meshes"
     for _ in range(args.warmup):

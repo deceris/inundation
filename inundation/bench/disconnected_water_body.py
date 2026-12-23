@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     block_average_grid,
     build_channel_mesh,
     closer_to_target,
@@ -166,6 +167,7 @@ def run_case(
     t_end_s: float,
     cfl: float | None = None,
     scheme: str = "fv1_heun",
+    flux: str = "hllc",
 ) -> dict[str, Any]:
     work_dir.mkdir(parents=True, exist_ok=True)
     mesh_path = work_dir / f"test1-{case.nx}x{case.ny}.parquet"
@@ -190,6 +192,7 @@ def run_case(
             cfl_interval=1,
             cfl=cfl,
             scheme=scheme,
+            flux=flux,
             progress=False,
             track_clamp_mass=True,
             open_boundaries=[
@@ -359,6 +362,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--warmup", type=int, default=0, help="untimed runs before the first")
     parser.add_argument("--cfl", type=float, default=None)
     parser.add_argument("--schemes", default="fv1_heun,muscl_heun")
+    add_flux_argument(parser)
     parser.add_argument("--gif", action="store_true", help="depth map and profile animations")
     parser.add_argument("--gif-frames", type=int, default=GIF_FRAMES)
     return parser
@@ -382,6 +386,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 t_end_s=args.t_end,
                 cfl=args.cfl,
                 scheme=scheme,
+                flux=args.flux,
             )
             for _ in range(max(0, args.warmup) + max(1, args.repeats))
         ][max(0, args.warmup) :]

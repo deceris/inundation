@@ -57,6 +57,7 @@ from typing import TYPE_CHECKING, Literal, cast
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     add_scheme_argument,
     block_average_grid,
     build_channel_mesh,
@@ -190,6 +191,7 @@ class DepressionSpec:
     dataset_dir: Path
     cfl: float | None = None
     scheme: str = "fv1_heun"
+    flux: str = "hllc"
 
     @property
     def dx_m(self) -> float:
@@ -276,6 +278,7 @@ def _build_spec(args: argparse.Namespace) -> DepressionSpec:
         cfl_interval=args.cfl_interval,
         cfl=args.cfl,
         scheme=args.scheme,
+        flux=args.flux,
         dataset_dir=Path(args.dataset_dir),
     )
 
@@ -406,6 +409,7 @@ def _make_workflow(
         cfl_interval=spec.cfl_interval,
         cfl=spec.cfl,
         scheme=spec.scheme,
+        flux=spec.flux,
         progress=progress,
         initial_state_source=_initial_state(spec),
         initial_state_order="original",
@@ -733,6 +737,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cfl-interval", type=int, default=CFL_INTERVAL_DEFAULT)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_flux_argument(parser)
     parser.add_argument(
         "--output-interval-s",
         type=float,

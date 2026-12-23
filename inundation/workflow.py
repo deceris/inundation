@@ -50,6 +50,7 @@ from .network import (
 from .tuning import (
     ATMOSPHERE_BACKENDS,
     DRY_TOL_DEFAULT,
+    FLUXES,
     GRAVITY_G,
     INFILTRATION_BACKENDS,
     INFILTRATION_COLUMN,
@@ -269,6 +270,7 @@ class WorkflowConfig:
     # OPEN_BOUNDARY_BACKENDS only; gpu_resident_batch needs deterministic accumulation.
     open_boundaries: Sequence[OpenBoundary] = ()
     scheme: str = "fv1_heun"
+    flux: str = "hllc"
     # Wind stress and air pressure on the water, from each phase's atmosphere
     # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
     # it costs six words per cell.
@@ -350,6 +352,8 @@ class WorkflowConfig:
             )
         if self.scheme not in SCHEMES:
             raise ValueError(f"unsupported scheme: {self.scheme}")
+        if self.flux not in FLUXES:
+            raise ValueError(f"unsupported flux: {self.flux}")
         if self.scheme != "fv1_heun" and (
             self.solver_impl != "gpu_resident_batch" or self.deterministic is False
         ):
@@ -933,9 +937,9 @@ def _build_phase_source_rate(
     return src
 
 
-def _compile_solver_shaders() -> dict[str, bytes]:
+def _compile_solver_shaders(flux: str = "hllc") -> dict[str, bytes]:
     """Compile all required shader programs, including source kernel."""
-    spv = compile_all()
+    spv = compile_all(flux)
     spv["source"] = compile_glsl(SOURCE_GLSL, "source_kernel")
     return spv
 
@@ -1243,7 +1247,7 @@ class SWEWorkflow:
                         infiltration_final = (final_mm_h * MM_PER_HOUR).astype(np.float32)
                         infiltration_scale_m = (scale_mm * 1e-3).astype(np.float32)
 
-        spv = _compile_solver_shaders()
+        spv = _compile_solver_shaders(self.config.flux)
 
         h0 = np.zeros(geom.N, dtype=np.float32)
         hu0 = np.zeros(geom.N, dtype=np.float32)

@@ -77,6 +77,10 @@ OPEN_BOUNDARY_BACKENDS = frozenset({"baseline", "gpu_resident_batch"})
 SCHEMES = ("fv1_heun", "muscl_heun", "muscl_hancock")
 
 
+# WorkflowConfig.flux values: the Riemann solver at every face.
+FLUXES = ("hllc", "hll", "rusanov")
+
+
 def scheme_solver_args(scheme: str) -> dict[str, bool]:
     """The ``SWESolverGpuResidentBatch`` keyword arguments for a scheme."""
     if scheme not in SCHEMES:

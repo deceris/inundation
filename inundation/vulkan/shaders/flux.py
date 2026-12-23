@@ -13,6 +13,7 @@ from ...tuning import (
     ATMOSPHERE_CELL_WORDS,
     ATMOSPHERE_HEAD_WORDS,
     FILM_DEPTHS,
+    FLUXES,
     WIND_STRESS_FULL_DEPTH_M,
 )
 
@@ -57,47 +58,10 @@ float film_drag(float h_, float dt_) {
 """
 FILM_DRAG_GLSL = _FILM_CONST_GLSL + FILM_DRAG_FN_GLSL
 
-HLLC_GLSL = (
-    _FILM_CONST_GLSL
-    + """\
-// Velocity of a thin film. hq / h is singular as h falls: momentum flowing into
-// a cell barely above dry_tol reached 26 000 m/s and stalled the CFL bound. The
-// desingularised form (Kurganov & Petrova 2007) equals hq / h above FILM_DEPTHS
-// times dry_tol and damps towards zero below it.
-float safe_vel(float h_, float hq) {
-    float e_ = FILM_DEPTHS * pc.dry_tol;
-    return (h_ > pc.dry_tol) ? 2.0 * h_ * hq / (h_ * h_ + max(h_ * h_, e_ * e_)) : 0.0;
-}
-
-// Wave-speed bounds of the HLLC solver. A wet-wet face uses the Roe-average
-// estimate. A face with a dry side uses Toro's dry-bed estimates
-// (Shock-Capturing Methods for Free-Surface Shallow Flows, 2001, s. 10.5):
-// the wet side's rarefaction tip runs at u - 2c (dry left) or u + 2c (dry
-// right), twice what the Roe average gives, and the CFL bound must see it. The
-// two blend continuously as a side goes from one to two dry_tol deep: a jump
-// lets float32 rounding flip a whole flux and shift a front between runs.
-void hllc_speeds(float hL, float unL, float hR, float unR, out float SL, out float SR) {
-    float cL = sqrt(pc.g * max(hL, 0.0));
-    float cR = sqrt(pc.g * max(hR, 0.0));
-
-    float sqL = sqrt(max(hL, 0.0));
-    float sqR = sqrt(max(hR, 0.0));
-    float den  = sqL + sqR;
-    float u_roe = (den > 1e-12) ? (sqL * unL + sqR * unR) / den : 0.0;
-    float c_roe = sqrt(pc.g * 0.5 * (hL + hR));
-
-    SL = min(unL - cL, u_roe - c_roe);
-    SR = max(unR + cR, u_roe + c_roe);
-
-    float wetL = clamp(hL / pc.dry_tol - 1.0, 0.0, 1.0);
-    float wetR = clamp(hR / pc.dry_tol - 1.0, 0.0, 1.0);
-    float dryLeft  = (1.0 - wetL) * wetR;
-    float dryRight = (1.0 - wetR) * wetL;
-    float roe = 1.0 - dryLeft - dryRight;
-    SL = roe * SL + dryLeft * (unR - 2.0 * cR) + dryRight * (unL - cL);
-    SR = roe * SR + dryLeft * (unR + cR) + dryRight * (unL + 2.0 * cL);
-}
-
+# The flux at a face from its two states, in the face frame, and Smax, the largest
+# wave speed it assumed (the CFL bound reads it). Every variant keeps the signature and
+# the wave speeds of hllc_speeds; compile_all(flux=...) swaps the body in (with_flux).
+HLLC_FN = """\
 // HLLC flux in the face frame; Smax is the largest wave speed it assumed.
 void hllc(float hL, float hqnL, float hqtL,
           float hR, float hqnR, float hqtR,
@@ -143,6 +107,131 @@ void hllc(float hL, float hqnL, float hqtL,
     else                { Fh = FR_h;  Fhn = FR_hn;  Fht = FR_ht;  }
 }
 
+"""
+
+# HLL (Harten, Lax and van Leer 1983): no contact wave, so the tangential momentum
+# and a shear layer are smeared more. With these wave speeds it is also the
+# central-upwind flux of Kurganov and Petrova (2007).
+HLL_FN = """\
+void hllc(float hL, float hqnL, float hqtL,
+          float hR, float hqnR, float hqtR,
+          out float Fh, out float Fhn, out float Fht, out float Smax)
+{
+    float unL = safe_vel(hL, hqnL);
+    float utL = safe_vel(hL, hqtL);
+    float unR = safe_vel(hR, hqnR);
+    float utR = safe_vel(hR, hqtR);
+
+    float SL, SR;
+    hllc_speeds(hL, unL, hR, unR, SL, SR);
+    Smax = max(abs(SL), abs(SR));
+
+    float FL_h  = hL * unL;
+    float FL_hn = hL * unL * unL + 0.5 * pc.g * hL * hL;
+    float FL_ht = hL * unL * utL;
+    float FR_h  = hR * unR;
+    float FR_hn = hR * unR * unR + 0.5 * pc.g * hR * hR;
+    float FR_ht = hR * unR * utR;
+
+    if      (SL >= 0.0) { Fh = FL_h; Fhn = FL_hn; Fht = FL_ht; }
+    else if (SR <= 0.0) { Fh = FR_h; Fhn = FR_hn; Fht = FR_ht; }
+    else {
+        float inv = 1.0 / (SR - SL);
+        float k = SL * SR;
+        Fh  = (SR * FL_h  - SL * FR_h  + k * (hR - hL))             * inv;
+        Fhn = (SR * FL_hn - SL * FR_hn + k * (hR * unR - hL * unL)) * inv;
+        Fht = (SR * FL_ht - SL * FR_ht + k * (hR * utR - hL * utL)) * inv;
+    }
+}
+
+"""
+
+# Rusanov (local Lax-Friedrichs): the mean of the two fluxes plus dissipation at the
+# fastest wave speed. The most diffusive of the three, and the simplest.
+RUSANOV_FN = """\
+void hllc(float hL, float hqnL, float hqtL,
+          float hR, float hqnR, float hqtR,
+          out float Fh, out float Fhn, out float Fht, out float Smax)
+{
+    float unL = safe_vel(hL, hqnL);
+    float utL = safe_vel(hL, hqtL);
+    float unR = safe_vel(hR, hqnR);
+    float utR = safe_vel(hR, hqtR);
+
+    float SL, SR;
+    hllc_speeds(hL, unL, hR, unR, SL, SR);
+    Smax = max(abs(SL), abs(SR));
+
+    float FL_h  = hL * unL;
+    float FL_hn = hL * unL * unL + 0.5 * pc.g * hL * hL;
+    float FL_ht = hL * unL * utL;
+    float FR_h  = hR * unR;
+    float FR_hn = hR * unR * unR + 0.5 * pc.g * hR * hR;
+    float FR_ht = hR * unR * utR;
+
+    Fh  = 0.5 * (FL_h  + FR_h)  - 0.5 * Smax * (hR - hL);
+    Fhn = 0.5 * (FL_hn + FR_hn) - 0.5 * Smax * (hR * unR - hL * unL);
+    Fht = 0.5 * (FL_ht + FR_ht) - 0.5 * Smax * (hR * utR - hL * utL);
+}
+
+"""
+
+FLUX_FUNCTIONS = {"hllc": HLLC_FN, "hll": HLL_FN, "rusanov": RUSANOV_FN}
+if tuple(FLUX_FUNCTIONS) != FLUXES:
+    raise RuntimeError(f"FLUX_FUNCTIONS {tuple(FLUX_FUNCTIONS)} must match tuning.FLUXES {FLUXES}")
+
+
+def with_flux(glsl_src: str, flux: str) -> str:
+    """``glsl_src`` with its face flux replaced by ``flux``, one of tuning.FLUXES."""
+    if flux == "hllc" or HLLC_FN not in glsl_src:
+        return glsl_src
+    return glsl_src.replace(HLLC_FN, FLUX_FUNCTIONS[flux])
+
+
+HLLC_GLSL = (
+    _FILM_CONST_GLSL
+    + """\
+// Velocity of a thin film. hq / h is singular as h falls: momentum flowing into
+// a cell barely above dry_tol reached 26 000 m/s and stalled the CFL bound. The
+// desingularised form (Kurganov & Petrova 2007) equals hq / h above FILM_DEPTHS
+// times dry_tol and damps towards zero below it.
+float safe_vel(float h_, float hq) {
+    float e_ = FILM_DEPTHS * pc.dry_tol;
+    return (h_ > pc.dry_tol) ? 2.0 * h_ * hq / (h_ * h_ + max(h_ * h_, e_ * e_)) : 0.0;
+}
+
+// Wave-speed bounds of the HLLC solver. A wet-wet face uses the Roe-average
+// estimate. A face with a dry side uses Toro's dry-bed estimates
+// (Shock-Capturing Methods for Free-Surface Shallow Flows, 2001, s. 10.5):
+// the wet side's rarefaction tip runs at u - 2c (dry left) or u + 2c (dry
+// right), twice what the Roe average gives, and the CFL bound must see it. The
+// two blend continuously as a side goes from one to two dry_tol deep: a jump
+// lets float32 rounding flip a whole flux and shift a front between runs.
+void hllc_speeds(float hL, float unL, float hR, float unR, out float SL, out float SR) {
+    float cL = sqrt(pc.g * max(hL, 0.0));
+    float cR = sqrt(pc.g * max(hR, 0.0));
+
+    float sqL = sqrt(max(hL, 0.0));
+    float sqR = sqrt(max(hR, 0.0));
+    float den  = sqL + sqR;
+    float u_roe = (den > 1e-12) ? (sqL * unL + sqR * unR) / den : 0.0;
+    float c_roe = sqrt(pc.g * 0.5 * (hL + hR));
+
+    SL = min(unL - cL, u_roe - c_roe);
+    SR = max(unR + cR, u_roe + c_roe);
+
+    float wetL = clamp(hL / pc.dry_tol - 1.0, 0.0, 1.0);
+    float wetR = clamp(hR / pc.dry_tol - 1.0, 0.0, 1.0);
+    float dryLeft  = (1.0 - wetL) * wetR;
+    float dryRight = (1.0 - wetR) * wetL;
+    float roe = 1.0 - dryLeft - dryRight;
+    SL = roe * SL + dryLeft * (unR - 2.0 * cR) + dryRight * (unL - cL);
+    SR = roe * SR + dryLeft * (unR + cR) + dryRight * (unL + 2.0 * cL);
+}
+
+"""
+    + HLLC_FN
+    + """\
 // Face states of one edge: depths reconstructed to the face elevation
 // (Audusse 2004 hydrostatic reconstruction; dzL/dzR are the precomputed
 // face-minus-bed steps of the two sides), momenta rebuilt from the cells'

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from inundation.bench.common import add_scheme_argument
+from inundation.bench.common import add_flux_argument, add_scheme_argument
 from inundation.tuning import CFL_DEFAULT, GRAVITY_G, scheme_solver_args
 
 if TYPE_CHECKING:
@@ -204,12 +204,13 @@ def main() -> int:
     parser.add_argument("--periods", type=int, default=3)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_flux_argument(parser)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/parabolic-bowl"))
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism checks")
     parser.add_argument("--warmup", type=int, default=0)
     args = parser.parse_args()
 
-    spv = _compile_solver_shaders()
+    spv = _compile_solver_shaders(args.flux)
     cfl = CFL_DEFAULT if args.cfl is None else float(args.cfl)
     for _ in range(args.warmup):
         run_case(spv, args.nx, cfl, args.periods, scheme=args.scheme)

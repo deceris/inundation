@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    add_flux_argument,
     build_channel_mesh,
     closer_to_range,
     closer_to_target,
@@ -208,7 +209,7 @@ def first_arrival(
 
 
 def run_case(
-    case: Case, work_dir: Path, *, scheme: str, cfl: float | None, keep_frames: bool
+    case: Case, work_dir: Path, *, scheme: str, flux: str, cfl: float | None, keep_frames: bool
 ) -> dict[str, Any]:
     variant = case.variant
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -235,6 +236,7 @@ def run_case(
             track_clamp_mass=True,
             capture_momentum_snapshots=True,
             scheme=scheme,
+            flux=flux,
             initial_state_source={"h": depth0, "hu": zeros, "hv": zeros},
             initial_state_order="original",
         )
@@ -494,6 +496,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/dambreak-building-bench"))
     parser.add_argument("--variants", default="6A,6B", help="CSV of 6A, 6B")
     parser.add_argument("--schemes", default="fv1_heun,muscl_heun")
+    add_flux_argument(parser)
     parser.add_argument("--repeats", type=int, default=2, help="2 or more checks repeat runs")
     parser.add_argument("--warmup", type=int, default=0, help="untimed runs before the first")
     parser.add_argument("--cfl", type=float, default=None)
@@ -519,6 +522,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     case,
                     args.output_dir,
                     scheme=scheme,
+                    flux=args.flux,
                     cfl=args.cfl,
                     keep_frames=args.gif and k == max(0, args.warmup),
                 )
