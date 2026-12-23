@@ -34,7 +34,7 @@ pytestmark = requires_vulkan
 LENGTH_M = 1000.0
 RUN_S = 40.0
 LEVEL_M = 11.2
-MUSCLS = ("muscl",)
+MUSCLS = ("muscl", "muscl_hancock")
 # 191 cells of the Szczecin Derdowskiego mesh around a 1.5 m deep pond, with the still
 # first-order depths after 20 min of rain in column h0: rain films on the banks above it.
 POND_BANK = Path(__file__).parent / "assets" / "pond_bank" / "pond_bank.parquet"
@@ -82,7 +82,7 @@ def _run(
 
 @pytest.mark.parametrize(
     ("reconstruction", "low", "high"),
-    [("muscl", 1.7, 2.3), ("first_order", 0.7, 1.3)],
+    [("muscl", 1.7, 2.3), ("muscl_hancock", 1.7, 2.3), ("first_order", 0.7, 1.3)],
 )
 def test_a_smooth_wave_converges_at_the_scheme_s_order(
     tmp_path: Path, reconstruction: str, low: float, high: float
@@ -139,7 +139,9 @@ def test_a_dam_break_stays_within_its_starting_depths(
     assert h.max() <= 2.0 + 1e-5
     assert h.min() >= below - 1e-5
     # Depth falls along a dam break; gradients left over from the predictor make it rise.
-    assert np.diff(h).max() < 2e-3
+    # Hancock's half-step predictor leaves a little more: 2.6 to 3.6 mm at CFL 0.3 to 0.8,
+    # against 1.4 to 2.0 mm for Heun.
+    assert np.diff(h).max() < (4e-3 if reconstruction == "muscl_hancock" else 2e-3)
     assert clamp == 0.0
 
 

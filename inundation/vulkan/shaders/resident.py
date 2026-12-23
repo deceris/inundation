@@ -572,6 +572,45 @@ void main() {
 """
 )
 
+
+# MUSCL-Hancock (``hancock``): one flux stage per step. After its gradient each cell moves
+# its own state half a step with the gradients (the predictor words h1, hu1, hv1), and the
+# fused kernel's stage 2 takes the fluxes from those and updates the start-of-step state.
+# The pass also clears the block marks, as Heun's predictor does.
+_HANCOCK_PREDICT = """\
+    h1[i] = hi; hu1[i] = hui; hv1[i] = hvi;
+"""
+GRADIENT_HANCOCK_GLSL = (
+    GRADIENT_RESIDENT_GLSL.replace(
+        "    if (!block_active(block_of(i))) return;\n",
+        "    if (!block_active(block_of(i))) return;\n"
+        "    if (gl_LocalInvocationID.x == 0u) { blk[BLK_WORDS * block_of(i) + BLK_WET] = 0u; }\n",
+    )
+    .replace(
+        "        for (uint w = 0u; w < GRAD_WORDS; ++w) { grad[o + w] = 0.0; }\n        return;\n",
+        "        for (uint w = 0u; w < GRAD_WORDS; ++w) { grad[o + w] = 0.0; }\n"
+        + _HANCOCK_PREDICT
+        + "        return;\n",
+    )
+    .replace(
+        "    grad[o + 7u] = gp.y;\n}\n",
+        """\
+    grad[o + 7u] = gp.y;
+
+    float half_dt = 0.5 * uintBitsToFloat(dt_buf_u[0]);
+    vec2 g_lvl = vec2(grad[o], grad[o + 1u]);
+    vec2 g_h = g_lvl - vec2(gbed[2u * i] + gp.x, gbed[2u * i + 1u] + gp.y);
+    vec2 g_u = vec2(grad[o + 2u], grad[o + 3u]);
+    vec2 g_v = vec2(grad[o + 4u], grad[o + 5u]);
+    float hs = max(hi - half_dt * (ui * g_h.x + vi * g_h.y + hi * (g_u.x + g_v.y)), 0.0);
+    float us = ui - half_dt * (ui * g_u.x + vi * g_u.y + pc.g * g_lvl.x);
+    float vs = vi - half_dt * (ui * g_v.x + vi * g_v.y + pc.g * g_lvl.y);
+    h1[i] = hs; hu1[i] = hs * us; hv1[i] = hs * vs;
+}
+""",
+    )
+)
+
 _UPDATE_SUM_ATOMIC = """\
     float sdh  = dh[i];
     float sdhu = dhu[i];
@@ -683,7 +722,7 @@ _UPDATE_DEPTH_PLAIN = """\
 
 # h_raw is the unclamped high word; the clamp diagnostic ignores the low word.
 _UPDATE_DEPTH_COMP = """\
-    float loi = (pc.stage < 0.5) ? h_lo[i] : h1_lo[i];
+    float loi = (pc.stage < 0.5 || pc.stage > 1.5) ? h_lo[i] : h1_lo[i];
     float h_new, lo_new;
     add_compensated(hi, loi, -dti * sdh, h_new, lo_new);
     float s_raw, e_raw;
@@ -694,6 +733,9 @@ _UPDATE_DEPTH_COMP = """\
 _UPDATE_STORE_PLAIN = """\
     if (pc.stage < 0.5) {
         h1[i]  = h_new;
+    } else if (pc.stage > 1.5) {
+        hf = h_new;
+        h[i] = hf;
     } else {
         hf = 0.5 * (h[i] + h_new);
         h[i] = hf;
@@ -704,6 +746,10 @@ _UPDATE_STORE_COMP = """\
     if (pc.stage < 0.5) {
         h1[i]    = h_new;
         h1_lo[i] = lo_new;
+    } else if (pc.stage > 1.5) {
+        hf      = h_new;
+        h[i]    = hf;
+        h_lo[i] = lo_new;
     } else {
         // Heun average of two compensated depths; halving is exact.
         float s, e;
@@ -801,7 +847,7 @@ _UPDATE_HEAD = """\
     float dti = dt / A;
 
     float hi, hui, hvi;
-    if (pc.stage < 0.5) {
+    if (pc.stage < 0.5 || pc.stage > 1.5) {
         hi  = h[i];
         hui = hu[i];
         hvi = hv[i];
@@ -824,7 +870,7 @@ def _update_tail(compensated: bool, after: str = "") -> str:
     float hv_new = hvi - dti * sdhv;
 
     if (pc.track_clamp > 0.5) {
-        clamp_mass[i] += 0.5 * A * (h_new - h_raw);
+        clamp_mass[i] += ((pc.stage > 1.5) ? 1.0 : 0.5) * A * (h_new - h_raw);
     }
     if (h_new < pc.dry_tol) { hu_new = 0.0; hv_new = 0.0; }
 """
@@ -857,8 +903,8 @@ def _update_tail(compensated: bool, after: str = "") -> str:
         hu1[i] = hu_new;
         hv1[i] = hv_new;
     } else {
-        float huf = 0.5 * (hu[i] + hu_new);
-        float hvf = 0.5 * (hv[i] + hv_new);
+        float huf = (pc.stage > 1.5) ? hu_new : 0.5 * (hu[i] + hu_new);
+        float hvf = (pc.stage > 1.5) ? hv_new : 0.5 * (hv[i] + hv_new);
         // A cell that ends the step dry carries no momentum. The stage results
         // zeroed theirs; averaging in the start-of-step value would leave half
         // of it behind, to re-enter the flow when the cell wets again.
@@ -1239,8 +1285,8 @@ void main() {
 
 
 # Volume through each open edge after one flux stage, as an exact pair of float32
-# words per direction: out (hi, lo), in (hi, lo). A corrector-averaged step moves
-# dt/2 of each stage's flux. One invocation per open edge keeps that edge's running
+# words per direction: out (hi, lo), in (hi, lo). A step moves ``weight`` times dt of each
+# stage's flux: 1/2 per Heun stage, 1 for Hancock's one stage. One invocation per open edge keeps that edge's running
 # total; the host sums a stretch's edges in float64 when it reads the volumes, so the
 # step does no serial loop over a stretch. An inactive block's words are stale, and
 # its cells did not update either.
@@ -1260,7 +1306,7 @@ layout(set=0, binding=3) buffer BLKF  { uint  blk[];      };
 layout(set=0, binding=4) buffer SEDGE { uint  stretch_edge[]; };
 layout(set=0, binding=5) buffer TALLY { float tally[];    };
 
-layout(push_constant) uniform PC { uint num_open; } pc;
+layout(push_constant) uniform PC { uint num_open; float weight; } pc;
 
 const uint BLK_WORDS = 3u;
 const uint BLK_ACTIVE = 1u;
@@ -1276,7 +1322,7 @@ void main() {
     uint e = stretch_edge[k];
     uint cell = uint(ecL[e]);
     if (blk[BLK_WORDS * (cell >> 8) + BLK_ACTIVE] == 0u) return;
-    float v = 0.5 * uintBitsToFloat(dt_buf_u[0]) * ef[EF_WORDS * e];
+    float v = pc.weight * uintBitsToFloat(dt_buf_u[0]) * ef[EF_WORDS * e];
     uint o = 4u * k + ((v < 0.0) ? 2u : 0u);
     float s, err, hi, lo;
     two_sum(tally[o], abs(v), s, err);

@@ -266,7 +266,9 @@ class WorkflowConfig:
     # Stretches of boundary that phases can open. The backends in
     # OPEN_BOUNDARY_BACKENDS only; gpu_resident_batch needs deterministic accumulation.
     open_boundaries: Sequence[OpenBoundary] = ()
-    # "first_order", or "muscl" for linear reconstruction on gpu_resident_batch.
+    # "first_order", or "muscl" for linear reconstruction on gpu_resident_batch (Heun's two
+    # stages per step), or "muscl_hancock" for the same reconstruction with one
+    # MUSCL-Hancock stage per step.
     reconstruction: str = "first_order"
     # Wind stress and air pressure on the water, from each phase's atmosphere
     # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
@@ -347,9 +349,9 @@ class WorkflowConfig:
                 f"capture_momentum_snapshots is not supported by solver_impl "
                 f"{self.solver_impl!r}; use one of {sorted(MOMENTUM_SNAPSHOT_BACKENDS)}"
             )
-        if self.reconstruction not in ("first_order", "muscl"):
+        if self.reconstruction not in ("first_order", "muscl", "muscl_hancock"):
             raise ValueError(f"unsupported reconstruction: {self.reconstruction}")
-        if self.reconstruction == "muscl" and (
+        if self.reconstruction != "first_order" and (
             self.solver_impl != "gpu_resident_batch" or self.deterministic is False
         ):
             raise ValueError("muscl needs gpu_resident_batch and deterministic accumulation")
@@ -1283,8 +1285,10 @@ class SWEWorkflow:
         open_args: dict[str, Any] = (
             {"open_edges": self._open_stretches} if self._open_stretches else {}
         )
-        if self.config.reconstruction == "muscl":
+        if self.config.reconstruction != "first_order":
             open_args["muscl"] = True
+        if self.config.reconstruction == "muscl_hancock":
+            open_args["hancock"] = True
         if self.config.atmosphere:
             open_args["atmosphere"] = True
         solver = solver_cls(

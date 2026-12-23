@@ -432,16 +432,23 @@ class SWESolverGpuResidentBatch(SWESolver):
         self,
         *args: Any,
         muscl: bool = False,
+        hancock: bool = False,
         long_cell_edges: int = LONG_CELL_EDGES,
         **kwargs: Any,
     ) -> None:
         """``muscl`` adds linear reconstruction; the first-order kernels are not touched.
 
+        ``hancock`` (with ``muscl``) takes one MUSCL-Hancock stage per step instead of
+        Heun's two: a half-step predictor from the gradients, then one flux stage.
+
         Cells with more than ``long_cell_edges`` edges take their fluxes through the
         long-cell pass (``LONG_GATHER_GLSL``); zero turns it off. Results are the same
         either way.
         """
+        if hancock and not muscl:
+            raise ValueError("hancock needs muscl")
         self.muscl = muscl
+        self.hancock = hancock
         self._long_cell_edges = long_cell_edges
         # Culvert links; none until set_links().
         self._n_links = 0
@@ -729,6 +736,13 @@ class SWESolverGpuResidentBatch(SWESolver):
                 )
                 for stage in (0, 1)
             ]
+            self._algo_gradient_hancock = self._mgr.algorithm(
+                [*self._muscl_tensors, self.t_grad_rows],
+                spv["gradient_hancock"],
+                workgroup=wg_c,
+                spec_consts=[],
+                push_consts=_pc_flux(N, 0.0, g, dry_tol, self._cfl, 0),
+            )
         # Keyed by (deterministic, compensated).
         self._update_spv = {
             (False, False): spv["update_resident"],
@@ -819,7 +833,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             spv["tally_resident"],
             workgroup=(max(math.ceil(self.n_open / TALLY_WORKGROUP), 1), 1, 1),
             spec_consts=[],
-            push_consts=[uint_as_float_bits(self.n_open)],
+            push_consts=[uint_as_float_bits(self.n_open), 1.0 if self.hancock else 0.5],
         )
         self._barrier_tally = kp.OpComputeBarrier([self.t_tally])
 
@@ -1397,7 +1411,20 @@ class SWESolverGpuResidentBatch(SWESolver):
         update = self._algo_update_stage[(self.deterministic, self.compensated)]
         rec = self._rec
         fused = self._algo_fused_stage[self.compensated] if self._uses_fused() else None
-        for stage in (0, 1):
+        for stage in (2,) if self.hancock else (0, 1):
+            if stage == 2:
+                if fused is None:
+                    raise ValueError("hancock needs the fused kernel (fused=True, deterministic)")
+                rec(seq, kp.OpAlgoDispatch(self._algo_gradient_hancock), "gradient hancock")
+                rec(seq, self._barrier_grad, "  barrier gradient hancock")
+                rec(seq, self._barrier_state, "  barrier predictor hancock")
+                push = self._pc_fused(stage, use_source)
+                rec(seq, kp.OpAlgoDispatch(fused[1], push), "fused hancock")
+                rec(seq, self._barrier_state, "  barrier fused hancock")
+                if self.n_open:
+                    rec(seq, kp.OpAlgoDispatch(self._algo_tally), "open tally hancock")
+                    rec(seq, self._barrier_tally, "  barrier tally hancock")
+                continue
             if fused is not None:
                 if self.muscl:
                     rec(seq, kp.OpAlgoDispatch(self._algo_gradient[stage]), f"gradient {stage}")
