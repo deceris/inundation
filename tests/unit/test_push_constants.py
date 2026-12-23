@@ -222,21 +222,25 @@ class TestResidentPushConstants:
         assert 0.5 < StepControlMode.STEP.value < 1.5
         assert StepControlMode.RETARGET.value > 1.5
 
+    @pytest.mark.parametrize("skip_active", [False, True])
     @pytest.mark.parametrize("compensate", [False, True])
-    def test_source_matches_the_shader_struct(self, compensate: bool) -> None:
+    def test_source_matches_the_shader_struct(self, compensate: bool, skip_active: bool) -> None:
         assert push_constant_fields(SOURCE_RESIDENT_GLSL) == [
             "num_sources",
             "dry_tol",
             "compensate",
             "g",
             "cfl_number",
+            "skip_active",
         ]
-        assert _pc_source_resident(int(NUM_ELEMENTS), DRY_TOL, compensate, G, CFL) == [
+        pc = _pc_source_resident(int(NUM_ELEMENTS), DRY_TOL, compensate, G, CFL, skip_active)
+        assert pc == [
             COUNT_BITS,
             DRY_TOL,
             1.0 if compensate else 0.0,
             G,
             CFL,
+            1.0 if skip_active else 0.0,
         ]
 
     @pytest.mark.parametrize("all_active", [False, True])
@@ -314,7 +318,9 @@ class TestCounts:
         assert self._decode(_pc_cfl_accum(self.BIG, G, DRY_TOL, CFL)[0]) == self.BIG
         assert self._decode(_pc_cfl_reduce(self.BIG, G, DRY_TOL, CFL)[0]) == self.BIG
         assert self._decode(_pc_source(self.BIG, DT)[0]) == self.BIG
-        assert self._decode(_pc_source_resident(self.BIG, DRY_TOL, True, G, CFL)[0]) == self.BIG
+        assert (
+            self._decode(_pc_source_resident(self.BIG, DRY_TOL, True, G, CFL, False)[0]) == self.BIG
+        )
         assert self._decode(_pc_cfl_edge_gather(self.BIG, G, DRY_TOL)[0]) == self.BIG
         assert self._decode(_pc_cfl_gather(self.BIG, CFL)[0]) == self.BIG
         assert self._decode(_pc_long_gather(self.BIG, DRY_TOL, 0)[0]) == self.BIG

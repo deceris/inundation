@@ -370,30 +370,54 @@ void main() {
     )
 
 
-def _flux_edge(gather: bool, muscl: bool, store: str, clear_if: str = "cR < -1") -> str:
+# Packed edge geometry (the fused kernel's binding 41): per edge two vec4 words,
+# (nx, ny, len, dzL) and (dzR, cL, cR, unused), the cells as float bits. The same
+# values as bindings 3 and 5-9, in two loads instead of seven.
+_EDGE_LOADS = """\
+    int  cL   = ecL[eid];
+    int  cR   = ecR[eid];
+    float nx_ = enx[eid];
+    float ny_ = eny[eid];
+    float len = elen[eid];
+"""
+_EDGE_LOADS_PACKED = """\
+    vec4 geo_a = geo[2u * eid];
+    vec4 geo_b = geo[2u * eid + 1u];
+    int  cL   = floatBitsToInt(geo_b.y);
+    int  cR   = floatBitsToInt(geo_b.z);
+    float nx_ = geo_a.x;
+    float ny_ = geo_a.y;
+    float len = geo_a.z;
+"""
+_STEP_LOADS = """\
+    float dzL = edz[2u * eid];
+    float dzR = edz[2u * eid + 1u];
+"""
+_STEP_LOADS_PACKED = """\
+    float dzL = geo_a.w;
+    float dzR = geo_b.x;
+"""
+
+
+def _flux_edge(
+    gather: bool, muscl: bool, store: str, clear_if: str = "cR < -1", packed: bool = False
+) -> str:
     """The flux of edge ``eid`` from its states; ``store`` writes it and its CFL term.
 
     A dry edge returns before ``store``; on the gather path it zeroes its binding-24
     words first where ``clear_if`` holds (an open edge, which the update reads anyway).
     """
     return (
-        """\
-    int  cL   = ecL[eid];
-    int  cR   = ecR[eid];
-    float nx_ = enx[eid];
-    float ny_ = eny[eid];
-    float len = elen[eid];
-
+        (_EDGE_LOADS_PACKED if packed else _EDGE_LOADS)
+        + """
     float hL, huL, hvL;
     load_state(cL, hL, huL, hvL);
 
     float hR, huR, hvR;
 """
         + (_flux_ghost_gather(clear_if) if gather else _FLUX_GHOST_ATOMIC)
-        + """
-    float dzL = edz[2u * eid];
-    float dzR = edz[2u * eid + 1u];
-"""
+        + "\n"
+        + (_STEP_LOADS_PACKED if packed else _STEP_LOADS)
         + (_FLUX_MUSCL_GATHER if muscl else "")
         + """
     pressure_steps(cL, cR, dzL, dzR);
@@ -440,7 +464,12 @@ layout(local_size_x = 256) in;
     + _GATHER_BINDINGS
     + _ATMOSPHERE_BINDING
     + _muscl_bindings(31)
-    + """
+    + """\
+// Two vec4 words per row entry (gradient_rows): (neighbour, signed half length, own
+// step, neighbour's step), (normal, offset to the edge midpoint). Read by entry, so a
+// row's loads do not wait on the edge index.
+layout(set=0, binding=34) buffer GROW   { vec4 grow[]; };
+
 layout(push_constant) uniform PC {
     uint  num_cells;
     float dt_unused;
@@ -487,21 +516,18 @@ void main() {
     float ui = safe_vel(hi, hui), vi = safe_vel(hi, hvi);
     uint kend = cptr[i + 1u];
     for (uint k = cptr[i]; usable && k < kend; ++k) {
-        uint s = cidx[k];
-        uint e = s >> 1;
-        bool right = (s & 1u) != 0u;
-        int nb = right ? ecL[e] : ecR[e];
+        vec4 row = grow[2u * k];
+        int nb = floatBitsToInt(row.x);
         if (nb < 0) continue;
         float hn, hun, hvn;
         load_state(uint(nb), hn, hun, hvn);
         if (hn < wet) { usable = false; break; }
-        float rise = right ? edz[2u * e + 1u] - edz[2u * e] : edz[2u * e] - edz[2u * e + 1u];
+        float rise = row.z - row.w;
         float push = pressure_head(nb) - psi;
         vec3 diff = vec3(hn - hi + rise + push, safe_vel(hn, hun) - ui, safe_vel(hn, hvn) - vi);
         low = min(low, diff);
         high = max(high, diff);
-        float side = right ? -0.5 * elen[e] : 0.5 * elen[e];
-        vec2 n = side * vec2(enx[e], eny[e]);
+        vec2 n = row.y * grow[2u * k + 1u].xy;
         ge += diff.x * n;
         gu += diff.y * n;
         gv += diff.z * n;
@@ -517,10 +543,7 @@ void main() {
     gp /= area[i];
     float pe = 1.0, pu = 1.0, pv = 1.0;
     for (uint k = cptr[i]; k < kend; ++k) {
-        uint s = cidx[k];
-        uint e = s >> 1;
-        uint q = (s & 1u) != 0u ? 4u * e + 2u : 4u * e;
-        vec2 r = vec2(eoff[q], eoff[q + 1u]);
+        vec2 r = grow[2u * k + 1u].zw;
         pe = min(pe, limited(dot(ge, r), low.x, high.x));
         pu = min(pu, limited(dot(gu, r), low.y, high.y));
         pv = min(pv, limited(dot(gv, r), low.z, high.z));
@@ -781,8 +804,8 @@ _UPDATE_HEAD = """\
 """
 
 
-# The update once the sums sdh, sdhu, sdhv and lam are set.
-def _update_tail(compensated: bool) -> str:
+# The update once the sums sdh, sdhu, sdhv and lam are set; ``after`` runs last.
+def _update_tail(compensated: bool, after: str = "") -> str:
     return (
         "\n"
         + (_UPDATE_DEPTH_COMP if compensated else _UPDATE_DEPTH_PLAIN)
@@ -844,6 +867,9 @@ def _update_tail(compensated: bool) -> str:
             cell_dt_bound = floatBitsToUint(pc.cfl_number * A / lam);
         }
     }
+"""
+        + after
+        + """\
 }
 
 """
@@ -908,6 +934,37 @@ _FUSED_SUM = """\
 """
 
 
+# The source pass (SOURCE_RESIDENT_GLSL) for the cells of active blocks, which the
+# corrector has just written: the same operations on the same words, so the same bits.
+# The source pass then skips those cells (``fused`` in its push constants).
+def _fused_source(compensated: bool) -> str:
+    add = (
+        """\
+        float lo_src;
+        add_compensated(h[i], h_lo[i], inc, h_src, lo_src);
+        h_lo[i] = lo_src;
+"""
+        if compensated
+        else """\
+        h_src = max(h[i] + inc, 0.0);
+"""
+    )
+    return _FUSED_SOURCE.replace("        ADD\n", add)
+
+
+_FUSED_SOURCE = """\
+    if (pc.stage > 0.5 && pc.add_source > 0.5 && src_rate[i] != 0.0) {
+        float inc = dt * src_rate[i];
+        float h_src;
+        ADD
+        h[i] = h_src;
+        if (h_src >= pc.dry_tol) {
+            blk[BLK_WORDS * b + BLK_WET] = 1u;
+        }
+    }
+"""
+
+
 def _fused_resident(compensated: bool, muscl: bool = False) -> str:
     return (
         "#version 450\n\nlayout(local_size_x = 256) in;\n"
@@ -917,7 +974,7 @@ def _fused_resident(compensated: bool, muscl: bool = False) -> str:
         + _GATHER_BINDINGS
         + (_COMP_BINDINGS if compensated else "")
         + _ATMOSPHERE_BINDING_UPDATE
-        + (_muscl_bindings(40) if muscl else "")
+        + (_muscl_bindings(42) if muscl else "")
         + """\
 layout(set=0, binding=19) buffer CLAMPM { float clamp_mass[]; };
 layout(set=0, binding=35) buffer OPEN   { uint open_u[]; };
@@ -925,6 +982,8 @@ layout(set=0, binding=36) buffer BEDGE  { uint bedge[]; };
 layout(set=0, binding=37) buffer XPTR   { uint xptr[]; };
 layout(set=0, binding=38) buffer XIDX   { uint xidx[]; };
 layout(set=0, binding=39) buffer CSLOT  { uint cslot[]; };
+layout(set=0, binding=40) buffer SRATE  { float src_rate[]; };
+layout(set=0, binding=41) buffer GEO    { vec4 geo[]; };
 
 layout(push_constant) uniform PC {
     uint  num_cells;
@@ -934,6 +993,7 @@ layout(push_constant) uniform PC {
     float cfl_number;
     float stage;
     float track_clamp;
+    float add_source;
 } pc;
 
 shared float rec[EF_WORDS * MAX_BLOCK_EDGES];
@@ -980,6 +1040,7 @@ void edge_flux(uint eid, uint slot) {
             muscl=muscl,
             store=_FUSED_STORE,
             clear_if="cR < -1 || slot >= MAX_BLOCK_EDGES",
+            packed=True,
         )
         + """\
 }
@@ -1002,7 +1063,7 @@ void cell_main() {
 """
         + _UPDATE_HEAD
         + _FUSED_SUM
-        + _update_tail(compensated)
+        + _update_tail(compensated, _fused_source(compensated))
         + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
     )
 
@@ -1010,7 +1071,7 @@ void cell_main() {
 FUSED_RESIDENT_GLSL = _fused_resident(compensated=False)
 FUSED_RESIDENT_COMP_GLSL = _fused_resident(compensated=True)
 # MUSCL: the gradient pass still runs before each stage, since an edge needs the
-# gradients of cells in other blocks; its buffers sit at bindings 40-42 here.
+# gradients of cells in other blocks; its buffers sit at bindings 42-44 here.
 FUSED_MUSCL_GLSL = _fused_resident(compensated=False, muscl=True)
 FUSED_MUSCL_COMP_GLSL = _fused_resident(compensated=True, muscl=True)
 
@@ -1250,6 +1311,7 @@ layout(push_constant) uniform PC {
     float compensate;
     float g;
     float cfl_number;
+    float skip_active;
 } pc;
 
 """
@@ -1265,6 +1327,8 @@ void main() {
     if (k >= pc.num_sources) return;
     if (dt_buf_u[0] == 0u) return;
     uint i = src_u[2u * k];
+    // The fused corrector has added this source already (_FUSED_SOURCE).
+    if (pc.skip_active > 0.5 && block_active(block_of(i))) return;
     float s = uintBitsToFloat(src_u[2u * k + 1u]);
     float inc = uintBitsToFloat(dt_buf_u[0]) * s;
     float h_new;

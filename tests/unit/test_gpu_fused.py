@@ -73,6 +73,9 @@ VALLEY: dict[str, tuple[Any, float, float]] = {
     # name -> (initial depth, point source [m/s] at the valley head, seconds)
     "dam": (dam, 0.0, 30.0),
     "sheet_and_source": (sheet, 0.5, 60.0),
+    # A source on a dry mesh: its block is inactive until the source wets it, so the
+    # source pass, not the fused corrector, adds the first step's water.
+    "source_on_dry": (lambda g: np.zeros(g.N, dtype=np.float32), 0.5, 30.0),
 }
 
 

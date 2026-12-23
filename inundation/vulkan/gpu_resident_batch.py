@@ -51,6 +51,7 @@ from ..mesh.blocks import (
     edge_order_by_block,
     edge_workgroup_block_ranges,
     fused_block_tables,
+    gradient_rows,
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
@@ -240,9 +241,16 @@ def _pc_step_control(mode: StepControlMode) -> list[float]:
 
 
 def _pc_source_resident(
-    num_sources: int, dry_tol: float, compensate: bool, g: float, cfl: float
+    num_sources: int, dry_tol: float, compensate: bool, g: float, cfl: float, skip_active: bool
 ) -> list[float]:
-    return [uint_as_float_bits(num_sources), dry_tol, 1.0 if compensate else 0.0, g, cfl]
+    return [
+        uint_as_float_bits(num_sources),
+        dry_tol,
+        1.0 if compensate else 0.0,
+        g,
+        cfl,
+        1.0 if skip_active else 0.0,
+    ]
 
 
 def _pc_infiltration(num_cells: int, dry_tol: float, compensate: bool) -> list[float]:
@@ -595,6 +603,17 @@ class SWESolverGpuResidentBatch(SWESolver):
             self._mgr.tensor(_f32_bits(words if words.size else np.zeros(1, np.uint32)))
             for words in (own, xptr, xidx, slot)
         ]
+        # Each cell's source rate [m/s], for the fused corrector; _set_sources fills it.
+        self.t_source_rate = self._mgr.tensor(np.zeros(self.N, dtype=np.float32))
+        # The fused kernel's edge geometry, the bits of the tensors above (_EDGE_LOADS_PACKED).
+        geo = np.zeros((self.E, 8), dtype=np.float32)
+        geo[:, 0] = self.t_enx.data()
+        geo[:, 1] = self.t_eny.data()
+        geo[:, 2] = self.t_elen.data()
+        geo[:, 3:5] = np.asarray(self.t_edz.data()).reshape(self.E, 2)
+        geo[:, 5] = self.t_ecL.data()
+        geo[:, 6] = self.t_ecR.data()
+        self.t_edge_geo = self._mgr.tensor(geo.ravel())
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
         # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
         # cells at 31-33, wind and air pressure at 34.
@@ -634,9 +653,19 @@ class SWESolverGpuResidentBatch(SWESolver):
             self.t_grad = self._mgr.tensor(np.zeros(_GRAD_WORDS * self.N, dtype=np.float32))
             self.t_eoff = self._mgr.tensor(offsets.ravel().astype(np.float32))
             self.t_gbed = self._mgr.tensor(cell_bed_gradient(geom).ravel().astype(np.float32))
+            rows = gradient_rows(
+                cell_edges,
+                row_nbr,
+                row_len,
+                row_dz,
+                sorted_geom.edge_nx,
+                sorted_geom.edge_ny,
+                offsets.astype(np.float32),
+            )
+            self.t_grad_rows = self._mgr.tensor(rows.ravel())
             self._muscl_tensors = [*self._flux_tensors, self.t_grad, self.t_eoff, self.t_gbed]
             self._mgr.sequence().record(
-                kp.OpTensorSyncDevice([self.t_grad, self.t_eoff, self.t_gbed])
+                kp.OpTensorSyncDevice([self.t_grad, self.t_eoff, self.t_gbed, self.t_grad_rows])
             ).eval()
             self._barrier_grad = kp.OpComputeBarrier([self.t_grad])
         self._mgr.sequence().record(
@@ -653,6 +682,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     self.t_source_cap,
                     *self._long_extra,
                     *self._fused_extra,
+                    self.t_edge_geo,
                 ]
             )
         ).eval()
@@ -691,7 +721,7 @@ class SWESolverGpuResidentBatch(SWESolver):
             ]
             self._algo_gradient = [
                 self._mgr.algorithm(
-                    self._muscl_tensors,
+                    [*self._muscl_tensors, self.t_grad_rows],
                     spv["gradient_resident"],
                     workgroup=wg_c,
                     spec_consts=[],
@@ -847,8 +877,14 @@ class SWESolverGpuResidentBatch(SWESolver):
     def _build_update_algos(self) -> None:
         # Rebuilt when track_clamp changes: it is baked into the push constants.
         self._update_track_clamp = self.track_clamp
-        # MUSCL's buffers follow the fused kernel's own, at bindings 40-42.
-        fused_tensors = [*self._active_tensors, self.t_open, *self._fused_extra]
+        # The source rates at binding 40, the edge geometry at 41, MUSCL's buffers at 42-44.
+        fused_tensors = [
+            *self._active_tensors,
+            self.t_open,
+            *self._fused_extra,
+            self.t_source_rate,
+            self.t_edge_geo,
+        ]
         if self.muscl:
             fused_tensors += [self.t_grad, self.t_eoff, self.t_gbed]
         self._algo_fused_stage = {
@@ -858,9 +894,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     spv,
                     workgroup=self._wg_c,
                     spec_consts=[uint_as_float_bits(self._fused_shared_edges())],
-                    push_consts=_pc_update(
-                        self.N, 0.0, stage, self._g, self._dry_tol, self._cfl, self.track_clamp
-                    ),
+                    push_consts=self._pc_fused(stage, use_source=False),
                 )
                 for stage in (0, 1)
             ]
@@ -1348,6 +1382,10 @@ class SWESolverGpuResidentBatch(SWESolver):
         if self._labels is not None:
             self._labels.append(label)
 
+    def _pc_fused(self, stage: int, use_source: bool) -> list[float]:
+        push = _pc_update(self.N, 0.0, stage, self._g, self._dry_tol, self._cfl, self.track_clamp)
+        return [*push, 1.0 if use_source else 0.0]
+
     def _fused_shared_edges(self) -> int:
         return max(1, min(self._block_edges_max, FUSED_SHARED_EDGES))
 
@@ -1364,7 +1402,8 @@ class SWESolverGpuResidentBatch(SWESolver):
                 if self.muscl:
                     rec(seq, kp.OpAlgoDispatch(self._algo_gradient[stage]), f"gradient {stage}")
                     rec(seq, self._barrier_grad, f"  barrier gradient {stage}")
-                rec(seq, kp.OpAlgoDispatch(fused[stage]), f"fused {stage}")
+                push = self._pc_fused(stage, use_source)
+                rec(seq, kp.OpAlgoDispatch(fused[stage], push), f"fused {stage}")
                 rec(seq, self._barrier_state, f"  barrier fused {stage}")
                 if self.n_open:
                     rec(seq, kp.OpAlgoDispatch(self._algo_tally), f"open tally {stage}")
@@ -1389,7 +1428,12 @@ class SWESolverGpuResidentBatch(SWESolver):
                 kp.OpAlgoDispatch(
                     self._require_source_list(),
                     _pc_source_resident(
-                        self._source_count, self._dry_tol, self.compensated, self._g, self._cfl
+                        self._source_count,
+                        self._dry_tol,
+                        self.compensated,
+                        self._g,
+                        self._cfl,
+                        fused is not None,
                     ),
                 ),
                 "source",
@@ -1400,7 +1444,12 @@ class SWESolverGpuResidentBatch(SWESolver):
                 kp.OpAlgoDispatch(
                     self._require_source_bound(),
                     _pc_source_resident(
-                        self._source_count, self._dry_tol, self.compensated, self._g, self._cfl
+                        self._source_count,
+                        self._dry_tol,
+                        self.compensated,
+                        self._g,
+                        self._cfl,
+                        fused is not None,
                     ),
                 ),
                 "source bound",
@@ -1480,7 +1529,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.t_source_cap,
             ]
             push = _pc_source_resident(
-                cells.size, self._dry_tol, self.compensated, self._g, self._cfl
+                cells.size, self._dry_tol, self.compensated, self._g, self._cfl, False
             )
             groups = (max(1, math.ceil(cells.size / self._work_group_size)), 1, 1)
             self._algo_source_list = self._mgr.algorithm(
@@ -1491,7 +1540,12 @@ class SWESolverGpuResidentBatch(SWESolver):
             )
         else:
             np.copyto(np.asarray(self.t_source_list.data()), _f32_bits(packed))
-        self._mgr.sequence().record(kp.OpTensorSyncDevice([self.t_source_list])).eval()
+        rate = np.zeros(self.N, dtype=np.float32)
+        rate[cells] = src_dh_per_sec[cells]
+        np.copyto(np.asarray(self.t_source_rate.data()), rate)
+        self._mgr.sequence().record(
+            kp.OpTensorSyncDevice([self.t_source_list, self.t_source_rate])
+        ).eval()
         self._source_count = int(cells.size)
 
     def _require_source_list(self) -> kp.Algorithm:  # pyright: ignore[reportAttributeAccessIssue]

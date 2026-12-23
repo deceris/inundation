@@ -123,6 +123,38 @@ def long_cell_rows(
     return entries, start
 
 
+def gradient_rows(
+    cell_edges: NDArray[np.uint32],
+    row_nbr: NDArray[np.int32],
+    row_len: NDArray[np.float32],
+    row_dz: NDArray[np.float32],
+    edge_nx: NDArray[np.float32],
+    edge_ny: NDArray[np.float32],
+    edge_offsets: NDArray[np.float32],
+) -> NDArray[np.float32]:
+    """``(entries, 8)`` per row entry what the MUSCL gradient kernel reads for it.
+
+    Words: the neighbour (int bits, ``cell_row_neighbours``), the signed half length
+    (``+len / 2`` on the edge's left side, ``-len / 2`` on its right), the entry's own
+    and the neighbour's bed step (``cell_row_steps``), the edge normal, and the offset
+    from the entry's cell centroid to the edge midpoint (``edge_offsets``, as the
+    ``(E, 4)`` rLx, rLy, rRx, rRy of ``edge_midpoint_offsets``). Every word is a float32
+    the kernel used to compute or read itself, so its sums keep their bits.
+    """
+    edge = (cell_edges >> 1).astype(np.int64)
+    right = (cell_edges & 1) != 0
+    half = np.float32(0.5) * row_len.astype(np.float32)
+    offsets = np.asarray(edge_offsets, dtype=np.float32).reshape(-1, 4)[edge]
+    rows = np.empty((cell_edges.size, 8), dtype=np.float32)
+    rows[:, 0] = row_nbr.astype(np.int32).view(np.float32)
+    rows[:, 1] = np.where(right, -half, half)
+    rows[:, 2:4] = row_dz
+    rows[:, 4] = edge_nx[edge]
+    rows[:, 5] = edge_ny[edge]
+    rows[:, 6:8] = np.where(right[:, None], offsets[:, 2:4], offsets[:, 0:2])
+    return rows
+
+
 def fused_block_tables(
     edge_cell_l: NDArray[np.int32],
     edge_cell_r: NDArray[np.int32],
