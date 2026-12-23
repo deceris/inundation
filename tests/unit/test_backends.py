@@ -67,3 +67,15 @@ def test_workflow_leaves_the_cfl_to_the_backend() -> None:
         mesh_source="mesh.gpkg", manning_n=0.03, output_interval_s=60.0, dt_max=1.0, cfl_interval=1
     )
     assert config.cfl is None
+
+
+@pytest.mark.parametrize(
+    ("device_name", "barriers"),
+    [("Apple M1 Max", False), ("NVIDIA GeForce RTX 2060", True), ("NVIDIA GeForce GTX 1660", True)],
+)
+def test_dt_reduction_drops_its_barriers_only_on_apple_gpus(
+    device_name: str, barriers: bool
+) -> None:
+    from inundation.vulkan.gpu_resident_batch import dt_reduce_barriers
+
+    assert dt_reduce_barriers(device_name) == barriers

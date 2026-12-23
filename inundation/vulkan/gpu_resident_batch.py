@@ -398,6 +398,16 @@ _LINK_FLOW_WORDS = 3
 _LINK_TALLY_WORDS = 8
 
 
+def dt_reduce_barriers(device_name: str) -> bool:
+    """Whether the fused kernel takes the dt minimum per workgroup, behind two barriers.
+
+    Measured on the Szczecin 0.81 M rain run: on NVIDIA cards one atomicMin per cell on
+    one word was the slower form, and on the Apple M1 Max the barriers were (corrector
+    1.12 ms with them, 0.91 ms without). Both give the same dt.
+    """
+    return not device_name.startswith("Apple")
+
+
 def _f32_bits(words: NDArray[np.uint32]) -> NDArray[np.float32]:
     """uint32 words as a float32 array, for Kompute's float tensors."""
     return np.ascontiguousarray(words, dtype=np.uint32).view(np.float32)
@@ -629,6 +639,9 @@ class SWESolverGpuResidentBatch(SWESolver):
             FUSED_ONE_WORD_CELLS,
         )
         self._geo_words = geo.shape[1]
+        self._dt_reduce_barriers = dt_reduce_barriers(
+            str(self._mgr.get_device_properties()["device_name"])
+        )
         self.t_edge_geo = self._mgr.tensor(geo.ravel())
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
         # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
@@ -919,6 +932,7 @@ class SWESolverGpuResidentBatch(SWESolver):
                     spec_consts=[
                         uint_as_float_bits(self._fused_shared_edges()),
                         uint_as_float_bits(self._geo_words),
+                        uint_as_float_bits(int(self._dt_reduce_barriers)),
                     ],
                     push_consts=self._pc_fused(stage, use_source=False),
                 )

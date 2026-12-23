@@ -794,6 +794,19 @@ void main() {
 }
 
 """
+_DT_REDUCE_FUSED_MAIN = _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5").replace(
+    "    if (gl_LocalInvocationID.x == 0u) { wg_dt_bound = 0xFFFFFFFFu; }\n",
+    """\
+    if (DT_REDUCE_BARRIERS == 0u) {
+        cell_main();
+        if (cell_dt_bound != 0xFFFFFFFFu) { atomicMin(dt_buf_u[1], cell_dt_bound); }
+        return;
+    }
+    if (gl_LocalInvocationID.x == 0u) { wg_dt_bound = 0xFFFFFFFFu; }
+""",
+)
+if "DT_REDUCE_BARRIERS" not in _DT_REDUCE_FUSED_MAIN:
+    raise RuntimeError("_DT_REDUCE_MAIN changed: the fused kernel's atomic branch has no place")
 
 
 def _update_resident(gather: bool, compensated: bool = False) -> str:
@@ -1031,7 +1044,8 @@ def _fused_resident(compensated: bool, muscl: bool = False) -> str:
     return (
         "#version 450\n\nlayout(local_size_x = 256) in;\n"
         + "layout(constant_id = 0) const uint MAX_BLOCK_EDGES = 1u;\n"
-        + "layout(constant_id = 1) const uint GEO_WORDS = 5u;\n\n"
+        + "layout(constant_id = 1) const uint GEO_WORDS = 5u;\n"
+        + "layout(constant_id = 2) const uint DT_REDUCE_BARRIERS = 1u;\n\n"
         + _BINDINGS
         + _ACTIVE_BINDINGS
         + _GATHER_BINDINGS
@@ -1127,7 +1141,7 @@ void cell_main() {
         + _UPDATE_HEAD
         + _FUSED_SUM
         + _update_tail(compensated, _fused_source(compensated))
-        + _DT_REDUCE_MAIN.replace("REDUCE_IF", "pc.stage > 0.5")
+        + _DT_REDUCE_FUSED_MAIN
     )
 
 
