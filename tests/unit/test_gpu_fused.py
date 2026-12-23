@@ -112,6 +112,27 @@ def test_fused_kernel_changes_no_bit_on_many_blocks(
 
 
 @MUSCL
+def test_fused_kernel_changes_no_bit_with_two_cell_words_per_edge(
+    muscl: bool, spv: dict[str, bytes], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import inundation.vulkan.gpu_resident_batch as resident
+
+    monkeypatch.setattr(resident, "FUSED_ONE_WORD_CELLS", 0)
+    initial, q, t_end = VALLEY["sheet_and_source"]
+    grid = valley_grid()
+    h0 = initial(grid)
+    source = point_source(grid, q, 20.0, 128.0)
+
+    on = _solver(grid, spv, h0, fused=True, muscl=muscl)
+    off = _solver(grid, spv, h0, fused=False, muscl=muscl)
+    assert on._geo_words == 6
+    snaps_on = run(on, t_end, source_rate=source)
+    snaps_off = run(off, t_end, source_rate=source)
+
+    _assert_same_bits(on, off, snaps_on, snaps_off)
+
+
+@MUSCL
 @pytest.mark.parametrize("case", list(LONG_CASES))
 def test_fused_kernel_changes_no_bit_beside_a_long_cell(
     case: str, muscl: bool, spv: dict[str, bytes]

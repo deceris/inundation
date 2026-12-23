@@ -51,6 +51,7 @@ from ..mesh.blocks import (
     edge_order_by_block,
     edge_workgroup_block_ranges,
     fused_block_tables,
+    fused_edge_records,
     gradient_rows,
     long_cell_rows,
     num_blocks,
@@ -75,6 +76,7 @@ from ..network import (
 from ..tuning import (
     ACTIVE_BLOCK_CELLS,
     CFL_DEFAULT,
+    FUSED_ONE_WORD_CELLS,
     FUSED_SHARED_EDGES,
     LINK_HELD_FRACTION,
     LINK_LEVEL_FRACTION,
@@ -612,14 +614,21 @@ class SWESolverGpuResidentBatch(SWESolver):
         ]
         # Each cell's source rate [m/s], for the fused corrector; _set_sources fills it.
         self.t_source_rate = self._mgr.tensor(np.zeros(self.N, dtype=np.float32))
-        # The fused kernel's edge geometry, the bits of the tensors above (_EDGE_LOADS_PACKED).
-        geo = np.zeros((self.E, 8), dtype=np.float32)
-        geo[:, 0] = self.t_enx.data()
-        geo[:, 1] = self.t_eny.data()
-        geo[:, 2] = self.t_elen.data()
-        geo[:, 3:5] = np.asarray(self.t_edz.data()).reshape(self.E, 2)
-        geo[:, 5] = self.t_ecL.data()
-        geo[:, 6] = self.t_ecR.data()
+        dz_l, dz_r = sorted_geom.edge_dzL, sorted_geom.edge_dzR
+        if np.any(np.minimum(dz_l, dz_r) != 0.0) or np.any(np.signbit(dz_l) | np.signbit(dz_r)):
+            raise ValueError("the fused kernel needs one of an edge's two bed steps to be +0")
+        geo = fused_edge_records(
+            own,
+            xptr,
+            xidx,
+            sorted_geom.edge_cellL,
+            np.asarray(self.t_ecR.data()).view(np.int32),
+            np.column_stack(
+                [sorted_geom.edge_nx, sorted_geom.edge_ny, sorted_geom.edge_len, dz_l - dz_r]
+            ).astype(np.float32),
+            FUSED_ONE_WORD_CELLS,
+        )
+        self._geo_words = geo.shape[1]
         self.t_edge_geo = self._mgr.tensor(geo.ravel())
         # Bindings 0-18, clamp mass at 19, active set at 20-23, gather at
         # 24-27, compensated depth at 28-29, the per-entry neighbour at 30, long
@@ -907,7 +916,10 @@ class SWESolverGpuResidentBatch(SWESolver):
                     fused_tensors,
                     spv,
                     workgroup=self._wg_c,
-                    spec_consts=[uint_as_float_bits(self._fused_shared_edges())],
+                    spec_consts=[
+                        uint_as_float_bits(self._fused_shared_edges()),
+                        uint_as_float_bits(self._geo_words),
+                    ],
                     push_consts=self._pc_fused(stage, use_source=False),
                 )
                 for stage in (0, 1)

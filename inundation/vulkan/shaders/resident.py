@@ -376,9 +376,7 @@ void main() {
     )
 
 
-# Packed edge geometry (the fused kernel's binding 41): per edge two vec4 words,
-# (nx, ny, len, dzL) and (dzR, cL, cR, unused), the cells as float bits. The same
-# values as bindings 3 and 5-9, in two loads instead of seven.
+# _EDGE_LOADS_PACKED reads one record of mesh/blocks.py's fused_edge_records (binding 41).
 _EDGE_LOADS = """\
     int  cL   = ecL[eid];
     int  cR   = ecR[eid];
@@ -387,21 +385,29 @@ _EDGE_LOADS = """\
     float len = elen[eid];
 """
 _EDGE_LOADS_PACKED = """\
-    vec4 geo_a = geo[2u * eid];
-    vec4 geo_b = geo[2u * eid + 1u];
-    int  cL   = floatBitsToInt(geo_b.y);
-    int  cR   = floatBitsToInt(geo_b.z);
-    float nx_ = geo_a.x;
-    float ny_ = geo_a.y;
-    float len = geo_a.z;
+    uint go = GEO_WORDS * (blk_e0 + blk_x0 + slot);
+    float nx_ = geo[go];
+    float ny_ = geo[go + 1u];
+    float len = geo[go + 2u];
+    float dz_ = geo[go + 3u];
+    int  cL   = floatBitsToInt(geo[go + 4u]);
+    int  cR;
+    if (GEO_WORDS == 5u) {
+        int c_in  = int((gl_WorkGroupID.x << 8) + (uint(cL) >> 24));
+        int c_out = (cL << 8) >> 8;
+        cL = slot < blk_own ? c_in : c_out;
+        cR = slot < blk_own ? c_out : c_in;
+    } else {
+        cR = floatBitsToInt(geo[go + 5u]);
+    }
 """
 _STEP_LOADS = """\
     float dzL = edz[2u * eid];
     float dzR = edz[2u * eid + 1u];
 """
 _STEP_LOADS_PACKED = """\
-    float dzL = geo_a.w;
-    float dzR = geo_b.x;
+    float dzL = dz_ > 0.0 ? dz_ : 0.0;
+    float dzR = dz_ < 0.0 ? -dz_ : 0.0;
 """
 
 
@@ -1024,7 +1030,8 @@ _FUSED_SOURCE = """\
 def _fused_resident(compensated: bool, muscl: bool = False) -> str:
     return (
         "#version 450\n\nlayout(local_size_x = 256) in;\n"
-        + "layout(constant_id = 0) const uint MAX_BLOCK_EDGES = 1u;\n\n"
+        + "layout(constant_id = 0) const uint MAX_BLOCK_EDGES = 1u;\n"
+        + "layout(constant_id = 1) const uint GEO_WORDS = 5u;\n\n"
         + _BINDINGS
         + _ACTIVE_BINDINGS
         + _GATHER_BINDINGS
@@ -1039,7 +1046,7 @@ layout(set=0, binding=37) buffer XPTR   { uint xptr[]; };
 layout(set=0, binding=38) buffer XIDX   { uint xidx[]; };
 layout(set=0, binding=39) buffer CSLOT  { uint cslot[]; };
 layout(set=0, binding=40) buffer SRATE  { float src_rate[]; };
-layout(set=0, binding=41) buffer GEO    { vec4 geo[]; };
+layout(set=0, binding=41) buffer GEO    { float geo[]; };
 
 layout(push_constant) uniform PC {
     uint  num_cells;

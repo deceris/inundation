@@ -200,6 +200,49 @@ def fused_block_tables(
     )
 
 
+def fused_edge_records(
+    own: NDArray[np.uint32],
+    xptr: NDArray[np.uint32],
+    xidx: NDArray[np.uint32],
+    edge_cell_l: NDArray[np.int32],
+    edge_cell_r: NDArray[np.int32],
+    edge_values: NDArray[np.float32],
+    one_word_cells: int,
+) -> NDArray[np.float32]:
+    """One record per entry of every block's edge list, in list order.
+
+    ``own``, ``xptr`` and ``xidx`` are ``fused_block_tables``' lists for blocks of 256
+    cells; block ``b``'s records start at ``own[b] + xptr[b]``. A record is the edge's
+    row of ``edge_values`` and then its cells as float bits. ``edge_cell_r`` carries the
+    codes of a wall and of an open edge, which are negative. Where every cell number and
+    code is below ``one_word_cells`` in size (at most 2^23), the cells take one word:
+    the cell inside the block as its offset in the block (top 8 bits) and the other
+    cell as a signed 24-bit number. Otherwise they take two words, cL then cR.
+    """
+    cell_l = np.asarray(edge_cell_l, dtype=np.int64)
+    cell_r = np.asarray(edge_cell_r, dtype=np.int64)
+    foreign = xidx.astype(np.int64)
+    n_own = cell_l.size
+    edge = np.empty(n_own + foreign.size, dtype=np.int64)
+    is_own = np.zeros(edge.size, dtype=np.bool_)
+    own_at = np.arange(n_own) + xptr.astype(np.int64)[cell_l >> 8]
+    edge[own_at] = np.arange(n_own)
+    edge[own.astype(np.int64)[(cell_r[foreign] >> 8) + 1] + np.arange(foreign.size)] = foreign
+    is_own[own_at] = True
+    left, right = cell_l[edge], cell_r[edge]
+    limit = min(one_word_cells, 1 << 23)
+    one_word = not edge.size or (max(left.max(), right.max()) < limit and right.min() >= -limit)
+    if one_word:
+        inside, other = np.where(is_own, left, right), np.where(is_own, right, left)
+        cells = (((inside & 255) << 24) | (other & 0xFFFFFF))[:, None]
+    else:
+        cells = np.column_stack([left, right]) & 0xFFFFFFFF
+    records = np.empty((edge.size, edge_values.shape[1] + cells.shape[1]), dtype=np.float32)
+    records[:, : edge_values.shape[1]] = edge_values[edge]
+    records[:, edge_values.shape[1] :] = cells.astype(np.uint32).view(np.float32)
+    return records
+
+
 def edge_workgroup_block_ranges(
     sorted_cell_l: NDArray[np.int32], workgroup: int, block_cells: int
 ) -> NDArray[np.uint32]:

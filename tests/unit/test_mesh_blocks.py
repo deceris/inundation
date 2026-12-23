@@ -23,6 +23,7 @@ from inundation.mesh.blocks import (
     edge_order_by_block,
     edge_workgroup_block_ranges,
     fused_block_tables,
+    fused_edge_records,
     long_cell_rows,
     num_blocks,
     remap_cell_edges,
@@ -299,3 +300,38 @@ def test_fused_block_tables_slot_names_each_entrys_edge_in_its_block_list(
         edges = lists[cell[k] // block_cells]
         assert edges[slot[k] >> 1] == cell_edges[k] >> 1
         assert slot[k] & 1 == cell_edges[k] & 1
+
+
+@pytest.mark.parametrize("one_word_cells", [1 << 23, 0], ids=["one_word", "two_words"])
+def test_fused_edge_records_decode_to_each_block_lists_edges(
+    grid: MeshGeometry, one_word_cells: int
+) -> None:
+    order = edge_order_by_block(grid.edge_cellL, ACTIVE_BLOCK_CELLS)
+    cell_l, cell_r = grid.edge_cellL[order], grid.edge_cellR[order].copy()
+    walls = np.flatnonzero(cell_r < 0)
+    cell_r[walls] = -2 - np.arange(walls.size, dtype=cell_r.dtype)
+    cell_edges = remap_cell_edges(grid.cell_edge_idx_signed, order)
+    own, xptr, xidx, _, _ = fused_block_tables(
+        cell_l, cell_r, cell_edges, grid.cell_edge_ptr, ACTIVE_BLOCK_CELLS
+    )
+    values = np.arange(4 * cell_l.size, dtype=np.float32).reshape(-1, 4)
+
+    records = fused_edge_records(own, xptr, xidx, cell_l, cell_r, values, one_word_cells)
+
+    assert records.shape == (cell_l.size + xidx.size, 5 if one_word_cells else 6)
+    words = records[:, 4:].copy().view(np.int32)
+    for b in range(num_blocks(grid.N, ACTIVE_BLOCK_CELLS)):
+        edges = np.r_[np.arange(own[b], own[b + 1]), xidx[xptr[b] : xptr[b + 1]]]
+        first = int(own[b]) + int(xptr[b])
+        mine = slice(first, first + edges.size)
+        if one_word_cells:
+            inside = ACTIVE_BLOCK_CELLS * b + (words[mine, 0].view(np.uint32) >> 24)
+            other = (words[mine, 0] << 8) >> 8
+            n_own = int(own[b + 1]) - int(own[b])
+            is_own = np.arange(n_own + int(xptr[b + 1]) - int(xptr[b])) < n_own
+            left, right = np.where(is_own, inside, other), np.where(is_own, other, inside)
+        else:
+            left, right = words[mine, 0], words[mine, 1]
+        assert np.array_equal(left, cell_l[edges])
+        assert np.array_equal(right, cell_r[edges])
+        assert np.array_equal(records[mine, :4], values[edges])

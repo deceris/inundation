@@ -65,6 +65,8 @@ LONG_CELL_EDGES = 8
 # each: 682 is 16 KiB, so four 256-invocation workgroups share a 64 KiB multiprocessor,
 # and stays under the 32 KiB that Vulkan guarantees.
 FUSED_SHARED_EDGES = 682
+# fused_edge_records (mesh/blocks.py) packs an edge's two cells into one word below this many cells.
+FUSED_ONE_WORD_CELLS = 1 << 23
 
 # Backends whose run() returns hu and hv snapshots. The others accept the flag
 # for interface compatibility but return depth only, so the workflow refuses it.
