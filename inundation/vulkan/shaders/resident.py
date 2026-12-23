@@ -1310,6 +1310,7 @@ layout(set=0, binding=24) buffer HLO    { float h_lo[]; };
 layout(set=0, binding=25) buffer CPTR   { uint  cptr[];  };
 layout(set=0, binding=26) buffer CROW   { uint  crow[];  };
 layout(set=0, binding=27) buffer SCAP   { float scap[];  };
+layout(set=0, binding=28) buffer SPTR   { uint  sptr[];  };
 
 layout(push_constant) uniform PC {
     uint  num_sources;
@@ -1329,12 +1330,13 @@ SOURCE_RESIDENT_GLSL = (
     _source_head()
     + """
 void main() {
-    uint k = gl_GlobalInvocationID.x;
-    if (k >= pc.num_sources) return;
+    uint b = gl_WorkGroupID.x;
+    // The fused corrector has added this block's sources already (_FUSED_SOURCE).
+    if (pc.skip_active > 0.5 && block_active(b)) return;
+    uint k = sptr[b] + gl_LocalInvocationID.x;
+    if (k >= sptr[b + 1u]) return;
     if (dt_buf_u[0] == 0u) return;
     uint i = src_u[2u * k];
-    // The fused corrector has added this source already (_FUSED_SOURCE).
-    if (pc.skip_active > 0.5 && block_active(block_of(i))) return;
     float s = uintBitsToFloat(src_u[2u * k + 1u]);
     float inc = uintBitsToFloat(dt_buf_u[0]) * s;
     float h_new;

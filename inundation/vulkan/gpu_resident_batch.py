@@ -1513,12 +1513,18 @@ class SWESolverGpuResidentBatch(SWESolver):
         packed[:] = 0
         packed[0 : 2 * cells.size : 2] = cells
         packed[1 : 2 * cells.size : 2] = src_dh_per_sec[cells].astype(np.float32).view(np.uint32)
+        # Each block's first entry in the list, which is in cell order: the source pass
+        # runs one workgroup per block.
+        block_ptr = np.searchsorted(
+            cells, np.arange(self.n_blocks + 1, dtype=np.int64) * ACTIVE_BLOCK_CELLS
+        ).astype(np.uint32)
         if self._algo_source_list is None or cells.size != self._source_count:
             self.t_source_list = self._mgr.tensor(_f32_bits(packed))
+            self.t_source_ptr = self._mgr.tensor(_f32_bits(block_ptr))
             # Bindings 0-18, the source list at 19, active set at 20-23, the
             # compensated low word at 24, the per-cell row pointers at 25, each
             # entry's record (neighbour, edge length, bed steps) at 26, the per-cell
-            # skip-test words at 27.
+            # skip-test words at 27, each block's first entry at 28.
             tensors = [
                 *self._all_tensors,
                 self.t_source_list,
@@ -1527,24 +1533,30 @@ class SWESolverGpuResidentBatch(SWESolver):
                 self.t_cell_edge_ptr,
                 self.t_cell_row,
                 self.t_source_cap,
+                self.t_source_ptr,
             ]
             push = _pc_source_resident(
                 cells.size, self._dry_tol, self.compensated, self._g, self._cfl, False
             )
             groups = (max(1, math.ceil(cells.size / self._work_group_size)), 1, 1)
             self._algo_source_list = self._mgr.algorithm(
-                tensors, self._source_list_spv, workgroup=groups, spec_consts=[], push_consts=push
+                tensors,
+                self._source_list_spv,
+                workgroup=(self.n_blocks, 1, 1),
+                spec_consts=[],
+                push_consts=push,
             )
             self._algo_source_bound = self._mgr.algorithm(
                 tensors, self._source_bound_spv, workgroup=groups, spec_consts=[], push_consts=push
             )
         else:
             np.copyto(np.asarray(self.t_source_list.data()), _f32_bits(packed))
+            np.copyto(np.asarray(self.t_source_ptr.data()), _f32_bits(block_ptr))
         rate = np.zeros(self.N, dtype=np.float32)
         rate[cells] = src_dh_per_sec[cells]
         np.copyto(np.asarray(self.t_source_rate.data()), rate)
         self._mgr.sequence().record(
-            kp.OpTensorSyncDevice([self.t_source_list, self.t_source_rate])
+            kp.OpTensorSyncDevice([self.t_source_list, self.t_source_ptr, self.t_source_rate])
         ).eval()
         self._source_count = int(cells.size)
 
