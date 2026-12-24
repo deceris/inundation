@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 from .cfl import (
     CFL_ACCUM_GLSL,
@@ -81,51 +82,51 @@ def compile_all(flux: str = "hllc") -> dict[str, bytes]:
 
     ``flux`` is the face flux of every kernel, one of tuning.FLUXES.
     """
-
-    def c(glsl_src: str, label: str) -> bytes:
-        return compile_glsl(with_flux(glsl_src, flux), label)
-
-    return {
-        "flux": c(FLUX_GLSL, "flux_kernel"),
-        "update": c(UPDATE_GLSL, "update_kernel"),
-        "cfl_accum": c(CFL_ACCUM_GLSL, "cfl_accum_kernel"),
-        "cfl_reduce": c(CFL_REDUCE_GLSL, "cfl_reduce_kernel"),
-        "dt_reset": c(DT_RESET_GLSL, "dt_reset_kernel"),
-        "flux_resident": c(FLUX_RESIDENT_GLSL, "flux_resident_kernel"),
-        "update_resident": c(UPDATE_RESIDENT_GLSL, "update_resident_kernel"),
-        "source_resident": c(SOURCE_RESIDENT_GLSL, "source_resident_kernel"),
-        "step_control": c(STEP_CONTROL_GLSL, "step_control_kernel"),
-        "block_mark": c(BLOCK_MARK_GLSL, "block_mark_kernel"),
-        "block_dilate": c(BLOCK_DILATE_GLSL, "block_dilate_kernel"),
-        "flux_resident_gather": c(FLUX_RESIDENT_GATHER_GLSL, "flux_resident_gather_kernel"),
-        "flux_resident_muscl": c(FLUX_RESIDENT_MUSCL_GLSL, "flux_resident_muscl_kernel"),
-        "gradient_resident": c(GRADIENT_RESIDENT_GLSL, "gradient_resident_kernel"),
-        "gradient_hancock": c(GRADIENT_HANCOCK_GLSL, "gradient_hancock_kernel"),
-        "update_resident_gather": c(UPDATE_RESIDENT_GATHER_GLSL, "update_resident_gather_kernel"),
-        "update_resident_comp": c(UPDATE_RESIDENT_COMP_GLSL, "update_resident_comp_kernel"),
-        "update_resident_gather_comp": c(
-            UPDATE_RESIDENT_GATHER_COMP_GLSL, "update_resident_gather_comp_kernel"
-        ),
-        "cfl_edge_gather": c(CFL_EDGE_GATHER_GLSL, "cfl_edge_gather_kernel"),
-        "cfl_gather": c(CFL_GATHER_GLSL, "cfl_gather_kernel"),
-        "eft_probe": c(EFT_PROBE_GLSL, "eft_probe_kernel"),
-        "tally_resident": c(TALLY_RESIDENT_GLSL, "tally_resident_kernel"),
-        "infiltration_resident": c(INFILTRATION_RESIDENT_GLSL, "infiltration_resident_kernel"),
-        "link_flow": c(LINK_FLOW_GLSL, "link_flow_kernel"),
-        "link_gather": c(LINK_GATHER_GLSL, "link_gather_kernel"),
-        "link_bound": c(LINK_BOUND_GLSL, "link_bound_kernel"),
-        "long_gather": c(LONG_GATHER_GLSL, "long_gather_kernel"),
-        "network_conduit": c(NETWORK_CONDUIT_GLSL, "network_conduit_kernel"),
-        "network_scale": c(NETWORK_SCALE_GLSL, "network_scale_kernel"),
-        "network_node": c(NETWORK_NODE_GLSL, "network_node_kernel"),
-        "network_settle": c(NETWORK_SETTLE_GLSL, "network_settle_kernel"),
-        "network_bound": c(NETWORK_BOUND_GLSL, "network_bound_kernel"),
-        "source_bound": c(SOURCE_BOUND_GLSL, "source_bound_kernel"),
-        "fused_resident": c(FUSED_RESIDENT_GLSL, "fused_resident_kernel"),
-        "fused_resident_comp": c(FUSED_RESIDENT_COMP_GLSL, "fused_resident_comp_kernel"),
-        "fused_muscl": c(FUSED_MUSCL_GLSL, "fused_muscl_kernel"),
-        "fused_muscl_comp": c(FUSED_MUSCL_COMP_GLSL, "fused_muscl_comp_kernel"),
+    sources = {
+        "flux": FLUX_GLSL,
+        "update": UPDATE_GLSL,
+        "cfl_accum": CFL_ACCUM_GLSL,
+        "cfl_reduce": CFL_REDUCE_GLSL,
+        "dt_reset": DT_RESET_GLSL,
+        "flux_resident": FLUX_RESIDENT_GLSL,
+        "update_resident": UPDATE_RESIDENT_GLSL,
+        "source_resident": SOURCE_RESIDENT_GLSL,
+        "step_control": STEP_CONTROL_GLSL,
+        "block_mark": BLOCK_MARK_GLSL,
+        "block_dilate": BLOCK_DILATE_GLSL,
+        "flux_resident_gather": FLUX_RESIDENT_GATHER_GLSL,
+        "flux_resident_muscl": FLUX_RESIDENT_MUSCL_GLSL,
+        "gradient_resident": GRADIENT_RESIDENT_GLSL,
+        "gradient_hancock": GRADIENT_HANCOCK_GLSL,
+        "update_resident_gather": UPDATE_RESIDENT_GATHER_GLSL,
+        "update_resident_comp": UPDATE_RESIDENT_COMP_GLSL,
+        "update_resident_gather_comp": UPDATE_RESIDENT_GATHER_COMP_GLSL,
+        "cfl_edge_gather": CFL_EDGE_GATHER_GLSL,
+        "cfl_gather": CFL_GATHER_GLSL,
+        "eft_probe": EFT_PROBE_GLSL,
+        "tally_resident": TALLY_RESIDENT_GLSL,
+        "infiltration_resident": INFILTRATION_RESIDENT_GLSL,
+        "link_flow": LINK_FLOW_GLSL,
+        "link_gather": LINK_GATHER_GLSL,
+        "link_bound": LINK_BOUND_GLSL,
+        "long_gather": LONG_GATHER_GLSL,
+        "network_conduit": NETWORK_CONDUIT_GLSL,
+        "network_scale": NETWORK_SCALE_GLSL,
+        "network_node": NETWORK_NODE_GLSL,
+        "network_settle": NETWORK_SETTLE_GLSL,
+        "network_bound": NETWORK_BOUND_GLSL,
+        "source_bound": SOURCE_BOUND_GLSL,
+        "fused_resident": FUSED_RESIDENT_GLSL,
+        "fused_resident_comp": FUSED_RESIDENT_COMP_GLSL,
+        "fused_muscl": FUSED_MUSCL_GLSL,
+        "fused_muscl_comp": FUSED_MUSCL_COMP_GLSL,
     }
+
+    def compile_one(key: str) -> bytes:
+        return compile_glsl(with_flux(sources[key], flux), f"{key}_kernel")
+
+    with ThreadPoolExecutor() as pool:
+        return dict(zip(sources, pool.map(compile_one, sources), strict=True))
 
 
 __all__ = [
