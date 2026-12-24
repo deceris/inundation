@@ -320,8 +320,8 @@ void ghost_state(uint kind, float value, float hL, float huL, float hvL, float n
             hG = value;
             un = riemann - 2.0 * c0;
             // Inflow comes from water at rest at the stage: hG + un^2 / 2g = value,
-            // at most critical. At the stage's depth, inflow would gain un^2 / 2g of
-            // head at the edge and, with MUSCL over a sill, speed up without bound
+            // at most critical, with no velocity along the edge. Any head beyond the
+            // stage's lets inflow, with MUSCL over a sill, speed up without bound
             // (docs/implementation/56-rising-stage-inflow).
             if (un < 0.0) {
                 float s = sqrt(2.0 / 3.0) * c0;
@@ -330,6 +330,7 @@ void ghost_state(uint kind, float value, float hL, float huL, float hvL, float n
                 }
                 hG = s * s / pc.g;
                 un = max(riemann - 2.0 * s, -s);
+                ut = 0.0;
             }
         } else {
             un = unL;

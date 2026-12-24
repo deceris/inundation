@@ -470,7 +470,7 @@ inflowing water its velocity head on top of the stage. With MUSCL over a sill in
 the edge, nothing took that energy out, and the inflow sped up without bound: the
 Szczecin L4 surge run fell to dt 0.01 s with 68 m/s at the edge. Inflow now comes from
 water at rest at the stage: the ghost keeps the outgoing characteristic and
-`hG + un^2 / 2g = H`, and is critical at most. Outflow still holds the stage's depth.
+`hG + un^2 / 2g = H`, with no velocity along the edge, and is critical at most. Outflow still holds the stage's depth.
 The level of inflowing water at the edge stands below the stage by its velocity head,
 a few centimetres at 1 m/s. A dry cell under a stage fills at critical depth, not as a
 Ritter dam break. Design and results:

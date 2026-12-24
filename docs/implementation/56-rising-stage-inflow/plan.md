@@ -46,7 +46,10 @@ hG + un^2 / 2g    = H
 With `s = sqrt(g hG)` and `R = unL + 2 cL` this is
 `s = (2 R + sqrt(12 g H - 2 R^2)) / 6`. When `R` falls below the critical value
 `sqrt(2 g H / 3)`, the ghost is critical: `hG = 2 H / 3`, `un = -sqrt(g hG)`. That is
-the most a level at rest can feed. Outflow, rest and supercritical outflow are as
+the most a level at rest can feed. Water at rest has no velocity along the edge, so the
+inflowing ghost has none either. A ghost that copied the cell's velocity along the edge
+gave inflowing water that velocity's head too: on L4, after 1 h, edge cells beside the
+fairway ran at 6.7 m/s along the edge with the level 0.6 m below the stage. Outflow, rest and supercritical outflow are as
 before. The level of inflowing water at the edge now stands below the stage by its
 velocity head. A dry cell under a stage now fills at critical depth, not as a Ritter
 dam break.
