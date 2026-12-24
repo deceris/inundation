@@ -175,11 +175,38 @@ def test_normal_depth_uses_the_manning_velocity() -> None:
     )
 
 
-def test_a_stage_keeps_the_outgoing_characteristic() -> None:
-    h, u, depth = 1.0, 0.5, 2.0
+def _head_and_riemann(ghost: Sequence[float]) -> tuple[float, float]:
+    """The ghost's depth plus velocity head, and its outgoing characteristic, on normal +x."""
+    h, un = float(ghost[0]), float(ghost[1]) / float(ghost[0])
+    return h + un * un / (2.0 * GRAVITY_G), un + 2.0 * math.sqrt(GRAVITY_G * h)
+
+
+def test_a_stage_holds_its_depth_against_outflow() -> None:
+    h, u, depth = 2.0, 0.5, 1.8
     un = u + 2.0 * (math.sqrt(GRAVITY_G * h) - math.sqrt(GRAVITY_G * depth))
+    ghost = _ghost(h, h * u, 0.0, OPEN_STAGE, depth, hllc_flux=0.7)
+    assert ghost == pytest.approx((depth, depth * un, 0.0, 0.7), rel=1e-5)
+
+
+@pytest.mark.parametrize(("h", "u"), [(1.0, 0.5), (1.35, -0.4), (1.35, -2.0)])
+def test_stage_inflow_keeps_the_stage_head_on_the_outgoing_characteristic(
+    h: float, u: float
+) -> None:
+    depth = 2.0 if u > 0.0 else 1.37
     ghost = _ghost(h, h * u, 0.0, OPEN_STAGE, depth, hllc_flux=-0.7)
-    assert ghost == pytest.approx((depth, depth * un, 0.0, -0.7), rel=1e-5)
+    assert ghost[1] < 0.0 and ghost[3] == pytest.approx(-0.7)
+    assert _head_and_riemann(ghost) == pytest.approx(
+        (depth, u + 2.0 * math.sqrt(GRAVITY_G * h)), rel=1e-5
+    )
+
+
+def test_a_stage_feeds_inflow_at_most_at_critical_depth() -> None:
+    depth = 1.37
+    critical = 2.0 * depth / 3.0
+    ghost = _ghost(1.35, 1.35 * -6.0, 0.0, OPEN_STAGE, depth)
+    assert ghost[:2] == pytest.approx(
+        (critical, -critical * math.sqrt(GRAVITY_G * critical)), rel=1e-5
+    )
 
 
 def test_a_stage_cannot_reach_a_supercritical_outflow() -> None:
@@ -187,27 +214,27 @@ def test_a_stage_cannot_reach_a_supercritical_outflow() -> None:
     assert _ghost(h, h * u, 0.0, OPEN_STAGE, 2.0)[:3] == pytest.approx((h, h * u, 0.0), rel=1e-5)
 
 
-def test_a_stage_over_a_dry_cell_enters_as_a_dam_break() -> None:
-    depth = 0.5
-    un = -2.0 * math.sqrt(GRAVITY_G * depth)
-    assert _ghost(0.0, 0.0, 0.0, OPEN_STAGE, depth)[:2] == pytest.approx(
-        (depth, depth * un), rel=1e-5
+def test_a_stage_over_a_dry_cell_enters_at_critical_depth() -> None:
+    critical = 2.0 * 0.5 / 3.0
+    assert _ghost(0.0, 0.0, 0.0, OPEN_STAGE, 0.5)[:2] == pytest.approx(
+        (critical, -critical * math.sqrt(GRAVITY_G * critical)), rel=1e-5
     )
 
 
 def test_a_stage_depth_moves_at_its_rate() -> None:
     h, depth, rate, clock = 1.0, 0.5, 1e-3, 600.0
     now = depth + rate * clock
-    un = 2.0 * (math.sqrt(GRAVITY_G * h) - math.sqrt(GRAVITY_G * now))
     ghost = _ghost(h, 0.0, 0.0, OPEN_STAGE, depth, rate=rate, clock=clock)
-    assert ghost[:2] == pytest.approx((now, now * un), rel=1e-5)
+    assert _head_and_riemann(ghost) == pytest.approx(
+        (now, 2.0 * math.sqrt(GRAVITY_G * h)), rel=1e-5
+    )
 
 
 def test_a_stage_below_the_bed_is_a_dry_ghost_until_it_rises() -> None:
     falling = _ghost(0.0, 0.0, 0.0, OPEN_STAGE, -0.4, rate=1e-3, clock=100.0)
     assert falling[:3] == pytest.approx((0.0, 0.0, 0.0), abs=1e-7)
     risen = _ghost(0.0, 0.0, 0.0, OPEN_STAGE, -0.4, rate=1e-3, clock=900.0)
-    assert risen[0] == pytest.approx(0.5, rel=1e-5)
+    assert _head_and_riemann(risen)[0] == pytest.approx(0.5, rel=1e-5)
 
 
 def test_a_stage_stands_at_the_inverse_barometer_level_of_its_cell() -> None:

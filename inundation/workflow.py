@@ -160,6 +160,10 @@ class Stage:
     join make a continuous piecewise-linear hydrograph (``stage_phases``), such
     as a tide or a storm surge at a river mouth. Without it the level holds.
 
+    Outflow leaves at the level. Inflow comes from water at rest at the level,
+    so inflowing water at the edge stands lower by its velocity head, and at
+    most critical flow comes in.
+
     With ``WorkflowConfig.atmosphere`` the level is the one in calm air at the
     reference pressure: beyond the edge it stands at the inverse-barometer level
     of the cell inside, as still water there does. A series that already holds
