@@ -462,3 +462,16 @@ because a run from a cache never opens the mesh. Formats without metadata (`.gpk
 `INUNDATION_ALLOW_UNVERIFIED_MESH=1`) runs an unverified mesh with a warning. It is for
 synthetic and benchmark meshes. Design and results:
 [`49-mesh-verdict-gate/`](../implementation/49-mesh-verdict-gate/results.md).
+
+## Water drawn in through a stage keeps the stage's head
+
+A `Stage` ghost held the stage's depth for inflow as well as outflow, so the edge gave
+inflowing water its velocity head on top of the stage. With MUSCL over a sill inside
+the edge, nothing took that energy out, and the inflow sped up without bound: the
+Szczecin L4 surge run fell to dt 0.01 s with 68 m/s at the edge. Inflow now comes from
+water at rest at the stage: the ghost keeps the outgoing characteristic and
+`hG + un^2 / 2g = H`, and is critical at most. Outflow still holds the stage's depth.
+The level of inflowing water at the edge stands below the stage by its velocity head,
+a few centimetres at 1 m/s. A dry cell under a stage fills at critical depth, not as a
+Ritter dam break. Design and results:
+[`56-rising-stage-inflow/`](../implementation/56-rising-stage-inflow/results.md).

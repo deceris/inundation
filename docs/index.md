@@ -47,3 +47,4 @@
 - [`47-roof-rain-beside-cache/`](implementation/47-roof-rain-beside-cache/)
 - [`48-source-dt-bound/`](implementation/48-source-dt-bound/)
 - [`49-mesh-verdict-gate/`](implementation/49-mesh-verdict-gate/)
+- [`56-rising-stage-inflow/`](implementation/56-rising-stage-inflow/)

@@ -3,7 +3,7 @@
 
 The channel slopes down to its ``down`` end, where a level rises from 8 m to 9 m,
 as a storm surge does at a river mouth. The water at that end must follow the
-level as it moves, restart its ramp with every phase, close the volume balance,
+level as it moves (its head: water drawn in stands lower by its velocity head), restart its ramp with every phase, close the volume balance,
 and come in smoother than the same rise made in steps.
 """
 
@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from inundation.bench.open_boundary import Channel, _write_mesh
+from inundation.tuning import GRAVITY_G
 from inundation.workflow import (
     SimulationPhase,
     Stage,
@@ -89,6 +90,15 @@ def _level(workflow: SWEWorkflow, h: NDArray[np.float32], cells: NDArray[np.bool
     return float((h[cells] + workflow.geom.zb[cells]).mean())
 
 
+def _head(workflow: SWEWorkflow, result: WorkflowResult, k: int, cells: NDArray[np.bool_]) -> float:
+    """Mean level plus velocity head of ``cells`` in snapshot ``k``."""
+    assert workflow.geom is not None and result.hu_snapshots is not None
+    assert result.hv_snapshots is not None
+    h = result.snapshots[k][cells].astype(np.float64)
+    speed = np.hypot(result.hu_snapshots[k][cells], result.hv_snapshots[k][cells]) / h
+    return float((h + workflow.geom.zb[cells] + speed**2 / (2.0 * GRAVITY_G)).mean())
+
+
 def _at(result: WorkflowResult, t: float) -> int:
     """The last snapshot nearest t: baseline lands within a step of an output time."""
     times = np.asarray(result.snap_times)
@@ -117,12 +127,8 @@ def test_the_mouth_follows_a_rising_stage_across_phases(tmp_path: Path, backend:
     # Each phase's ramp starts from its own start: a clock that ran on from the
     # run's start would overshoot by half the rise by the end of the second phase.
     for t, level in [(0.25 * RISE_S, 8.25), (0.5 * RISE_S, 8.5), (0.75 * RISE_S, 8.75)]:
-        assert _level(workflow, result.snapshots[_at(result, t)], mouth) == pytest.approx(
-            level, abs=0.04
-        )
-    assert _level(workflow, result.snapshots[_at(result, RISE_S)], mouth) == pytest.approx(
-        HIGH_M, abs=0.04
-    )
+        assert _head(workflow, result, _at(result, t), mouth) == pytest.approx(level, abs=0.04)
+    assert _head(workflow, result, _at(result, RISE_S), mouth) == pytest.approx(HIGH_M, abs=0.04)
     assert _level(workflow, result.h_final, mouth) == pytest.approx(HIGH_M, abs=0.02)
 
 

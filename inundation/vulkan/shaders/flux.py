@@ -315,8 +315,22 @@ void ghost_state(uint kind, float value, float hL, float huL, float hvL, float n
     } else if (kind == OPEN_STAGE) {
         // A level cannot reach a boundary against supercritical outflow.
         if (hL < pc.dry_tol || unL < cL) {
+            float riemann = unL + 2.0 * cL;
+            float c0 = sqrt(pc.g * value);
             hG = value;
-            un = unL + 2.0 * (cL - sqrt(pc.g * value));
+            un = riemann - 2.0 * c0;
+            // Inflow comes from water at rest at the stage: hG + un^2 / 2g = value,
+            // at most critical. At the stage's depth, inflow would gain un^2 / 2g of
+            // head at the edge and, with MUSCL over a sill, speed up without bound
+            // (docs/implementation/56-rising-stage-inflow).
+            if (un < 0.0) {
+                float s = sqrt(2.0 / 3.0) * c0;
+                if (riemann > s) {
+                    s = (2.0 * riemann + sqrt(12.0 * c0 * c0 - 2.0 * riemann * riemann)) / 6.0;
+                }
+                hG = s * s / pc.g;
+                un = max(riemann - 2.0 * s, -s);
+            }
         } else {
             un = unL;
         }
