@@ -41,7 +41,8 @@ def distance_to_line(points: NDArray[np.float64], line: NDArray[np.float64]) -> 
     best = np.full(points.shape[0], np.inf)
     for a, b in pairwise(line):
         along = b - a
-        t = ((points - a) @ along) / max(float(along @ along), 1e-30)
+        offset = points - a
+        t = (offset[:, 0] * along[0] + offset[:, 1] * along[1]) / max(float(along @ along), 1e-30)
         nearest = a + np.clip(t, 0.0, 1.0)[:, np.newaxis] * along
         best = np.minimum(best, np.hypot(*(points - nearest).T))
     return best
