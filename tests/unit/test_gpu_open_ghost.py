@@ -200,6 +200,14 @@ def test_stage_inflow_keeps_the_stage_head_on_the_outgoing_characteristic(
     )
 
 
+def test_stage_inflow_brings_no_velocity_along_the_edge() -> None:
+    h, u, v = 1.35, -0.4, 0.8
+    assert _ghost(h, h * u, h * v, OPEN_STAGE, 1.37)[2] == 0.0
+    # Outflow keeps the cell's velocity along the edge.
+    outflow = _ghost(h, h * 0.4, h * v, OPEN_STAGE, 1.3)
+    assert outflow[2] / outflow[0] == pytest.approx(v, rel=1e-5)
+
+
 def test_a_stage_feeds_inflow_at_most_at_critical_depth() -> None:
     depth = 1.37
     critical = 2.0 * depth / 3.0
