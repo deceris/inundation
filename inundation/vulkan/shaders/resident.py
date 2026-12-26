@@ -57,10 +57,12 @@ from .flux import (
 )
 
 # Clock of the open ghosts (see RUN_CLOCK_HOST_GLSL in flux.py): the step's
-# start from binding 17 word 2, plus dt in the corrector.
+# start from binding 17 word 2, plus dt in the corrector, or plus dt/2 in Hancock's
+# one flux stage (stage 2), whose predictor state lives at mid-step.
 _RUN_CLOCK_GLSL = """\
 float run_clock() {
-    return uintBitsToFloat(dt_buf_u[2]) + pc.stage * uintBitsToFloat(dt_buf_u[0]);
+    float steps = (pc.stage > 1.5) ? 0.5 : pc.stage;
+    return uintBitsToFloat(dt_buf_u[2]) + steps * uintBitsToFloat(dt_buf_u[0]);
 }
 """
 _RUN_CLOCK_CFL_GLSL = """\

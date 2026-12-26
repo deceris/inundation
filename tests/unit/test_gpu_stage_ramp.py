@@ -53,7 +53,7 @@ def _bed(x: NDArray[np.float64]) -> NDArray[np.float64]:
     return 10.0 - SLOPE * x
 
 
-def _workflow(tmp_path: Path, backend: Backend) -> SWEWorkflow:
+def _workflow(tmp_path: Path, backend: Backend, scheme: str = "fv1_heun") -> SWEWorkflow:
     channel = Channel(LENGTH_M, CELLS, WIDTH_M, _bed, across=ACROSS)
     path = tmp_path / "channel.parquet"
     if not path.exists():
@@ -69,6 +69,7 @@ def _workflow(tmp_path: Path, backend: Backend) -> SWEWorkflow:
             cfl_interval=1,
             progress=False,
             solver_impl=backend,
+            scheme=scheme,
             capture_momentum_snapshots=True,
             initial_state_source={"h": depth, "hu": zeros, "hv": zeros},
             initial_state_order="original",
@@ -194,3 +195,15 @@ def test_both_backends_agree_on_a_ramp(tmp_path: Path) -> None:
     resident = _workflow(tmp_path, "gpu_resident_batch").run(phases)
     baseline = _workflow(tmp_path, "baseline").run(phases)
     np.testing.assert_allclose(resident.h_final, baseline.h_final, atol=5e-3)
+
+
+def test_hancock_reads_the_ramp_at_mid_step(tmp_path: Path) -> None:
+    def one_step(stage: Stage) -> WorkflowResult:
+        workflow = _workflow(tmp_path, "gpu_resident_batch", "muscl_hancock")
+        return workflow.run([SimulationPhase(0.25, [], {"up": Wall(), "down": stage})])
+
+    ramped = one_step(Stage(LOW_M, HIGH_M))
+    middle = one_step(Stage(0.5 * (LOW_M + HIGH_M)))
+    assert ramped.steps_total == middle.steps_total == 1
+    np.testing.assert_allclose(ramped.h_final, middle.h_final, atol=1e-6)
+    assert np.abs(middle.h_final - one_step(Stage(HIGH_M)).h_final).max() > 1e-3
