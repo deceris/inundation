@@ -7,7 +7,15 @@ and reproducible analytical benchmarks.
 
 ## Current evidence
 
-All retained analytical and EA gates pass with the MoltenVK reference. Grid
+On the MoltenVK reference every retained analytical and EA gate passes with
+the default first-order scheme except one: EA Test 6A misses its G5 first-peak
+gate (0.071 m against 0.08 to 0.125 m;
+[effort 40](../implementation/40-dambreak-building/results.md)). With MUSCL
+6A passes, but `open_boundary` misses two gates, uniform-flow order 0.78
+against 0.9 and Stoker free-outflow reflection 5.9 % against 5 %
+([effort 34](../implementation/34-muscl/results.md)). Both were re-measured on
+2026-12-22
+([55-benchmark-survey](../implementation/55-benchmark-survey/results.md)). Grid
 convergence shows expected profile order and confirms Test 4 front bias shrinks
 with resolution. The float32 mass drift is understood and removed on the
 resident backend: increments below half an ulp of the depth were rounded

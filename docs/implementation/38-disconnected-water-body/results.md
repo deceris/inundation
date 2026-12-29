@@ -48,7 +48,8 @@ Three things to read with the table:
   pond fills, gone by hour 5.
 - The pond is still draining slowly at 20 hours: the water above the sill is a film
   running over the crest, not an error in the sill.
-- Second order ends 8.4 mm above the sill against 1.6 mm at first order, and holds
+- Before commit `64d9f40` (see [the last section](#second-order-after-commit-64d9f40)):
+  second order ends 8.4 mm above the sill against 1.6 mm at first order, and holds
   316 m³ more. It passes the 10 mm the report's packages span, with little room. Why the
   film over the crest drains more slowly at second order was not looked into.
 
@@ -64,9 +65,26 @@ are not clean timings.
 | Peak level above the boundary's, point 2 | 0 | 1.5 mm | 1.9 mm | no difference |
 
 First order is closer here: the water left behind drains to its sill sooner. Both pass.
+This table is from before commit `64d9f40`; the
+[last section](#second-order-after-commit-64d9f40) has today's values.
 The harness writes this table to `summary.json` and the HTML report shows it.
 
 ## Not done
 
 - One grid only; the specification allows an alternative resolution and none was run.
 - The slower draining of the crest at second order is reported, not explained.
+
+## Second order after commit 64d9f40
+
+Measured on 2026-12-28 after the merge of `main`. Second order now ends 1.8 mm above the
+sill (1.76 mm at both points; 8.4 mm before) and holds 309 m³ less at the end; first
+order is unchanged at 1.6 mm. The peak levels moved by 0.003 mm. So the two orders now
+differ by 0.2 mm in the final level and "first order is closer" no longer holds.
+
+Cause: commit `64d9f40` makes the second-order gradient skip a face where the lower water
+surface is less than 1 mm above the higher bed, so the film running over the crest is
+computed at first order and drains as first order does. That answers the open point
+above, why the film drained more slowly at second order: the old gradient across the
+crest held it back. Evidence: removing only that line from the merged code returns
+8.36 mm; details in
+[effort 56](../56-rain-analytical/results.md#second-order-after-commit-64d9f40).

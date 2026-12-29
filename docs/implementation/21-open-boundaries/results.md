@@ -2,6 +2,16 @@
 
 **Status: done** (2026-10-27). Plan: [`plan.md`](plan.md).
 
+> Note (2026-12-22): the `just benchmark-open-channel` recipe and
+> `inundation/bench/open_channel.py` quoted below no longer exist. Merge
+> `c445773` dropped them when effort 29's named stretches replaced this
+> effort's edge masks
+> ([decisions.md](../../planning/decisions.md), "Open boundaries: named
+> stretches replace edge masks"). The nearest successor is the `uniform` case of
+> `just benchmark-open-boundary` (`inundation/bench/open_boundary.py`): inflow
+> and a normal-depth outlet on a sloped Manning channel, not this frictionless
+> flat channel. The numbers below are left as measured.
+
 Measured on Apple M1 Pro, MoltenVK, host `.venv` (the dev container has no
 Vulkan ICD).
 

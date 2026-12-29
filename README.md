@@ -534,7 +534,7 @@ just benchmark-radial-dambreak --help
 just benchmark-depressions --help
 just benchmark-obstruction --help
 just benchmark-propagation --help
-just benchmark-report --help
+just validate --help
 ```
 
 The lake-at-rest benchmark is a quick correctness starting point:

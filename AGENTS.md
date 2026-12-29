@@ -44,8 +44,56 @@ just format        # ruff format (whole repo)
 just format-check  # ruff format --check (CI-style, no writes)
 just typecheck      # pyright, strict mode
 just mdlint         # pymarkdownlnt over docs/ + root README.md + AGENTS.md
-just test           # pytest
+just test           # pytest, every test (the GPU ones skip without a device)
 just check          # all of the above, in order
+```
+
+Test and validation levels, cheapest first:
+
+```sh
+just test-smoke                        # pytest -m "not gpu": about a minute, no device
+just test-quick                        # pytest -m "not slow": about 4 min with a GPU
+just test                              # every unit test; about 14 min with a GPU
+just validate --list                   # tiers, suites, commands, cost of the last runs
+just validate --tiers smoke,analytical # run chosen tiers, then render the report
+just validate --suites liege           # refresh one suite, keep the others
+just validate --depth full             # repeats, warmup, all cases
+just validate --list --until 07:00     # the plan and its estimated end; runs nothing
+just validate --until 07:00            # start nothing that would pass 07:00, stop then
+just validate --render-only            # rebuild report.html, run nothing
+just validate --cpu-jobs 0             # one run after another; by default a suite that
+                                       # needs no GPU runs beside the GPU suites
+```
+
+Which unit-test level when: `just test-quick` after each change to solver code,
+`just test-smoke` after a change that does not touch the solver, and the full `just test`
+before work is called done.
+
+Tiers are `analytical`, `synthetic`, `lab`, `field`, plus the pytest levels `smoke` and
+`unit`; with no selection `just validate` runs `smoke` and the four tiers at `standard`
+depth (one run per case). Plots and animations are made at both depths; `--no-gif` leaves
+the animations out. A GPU run that ends on the device stall is recorded `STALLED` and
+tried again at the end (`--stall-retries`, `--stall-pause`). Tests that use
+`requires_vulkan` get the `gpu`
+marker in `tests/unit/conftest.py`; do not mark them by hand. A test that takes 2 s or
+more gets `@pytest.mark.slow` with its measured time in a comment; a single slow case of a
+parametrized test gets `pytest.param(..., marks=pytest.mark.slow)`, or `slow_cases` of
+`tests/unit/_fixtures.py` when its parameter list is shared. Details:
+[`docs/implementation/71-test-levels/`](docs/implementation/71-test-levels/results.md).
+
+### Datasets in a worktree
+
+The downloaded benchmark datasets live in `benchmark_assets/_external/<dataset>/` of the
+main checkout and are ignored by git, so a new worktree has none of them. Suites that
+need one are then skipped, and `dambreak_building`, `network_stress` and
+`river_floodplain` run thinner and still pass (the report flags them `without
+<dataset>`). Link the datasets before running `just validate` or the data tests in a
+worktree:
+
+```sh
+for d in /path/to/main/checkout/benchmark_assets/_external/*/; do
+    ln -s "${d%/}" benchmark_assets/_external/
+done
 ```
 
 opencode is configured to auto-run `just format-file <file>` (ruff) after
