@@ -414,39 +414,63 @@ _STEP_LOADS_PACKED = """\
 
 
 # Depth-averaged eddy viscosity (WorkflowConfig.eddy_alpha), nu_t = alpha u* h with the
-# friction velocity of Manning's law, u* = sqrt(g) n |u| / h^(1/6). The momentum flux
-# -nu_t h du/d joins the face flux of two wet cells; walls stay free-slip. d is the
-# distance between the centres, the mean area over the edge length: exact on a grid of
-# rectangles, an estimate elsewhere. Smax carries 2 nu/d, so the CFL bound keeps the
-# explicit diffusion stable. with_eddy inserts it, so without it the sources are untouched.
-EDDY_ANCHOR = """\
+# friction velocity of Manning's law, u* = sqrt(g) n |u| / h^(1/6) (Elder's formula, as in
+# Dewals et al. 2023). The momentum flux -nu_t h du/d joins the face flux of two wet
+# cells; walls stay free-slip. d is the distance between the centres, the mean area over
+# the edge length: exact on a grid of rectangles, an estimate elsewhere. Every wave speed
+# a CFL bound reads carries 2 nu/d, which keeps the explicit diffusion stable. with_eddy
+# inserts all of it, so without viscosity the sources are untouched.
+_EDDY_FN_GLSL = """\
+// nu_t / d between two cells [m/s]; zero unless both are wet beyond a film.
+float eddy_rate(int cL, int cR, float hL, float huL, float hvL,
+                float hR, float huR, float hvR, float len) {
+    if (cR < 0 || min(hL, hR) <= FILM_DEPTHS * pc.dry_tol) return 0.0;
+    float nuL = n_mann[cL] * length(vec2(huL, hvL) / hL) * pow(hL, 5.0 / 6.0);
+    float nuR = n_mann[cR] * length(vec2(huR, hvR) / hR) * pow(hR, 5.0 / 6.0);
+    return EDDY_ALPHA * sqrt(pc.g) * (nuL + nuR) * len / (area[cL] + area[cR]);
+}
+
+"""
+# In HLLC_GLSL, after the film constant and before every function that takes a flux.
+_EDDY_FN_ANCHOR = "// Wave-speed bounds of the HLLC solver."
+EDDY_FLUX_ANCHOR = """\
     float Fhv = Fhn * ny_ + Fht * nx_;
 
     // Audusse"""
-_EDDY_GLSL = """\
+_EDDY_FLUX_GLSL = """\
     float Fhv = Fhn * ny_ + Fht * nx_;
 
-    if (cR >= 0 && min(hL, hR) > FILM_DEPTHS * pc.dry_tol) {
-        float uL_ = huL / hL, vL_ = hvL / hL;
-        float uR_ = huR / hR, vR_ = hvR / hR;
-        float nuL = n_mann[cL] * sqrt(uL_ * uL_ + vL_ * vL_) * pow(hL, 5.0 / 6.0);
-        float nuR = n_mann[cR] * sqrt(uR_ * uR_ + vR_ * vR_) * pow(hR, 5.0 / 6.0);
-        float nu_d = 0.5 * EDDY_ALPHA * sqrt(pc.g) * (nuL + nuR)
-                   / (0.5 * (area[cL] + area[cR]) / len);
+    float nu_d = eddy_rate(cL, cR, hL, huL, hvL, hR, huR, hvR, len);
+    if (nu_d > 0.0) {
         float k_ = nu_d * min(hLs, hRs);
-        Fhu -= k_ * (uR_ - uL_);
-        Fhv -= k_ * (vR_ - vL_);
+        Fhu -= k_ * (huR / hR - huL / hL);
+        Fhv -= k_ * (hvR / hR - hvL / hL);
         Smax += 2.0 * nu_d;
     }
 
     // Audusse"""
+EDDY_CFL_ANCHOR = "dzR, nx_, ny_) * elen[eid];\n"
+_EDDY_CFL_GLSL = (
+    EDDY_CFL_ANCHOR
+    + """\
+        contrib += 2.0 * eddy_rate(cL, cR, hL, huL, hvL, hR, huR, hvR, elen[eid]) * elen[eid];
+"""
+)
 
 
 def with_eddy(glsl_src: str, alpha: float) -> str:
-    """``glsl_src`` with the eddy viscosity of coefficient ``alpha`` at its faces."""
-    if alpha == 0.0:
+    """``glsl_src`` with the eddy viscosity of coefficient ``alpha`` at its faces.
+
+    A source that computes no face flux and no CFL bound of one comes back as it is.
+    """
+    if alpha == 0.0 or not (EDDY_FLUX_ANCHOR in glsl_src or EDDY_CFL_ANCHOR in glsl_src):
         return glsl_src
-    return glsl_src.replace(EDDY_ANCHOR, _EDDY_GLSL.replace("EDDY_ALPHA", f"{alpha:.9f}"))
+    function = _EDDY_FN_GLSL.replace("EDDY_ALPHA", f"{alpha:.9f}")
+    return (
+        glsl_src.replace(EDDY_FLUX_ANCHOR, _EDDY_FLUX_GLSL)
+        .replace(EDDY_CFL_ANCHOR, _EDDY_CFL_GLSL)
+        .replace(_EDDY_FN_ANCHOR, function + _EDDY_FN_ANCHOR)
+    )
 
 
 def _flux_edge(

@@ -278,7 +278,9 @@ class WorkflowConfig:
     open_boundaries: Sequence[OpenBoundary] = ()
     scheme: str = "fv1_heun"
     flux: str = "hllc"
-    # Eddy viscosity nu_t = eddy_alpha u* h (resident.py's with_eddy); 0 is none.
+    # Depth-averaged eddy viscosity nu_t = eddy_alpha u* h, u* from Manning's law
+    # (docs/implementation/73-eddy-viscosity/results.md); 0 is none. gpu_resident_batch
+    # at first order only.
     eddy_alpha: float = 0.0
     # Wind stress and air pressure on the water, from each phase's atmosphere
     # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
@@ -366,9 +368,14 @@ class WorkflowConfig:
         if self.eddy_alpha < 0.0:
             raise ValueError(f"eddy_alpha must not be negative: {self.eddy_alpha}")
         if self.eddy_alpha and (
-            self.solver_impl != "gpu_resident_batch" or self.scheme != "fv1_heun"
+            self.solver_impl != "gpu_resident_batch"
+            or self.scheme != "fv1_heun"
+            or self.deterministic is False
         ):
-            raise ValueError("eddy_alpha needs gpu_resident_batch and the fv1_heun scheme")
+            raise ValueError(
+                "eddy_alpha needs gpu_resident_batch, the fv1_heun scheme and "
+                "deterministic accumulation"
+            )
         if self.scheme != "fv1_heun" and (
             self.solver_impl != "gpu_resident_batch" or self.deterministic is False
         ):

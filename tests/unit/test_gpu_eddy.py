@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
 from inundation.bench.open_boundary import Channel, _flat, _write_mesh
 from inundation.vulkan.shaders.resident import (
-    EDDY_ANCHOR,
+    CFL_EDGE_GATHER_GLSL,
+    EDDY_CFL_ANCHOR,
+    EDDY_FLUX_ANCHOR,
     FUSED_RESIDENT_COMP_GLSL,
     FUSED_RESIDENT_GLSL,
     with_eddy,
@@ -49,9 +51,9 @@ def _reference(alpha: float) -> NDArray[np.float64]:
     return u
 
 
-def _profile(tmp_path: Path, alpha: float) -> NDArray[np.float64]:
+def _profile(tmp_path: Path, alpha: float, name: str = "shear") -> NDArray[np.float64]:
     """u across the middle of a closed channel, before the ends' waves reach it."""
-    mesh = tmp_path / f"shear-{alpha}.parquet"
+    mesh = tmp_path / f"{name}-{alpha}.parquet"
     _write_mesh(CHANNEL, mesh)
     depth = np.full(ALONG * ACROSS, DEPTH_M, dtype=np.float32)
     workflow = SWEWorkflow(
@@ -82,12 +84,43 @@ def _profile(tmp_path: Path, alpha: float) -> NDArray[np.float64]:
 
 
 def test_the_kernels_take_the_term_and_zero_leaves_them_alone() -> None:
-    for source in (FUSED_RESIDENT_GLSL, FUSED_RESIDENT_COMP_GLSL):
-        assert source.count(EDDY_ANCHOR) == 1
+    for source, anchor in (
+        (FUSED_RESIDENT_GLSL, EDDY_FLUX_ANCHOR),
+        (FUSED_RESIDENT_COMP_GLSL, EDDY_FLUX_ANCHOR),
+        (CFL_EDGE_GATHER_GLSL, EDDY_CFL_ANCHOR),
+    ):
+        assert source.count(anchor) == 1
         assert with_eddy(source, 0.0) == source
+        viscous = with_eddy(source, 1.0)
+        assert viscous.count("float eddy_rate(") == 1
+        assert viscous.count("eddy_rate(cL, cR") == 1
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"eddy_alpha": -1.0}, "must not be negative"),
+        ({"eddy_alpha": 1.0, "scheme": "muscl_heun"}, "fv1_heun"),
+        ({"eddy_alpha": 1.0, "solver_impl": "baseline"}, "gpu_resident_batch"),
+        ({"eddy_alpha": 1.0, "deterministic": False}, "deterministic"),
+    ],
+)
+def test_a_configuration_without_the_kernels_is_refused(
+    options: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        WorkflowConfig(
+            mesh_source="unused.parquet",
+            manning_n=0.03,
+            output_interval_s=1.0,
+            dt_max=1.0,
+            cfl_interval=1,
+            **options,
+        )
 
 
 @requires_vulkan
+@pytest.mark.slow  # 2.2 to 2.8 s
 @pytest.mark.parametrize("alpha", [0.0, 0.3, 1.0])
 def test_a_shear_layer_spreads_at_the_closures_rate(tmp_path: Path, alpha: float) -> None:
     expected = _reference(alpha)
@@ -95,3 +128,19 @@ def test_a_shear_layer_spreads_at_the_closures_rate(tmp_path: Path, alpha: float
     # The layer's contrast is what the viscosity acts on; friction alone keeps most of it.
     assert np.ptp(u) == pytest.approx(np.ptp(expected), rel=0.02)
     assert np.abs(u - expected).max() < 0.01 * expected.max()
+
+
+@requires_vulkan
+@pytest.mark.slow  # 2.4 s
+def test_repeat_runs_with_viscosity_are_bit_identical(tmp_path: Path) -> None:
+    first, second = (_profile(tmp_path, 1.0, name) for name in ("a", "b"))
+    assert first.tobytes() == second.tobytes()
+
+
+@requires_vulkan
+@pytest.mark.slow  # 6.1 s
+def test_a_strong_viscosity_stays_stable_from_the_first_step(tmp_path: Path) -> None:
+    """A run that starts moving: nu dt/dy^2 is far past 1/4 at the wave-speed bound alone."""
+    u = _profile(tmp_path, 60.0)
+    assert np.ptp(u) < 1e-3
+    assert u.mean() == pytest.approx(_start().mean(), rel=0.03)
