@@ -6,8 +6,11 @@ drift between geometry, workflow, Vulkan solver, and benchmarks.
 
 from __future__ import annotations
 
+import json
 import math
+import os
 import struct
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -297,3 +300,26 @@ def compute_eta_seconds(wall_elapsed: float, t_sim: float, t_offset: float, t_en
     if t_sim - t_offset <= SIMULATION_TIME_EPSILON:
         return float("inf")
     return (wall_elapsed / max(t_sim - t_offset, SIMULATION_TIME_EPSILON)) * max(t_end - t_sim, 0.0)
+
+
+# ── Device stall (docs/implementation/66-gpu-device-stall/) ───────────────────
+# A runner that wants to know of a stall without reading the log names a file here; the
+# solver writes it where it raises DeviceStalledError.
+DEVICE_STALL_ENV = "INUNDATION_DEVICE_STALL_FILE"
+
+
+class DeviceStalledError(RuntimeError):
+    """The device no longer runs submitted work: the run is lost, the code is not at fault."""
+
+
+def note_device_stall(message: str) -> None:
+    """Leave the stall marker in the file ``DEVICE_STALL_ENV`` names, if it names one."""
+    path = os.environ.get(DEVICE_STALL_ENV)
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as marker:
+            json.dump({"message": message, "unix_time": time.time(), "pid": os.getpid()}, marker)
+    except OSError:
+        # The marker is a courtesy to the runner; the error itself is raised either way.
+        return

@@ -216,10 +216,17 @@ class SimulationPhase:
     # None is calm air at the reference pressure.
     atmosphere: Atmosphere | None = None
     end_atmosphere: Atmosphere | None = None
+    # Lateral inflow into the drainage network for the phase [m^3/s], by the nodes file's
+    # node number, from outside the model (a pipe entering the area, say). Needs a
+    # network. It is not in volume_injected_m3; the network's volumes count it.
+    network_inflow_m3s: Mapping[int, float] = field(default_factory=dict[int, float])
 
     def __post_init__(self) -> None:
         if not np.isfinite(self.rain_m_per_s) or self.rain_m_per_s < 0.0:
             raise ValueError("rain_m_per_s must be finite and not negative")
+        for node, flow in self.network_inflow_m3s.items():
+            if not np.isfinite(flow) or flow < 0.0:
+                raise ValueError(f"network inflow into node {node} must be finite and not negative")
         if self.end_atmosphere is not None and self.atmosphere is None:
             raise ValueError("end_atmosphere needs an atmosphere to ramp from")
 
@@ -972,6 +979,8 @@ class SWEWorkflow:
         # The drainage network; empty until prepare() reads its files.
         self.network: NetworkTable = empty_network()
         self.network_report: NetworkReport | None = None
+        # True once a phase has set a network inflow the solver may still hold.
+        self._network_inflow_held = False
         # With route_roof_rain, the area [m^2] each cell rains over in solver order, and
         # the catchment it came from (file order); None when rain falls on every cell.
         self.rain_area: NDArray[np.float64] | None = None
@@ -1320,6 +1329,7 @@ class SWEWorkflow:
             cast("Any", solver).set_links(links)
         self.network = network
         self.network_report = network_report
+        self._network_inflow_held = False
         if network.n_conduits:
             cast("Any", solver).set_network(network)
         self.infiltration_rate = infiltration_rate
@@ -1346,6 +1356,30 @@ class SWEWorkflow:
         if self.config.compensated is not None and isinstance(solver, SWESolverGpuResidentBatch):
             solver.compensated = self.config.compensated
 
+    def _network_inflows(
+        self, phases: Sequence[SimulationPhase]
+    ) -> list[NDArray[np.float32]] | None:
+        """Each phase's network inflow per node in the network's order; None when no phase
+        sets one and the solver holds none."""
+        if not any(phase.network_inflow_m3s for phase in phases):
+            if not self._network_inflow_held:
+                return None
+        elif not self.network.n_conduits:
+            raise ValueError("a phase has a network inflow, but no network runs")
+        index = {int(node): k for k, node in enumerate(self.network.node)}
+        inflows: list[NDArray[np.float32]] = []
+        for phase_index, phase in enumerate(phases):
+            inflow = np.zeros(self.network.n_nodes, dtype=np.float32)
+            for node, flow in phase.network_inflow_m3s.items():
+                if node not in index:
+                    raise ValueError(
+                        f"phase {phase_index}: network inflow into node {node}, "
+                        "which the network does not have"
+                    )
+                inflow[index[node]] = flow
+            inflows.append(inflow)
+        return inflows
+
     def run(self, phases: Sequence[SimulationPhase]) -> WorkflowResult:
         """Execute one or more discharge phases and return simulation outputs."""
         if self.geom is None:
@@ -1358,6 +1392,7 @@ class SWEWorkflow:
 
         area = self.geom.area
         valid_cell = area > self.config.area_tol
+        network_inflows = self._network_inflows(phases)
 
         snapshots: list[NDArray[np.float32]] = []
         snap_times: list[float] = []
@@ -1377,6 +1412,12 @@ class SWEWorkflow:
 
             t_end = t_current + phase.duration_s
             src = _build_phase_source_rate(self.geom, phase, valid_cell, self.rain_area)
+            if network_inflows is not None:
+                inflow = network_inflows[phase_index]
+                # Only a run that sets an inflow, or follows one, touches the solver's.
+                if inflow.any() or self._network_inflow_held:
+                    cast("Any", self.solver).set_network_inflow(inflow)
+                    self._network_inflow_held = bool(inflow.any())
             if self._open_stretches:
                 self.solver.set_open_conditions(
                     *_build_phase_open_conditions(

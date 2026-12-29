@@ -25,7 +25,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCHES_DIR="${PATCHES_DIR:-${SCRIPT_DIR}/../vulkan/patches}"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 DEFAULT_VENV="${REPO_ROOT}/.venv"
 VENV="${1:-${DEFAULT_VENV}}"
 PYTHON="${VENV}/bin/python"
