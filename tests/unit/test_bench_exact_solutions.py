@@ -10,12 +10,14 @@ converge to them; and the gates must fail first order only on accuracy.
 from __future__ import annotations
 
 import importlib.metadata
+import json
 import math
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
+from inundation.bench import exact_solutions
 from inundation.bench.common import checks_summary, ritter_solution
 from inundation.bench.exact_reference import (
     ThackerRadial,
@@ -48,6 +50,8 @@ from inundation.bench.exact_solutions import (
 from inundation.tuning import GRAVITY_G
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from numpy.typing import NDArray
 
 G = GRAVITY_G
@@ -414,3 +418,22 @@ def test_the_explanations_belong_to_one_order_each() -> None:
     for run in ("toro5-muscl_heun", "dressler-fv1_heun"):
         assert by_id[f"{run}/order"]["passed"]
         assert by_id[f"{run}/order"]["explanation"] is None
+
+
+def test_a_case_whose_process_dies_fails_its_finished_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+
+    def dies(command: list[str], *, check: bool) -> None:
+        assert not check
+        commands.append(command)
+
+    monkeypatch.setattr("subprocess.run", dies)
+    argv = ["exact_solutions", "--cases", "toro1", "--schemes", "fv1_heun"]
+    monkeypatch.setattr("sys.argv", [*argv, "--output-dir", str(tmp_path)])
+    assert exact_solutions.main() == 1
+    assert len(commands) == 1
+    checks = json.loads((tmp_path / "summary.json").read_text(encoding="utf-8"))["checks"]
+    failed = [c["id"] for c in checks["checks"] if not c["passed"]]
+    assert failed == ["toro1-fv1_heun/health/finished"]

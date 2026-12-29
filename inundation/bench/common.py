@@ -2964,6 +2964,20 @@ def _checks_block(
     }
 
 
+def aborted_run_checks(name: str) -> list[CheckItem]:
+    """The one failing check of a run whose process ended without a summary."""
+    return [
+        check_true(
+            f"{name}/health/finished",
+            f"{name}: the run finished and wrote its results",
+            False,
+            basis="a run that aborts has no result",
+            run=name,
+            kind="health",
+        )
+    ]
+
+
 def checks_summary(benchmark: str, items: Sequence[CheckItem]) -> dict[str, Any]:
     """The verdict of a benchmark and its ``summary.json`` block, under "checks".
 

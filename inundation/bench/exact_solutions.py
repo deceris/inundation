@@ -35,6 +35,7 @@ import argparse
 import json
 import math
 import statistics
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -46,6 +47,7 @@ import numpy as np
 from inundation.bench.common import (
     CheckItem,
     Explanation,
+    aborted_run_checks,
     add_flux_argument,
     build_channel_mesh,
     check_limit,
@@ -713,6 +715,25 @@ def run_case(
     return evaluate(spec, scheme, runs, deterministic)
 
 
+def run_case_apart(name: str, scheme: str, args: argparse.Namespace) -> CaseResult | None:
+    """``run_case`` in its own process; None if it ends without a result.
+
+    On NVIDIA a process that creates more Vulkan instances than about a dozen runs'
+    worth aborts, and every grid of every case is one.
+    """
+    path = args.output_dir / f"{name}-{scheme}.json"
+    path.unlink(missing_ok=True)
+    command = [
+        *(sys.executable, "-m", "inundation.bench.exact_solutions", "--child", str(path)),
+        *("--cases", name, "--schemes", scheme, "--flux", args.flux, "--cfl", str(args.cfl)),
+        *("--repeats", str(args.repeats), "--warmup", str(args.warmup)),
+    ]
+    subprocess.run(command, check=False)  # noqa: S603 - fixed argv, no shell
+    if not path.exists():
+        return None
+    return CaseResult(**json.loads(path.read_text(encoding="utf-8")))
+
+
 def print_case(result: CaseResult) -> None:
     print(f"\n{result.case} / {result.scheme} ({result.description})")
     for nx, l1, steps in zip(result.nx, result.l1, result.steps, strict=True):
@@ -758,6 +779,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repeats", type=int, default=2, help=">=2 repeats the finest grid")
     parser.add_argument("--warmup", type=int, default=0, help="untimed run on the coarsest grid")
     parser.add_argument("--cfl", type=float, default=CFL_DEFAULT)
+    parser.add_argument("--child", type=Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--textbook", action="store_true", help="CPU textbook anchors only")
     return parser
 
@@ -773,17 +795,25 @@ def main() -> int:
         return textbook_table(cases)
     schemes = parse_schemes(args.schemes)
 
-    from inundation.workflow import (
-        _compile_solver_shaders,  # pyright: ignore[reportPrivateUsage]
-    )
+    if args.child is not None:
+        from inundation.workflow import (
+            _compile_solver_shaders,  # pyright: ignore[reportPrivateUsage]
+        )
 
-    spv = _compile_solver_shaders(args.flux)
+        spv = _compile_solver_shaders(args.flux)
+        result = run_case(case_spec(cases[0]), spv, schemes[0], args)
+        args.child.write_text(json.dumps(asdict(result)), encoding="utf-8")
+        return 0
+
+    args.output_dir.mkdir(parents=True, exist_ok=True)
     results: list[CaseResult] = []
     items: list[CheckItem] = []
     for name in cases:
-        spec = case_spec(name)
         for scheme in schemes:
-            result = run_case(spec, spv, scheme, args)
+            result = run_case_apart(name, scheme, args)
+            if result is None:
+                items += aborted_run_checks(f"{name}-{scheme}")
+                continue
             print_case(result)
             results.append(result)
             items += case_checks(result)
@@ -814,7 +844,6 @@ def main() -> int:
         "checks": checks,
         "skipped": SKIPPED,
     }
-    args.output_dir.mkdir(parents=True, exist_ok=True)
     path = args.output_dir / "summary.json"
     path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\n[summary] {path}")

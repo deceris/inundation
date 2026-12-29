@@ -109,10 +109,10 @@ import numpy as np
 from inundation.bench.common import (
     CheckItem,
     Explanation,
+    aborted_run_checks,
     add_flux_argument,
     add_scheme_argument,
     check_near,
-    check_true,
     checks_summary,
     context,
     format_checks,
@@ -1067,20 +1067,6 @@ def run_checks(
             )
         )
     return items
-
-
-def aborted_run_checks(name: str) -> list[CheckItem]:
-    """The one failing check of a test whose process ended without a summary."""
-    return [
-        check_true(
-            f"{name}/health/finished",
-            f"{name}: the run finished and wrote its results",
-            False,
-            basis="a run that aborts has no result",
-            run=name,
-            kind="health",
-        )
-    ]
 
 
 def _save_plots(assets: Assets, runs: Sequence[dict[str, Any]], out_dir: Path) -> None:
