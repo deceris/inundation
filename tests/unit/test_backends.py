@@ -54,6 +54,7 @@ def test_barrier_backend_refuses_what_it_does_not_record(
 def test_host_driven_backends_keep_a_lower_cfl() -> None:
     # They reuse one dt for cfl_interval steps; the resident backend recomputes
     # the bound every step, so only it may run at CFL_DEFAULT.
+    pytest.importorskip("kp")
     from inundation.vulkan.gpu_resident_batch import SWESolverGpuResidentBatch
     from inundation.vulkan.solver import SWESolver
 

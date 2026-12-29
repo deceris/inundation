@@ -1,0 +1,224 @@
+# Malpasset (1959): measured values and published model results, transcribed from the tables cited per row.
+# envelope = 1: the value enters the report-only band (bands.csv). Rule: a depth-averaged model with one uncalibrated
+# roughness (Manning 0.033 or Strickler 30); for the gauge arrival times Qiao's calibrated run is let in too, being the
+# only other published arrival at the gauges.
+point,kind,x_m,y_m,quantity,source,value,citation,envelope
+S6,gauge,4947.46,4289.71,peak_level_m,measured,84.2,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S6,gauge,4947.46,4289.71,arrival_s,measured,9,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S6,gauge,4947.46,4289.71,peak_level_m,pihm_hydro,86.48,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S6,gauge,4947.46,4289.71,peak_level_m,hervouet_petitjean_1999,81.98,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S6,gauge,4947.46,4289.71,peak_level_m,valiani_2002,88.35,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S6,gauge,4947.46,4289.71,peak_level_m,yoon_kang_2004,80.85,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S6,gauge,4947.46,4289.71,peak_level_m,telemac_hervouet_thesis,87.97,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S6,gauge,4947.46,4289.71,peak_level_m,qiao_2022_n0033,86.18,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S6,gauge,4947.46,4289.71,arrival_s,qiao_2022_n0033,8.5,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S6,gauge,4947.46,4289.71,peak_level_m,qiao_2022_calibrated,86.55,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S6,gauge,4947.46,4289.71,arrival_s,qiao_2022_calibrated,8.5,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,measured,49.1,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S7,gauge,5717.3,4407.61,arrival_s,measured,100,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S7,gauge,5717.3,4407.61,peak_level_m,pihm_hydro,53.0,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,hervouet_petitjean_1999,53.86,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,valiani_2002,54.44,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,yoon_kang_2004,55.8,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,telemac_hervouet_thesis,54.43,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S7,gauge,5717.3,4407.61,peak_level_m,qiao_2022_n0033,53.29,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S7,gauge,5717.3,4407.61,arrival_s,qiao_2022_n0033,90.35,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S7,gauge,5717.3,4407.61,peak_level_m,qiao_2022_calibrated,53.77,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S7,gauge,5717.3,4407.61,arrival_s,qiao_2022_calibrated,94.3,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,measured,54.0,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S8,gauge,6775.14,3869.23,arrival_s,measured,180,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S8,gauge,6775.14,3869.23,peak_level_m,pihm_hydro,53.58,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,hervouet_petitjean_1999,53.8,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,valiani_2002,53.26,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,yoon_kang_2004,53.54,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,telemac_hervouet_thesis,53.25,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S8,gauge,6775.14,3869.23,peak_level_m,qiao_2022_n0033,53.45,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S8,gauge,6775.14,3869.23,arrival_s,qiao_2022_n0033,191.61,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S8,gauge,6775.14,3869.23,peak_level_m,qiao_2022_calibrated,54.29,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S8,gauge,6775.14,3869.23,arrival_s,qiao_2022_calibrated,185.61,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,measured,40.2,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S9,gauge,7128.2,3162.0,arrival_s,measured,270,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S9,gauge,7128.2,3162.0,peak_level_m,pihm_hydro,48.87,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,hervouet_petitjean_1999,48.39,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,valiani_2002,47.93,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,yoon_kang_2004,48.68,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,telemac_hervouet_thesis,47.91,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S9,gauge,7128.2,3162.0,peak_level_m,qiao_2022_n0033,48.87,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S9,gauge,7128.2,3162.0,arrival_s,qiao_2022_n0033,275.61,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S9,gauge,7128.2,3162.0,peak_level_m,qiao_2022_calibrated,47.65,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S9,gauge,7128.2,3162.0,arrival_s,qiao_2022_calibrated,269.31,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,measured,34.9,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S10,gauge,8585.3,3443.08,arrival_s,measured,400,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S10,gauge,8585.3,3443.08,peak_level_m,pihm_hydro,36.99,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,hervouet_petitjean_1999,36.88,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,valiani_2002,36.52,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,yoon_kang_2004,37,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,telemac_hervouet_thesis,36.51,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S10,gauge,8585.3,3443.08,peak_level_m,qiao_2022_n0033,36.41,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S10,gauge,8585.3,3443.08,arrival_s,qiao_2022_n0033,438.42,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S10,gauge,8585.3,3443.08,peak_level_m,qiao_2022_calibrated,37.38,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S10,gauge,8585.3,3443.08,arrival_s,qiao_2022_calibrated,399.98,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,measured,27.4,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S11,gauge,9674.97,3085.89,arrival_s,measured,600,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S11,gauge,9674.97,3085.89,peak_level_m,pihm_hydro,25.01,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,hervouet_petitjean_1999,25.54,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,valiani_2002,25.38,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,yoon_kang_2004,25.7,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,telemac_hervouet_thesis,25.37,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S11,gauge,9674.97,3085.89,peak_level_m,qiao_2022_n0033,24.53,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S11,gauge,9674.97,3085.89,arrival_s,qiao_2022_n0033,611.52,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S11,gauge,9674.97,3085.89,peak_level_m,qiao_2022_calibrated,25.69,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S11,gauge,9674.97,3085.89,arrival_s,qiao_2022_calibrated,598.03,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,measured,21.5,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S12,gauge,10939.15,3044.78,arrival_s,measured,850,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S12,gauge,10939.15,3044.78,peak_level_m,pihm_hydro,18.75,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,hervouet_petitjean_1999,18.48,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,valiani_2002,19.14,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,yoon_kang_2004,19.23,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,telemac_hervouet_thesis,19.13,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S12,gauge,10939.15,3044.78,peak_level_m,qiao_2022_n0033,18.45,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S12,gauge,10939.15,3044.78,arrival_s,qiao_2022_n0033,851.47,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S12,gauge,10939.15,3044.78,peak_level_m,qiao_2022_calibrated,18.79,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S12,gauge,10939.15,3044.78,arrival_s,qiao_2022_calibrated,842.87,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,measured,16.1,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S13,gauge,11724.3,2810.41,arrival_s,measured,970,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S13,gauge,11724.3,2810.41,peak_level_m,pihm_hydro,16.64,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,hervouet_petitjean_1999,17.43,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,valiani_2002,17.66,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,yoon_kang_2004,17.12,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,telemac_hervouet_thesis,17.65,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S13,gauge,11724.3,2810.41,peak_level_m,qiao_2022_n0033,15.4,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S13,gauge,11724.3,2810.41,arrival_s,qiao_2022_n0033,992.98,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S13,gauge,11724.3,2810.41,peak_level_m,qiao_2022_calibrated,15.92,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S13,gauge,11724.3,2810.41,arrival_s,qiao_2022_calibrated,947.79,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,measured,12.9,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3 (LNH 1:400 model, from Hervouet's thesis)",0
+S14,gauge,12723.7,2485.08,arrival_s,measured,1130,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 1, p. 3",0
+S14,gauge,12723.7,2485.08,peak_level_m,pihm_hydro,12.79,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,hervouet_petitjean_1999,12.6,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,valiani_2002,12.76,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,yoon_kang_2004,12.86,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 4, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,telemac_hervouet_thesis,12.76,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S14,gauge,12723.7,2485.08,peak_level_m,qiao_2022_n0033,12.47,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S14,gauge,12723.7,2485.08,arrival_s,qiao_2022_n0033,1273.12,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+S14,gauge,12723.7,2485.08,peak_level_m,qiao_2022_calibrated,11.5,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",0
+S14,gauge,12723.7,2485.08,arrival_s,qiao_2022_calibrated,1139.99,"Qiao 2022, Water 14:2671, doi:10.3390/w14172671, Table 2, p. 16",1
+P1,police,4913.1,4244.0,peak_level_m,measured,79.15,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P1,police,4913.1,4244.0,peak_level_m,biscarini_2016_3d,81.65,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P1,police,4913.1,4244.0,peak_level_m,pihm_hydro,81.01,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P1,police,4913.1,4244.0,peak_level_m,valiani_2002,75.96,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P1,police,4913.1,4244.0,peak_level_m,yoon_kang_2004,75.13,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P2,police,5159.7,4369.6,peak_level_m,measured,87.2,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P2,police,5159.7,4369.6,peak_level_m,biscarini_2016_3d,87.57,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P2,police,5159.7,4369.6,peak_level_m,pihm_hydro,90.04,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P2,police,5159.7,4369.6,peak_level_m,valiani_2002,89.34,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P2,police,5159.7,4369.6,peak_level_m,yoon_kang_2004,87.38,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P3,police,5790.6,4177.7,peak_level_m,measured,54.9,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P3,police,5790.6,4177.7,peak_level_m,biscarini_2016_3d,53.91,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P3,police,5790.6,4177.7,peak_level_m,pihm_hydro,52.9,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P3,police,5790.6,4177.7,peak_level_m,valiani_2002,53.77,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P3,police,5790.6,4177.7,peak_level_m,yoon_kang_2004,55.09,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P4,police,5886.5,4503.9,peak_level_m,measured,64.7,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P4,police,5886.5,4503.9,peak_level_m,biscarini_2016_3d,63.85,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P4,police,5886.5,4503.9,peak_level_m,pihm_hydro,56.83,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P4,police,5886.5,4503.9,peak_level_m,valiani_2002,59.64,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P4,police,5886.5,4503.9,peak_level_m,yoon_kang_2004,57.41,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P5,police,6763.0,3429.6,peak_level_m,measured,51.1,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P5,police,6763.0,3429.6,peak_level_m,biscarini_2016_3d,47.21,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P5,police,6763.0,3429.6,peak_level_m,pihm_hydro,46.75,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P5,police,6763.0,3429.6,peak_level_m,valiani_2002,45.56,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P5,police,6763.0,3429.6,peak_level_m,yoon_kang_2004,47.11,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P6,police,6929.9,3591.8,peak_level_m,measured,43.75,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P6,police,6929.9,3591.8,peak_level_m,biscarini_2016_3d,45.08,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P6,police,6929.9,3591.8,peak_level_m,pihm_hydro,43.89,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P6,police,6929.9,3591.8,peak_level_m,valiani_2002,44.85,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P6,police,6929.9,3591.8,peak_level_m,yoon_kang_2004,45.74,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P7,police,7326.0,2948.7,peak_level_m,measured,44.35,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P7,police,7326.0,2948.7,peak_level_m,biscarini_2016_3d,44.0,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P7,police,7326.0,2948.7,peak_level_m,pihm_hydro,42.41,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P7,police,7326.0,2948.7,peak_level_m,valiani_2002,42.86,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P7,police,7326.0,2948.7,peak_level_m,yoon_kang_2004,40.47,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P8,police,7451.0,3232.1,peak_level_m,measured,38.6,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P8,police,7451.0,3232.1,peak_level_m,biscarini_2016_3d,37.8,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P8,police,7451.0,3232.1,peak_level_m,pihm_hydro,31.84,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P8,police,7451.0,3232.1,peak_level_m,valiani_2002,34.61,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P8,police,7451.0,3232.1,peak_level_m,yoon_kang_2004,32.58,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P9,police,8735.9,3264.6,peak_level_m,measured,31.9,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P9,police,8735.9,3264.6,peak_level_m,biscarini_2016_3d,31.57,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P9,police,8735.9,3264.6,peak_level_m,pihm_hydro,32.71,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P9,police,8735.9,3264.6,peak_level_m,valiani_2002,32.44,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P9,police,8735.9,3264.6,peak_level_m,yoon_kang_2004,33.16,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P10,police,8628.6,3604.6,peak_level_m,measured,40.75,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P10,police,8628.6,3604.6,peak_level_m,biscarini_2016_3d,37.21,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P10,police,8628.6,3604.6,peak_level_m,pihm_hydro,37.39,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P10,police,8628.6,3604.6,peak_level_m,valiani_2002,38.12,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P10,police,8628.6,3604.6,peak_level_m,yoon_kang_2004,38.29,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P11,police,9761.1,3480.3,peak_level_m,measured,24.15,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P11,police,9761.1,3480.3,peak_level_m,biscarini_2016_3d,23.3,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P11,police,9761.1,3480.3,peak_level_m,pihm_hydro,23.57,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P11,police,9761.1,3480.3,peak_level_m,valiani_2002,25.37,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P11,police,9761.1,3480.3,peak_level_m,yoon_kang_2004,25.16,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P12,police,9832.9,2414.7,peak_level_m,measured,24.9,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P12,police,9832.9,2414.7,peak_level_m,biscarini_2016_3d,26.0,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P12,police,9832.9,2414.7,peak_level_m,pihm_hydro,28.06,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P12,police,9832.9,2414.7,peak_level_m,valiani_2002,27.35,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P12,police,9832.9,2414.7,peak_level_m,yoon_kang_2004,25.96,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P13,police,10957.2,2651.9,peak_level_m,measured,17.25,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P13,police,10957.2,2651.9,peak_level_m,biscarini_2016_3d,16.9,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P13,police,10957.2,2651.9,peak_level_m,pihm_hydro,21.82,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P13,police,10957.2,2651.9,peak_level_m,valiani_2002,23.58,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P13,police,10957.2,2651.9,peak_level_m,yoon_kang_2004,24.41,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P14,police,11115.7,3800.7,peak_level_m,measured,20.7,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P14,police,11115.7,3800.7,peak_level_m,biscarini_2016_3d,21.2,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P14,police,11115.7,3800.7,peak_level_m,pihm_hydro,21.42,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P14,police,11115.7,3800.7,peak_level_m,valiani_2002,23.19,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P14,police,11115.7,3800.7,peak_level_m,yoon_kang_2004,20.58,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P15,police,11689.0,2592.3,peak_level_m,measured,18.6,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P15,police,11689.0,2592.3,peak_level_m,biscarini_2016_3d,18.67,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P15,police,11689.0,2592.3,peak_level_m,pihm_hydro,19.43,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P15,police,11689.0,2592.3,peak_level_m,valiani_2002,19.37,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P15,police,11689.0,2592.3,peak_level_m,yoon_kang_2004,19.08,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P16,police,11626.0,3406.8,peak_level_m,measured,17.25,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P16,police,11626.0,3406.8,peak_level_m,biscarini_2016_3d,19.0,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P16,police,11626.0,3406.8,peak_level_m,pihm_hydro,20.13,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P16,police,11626.0,3406.8,peak_level_m,valiani_2002,20.39,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P16,police,11626.0,3406.8,peak_level_m,yoon_kang_2004,17.04,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P17,police,12333.7,2269.7,peak_level_m,measured,14.0,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7 (Fréjus police survey; same values in Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16)",0
+P17,police,12333.7,2269.7,peak_level_m,biscarini_2016_3d,15.0,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 3, p. 7",0
+P17,police,12333.7,2269.7,peak_level_m,pihm_hydro,15.66,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P17,police,12333.7,2269.7,peak_level_m,valiani_2002,14.23,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+P17,police,12333.7,2269.7,peak_level_m,yoon_kang_2004,16.0,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 5, p. 16",1
+A,transformer,5550.0,4400.0,arrival_s,measured,100,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16 (shutdown times; same in Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7)",0
+B,transformer,11900.0,3250.0,arrival_s,measured,1240,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16 (shutdown times; same in Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7)",0
+C,transformer,13000.0,2700.0,arrival_s,measured,1420,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16 (shutdown times; same in Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7)",0
+B-A,transformer,,,interval_s,measured,1140,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16 (shutdown times; same in Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7)",0
+C-A,transformer,,,interval_s,measured,1320,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16 (shutdown times; same in Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7)",0
+A,transformer,5550.0,4400.0,arrival_s,pihm_hydro,98,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B,transformer,11900.0,3250.0,arrival_s,pihm_hydro,1226,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C,transformer,13000.0,2700.0,arrival_s,pihm_hydro,1402,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B-A,transformer,,,interval_s,pihm_hydro,1128,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C-A,transformer,,,interval_s,pihm_hydro,1304,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+A,transformer,5550.0,4400.0,arrival_s,hervouet_petitjean_1999,111,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B,transformer,11900.0,3250.0,arrival_s,hervouet_petitjean_1999,1287,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C,transformer,13000.0,2700.0,arrival_s,hervouet_petitjean_1999,1436,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B-A,transformer,,,interval_s,hervouet_petitjean_1999,1176,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C-A,transformer,,,interval_s,hervouet_petitjean_1999,1325,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+A,transformer,5550.0,4400.0,arrival_s,valiani_2002,98,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B,transformer,11900.0,3250.0,arrival_s,valiani_2002,1305,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C,transformer,13000.0,2700.0,arrival_s,valiani_2002,1401,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B-A,transformer,,,interval_s,valiani_2002,1207,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C-A,transformer,,,interval_s,valiani_2002,1303,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+A,transformer,5550.0,4400.0,arrival_s,yoon_kang_2004,103,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B,transformer,11900.0,3250.0,arrival_s,yoon_kang_2004,1273,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C,transformer,13000.0,2700.0,arrival_s,yoon_kang_2004,1432,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+B-A,transformer,,,interval_s,yoon_kang_2004,1170,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+C-A,transformer,,,interval_s,yoon_kang_2004,1329,"Li & Duffy 2011, WRR 47 W03508, doi:10.1029/2010WR009751, Table 3, p. 16",1
+A,transformer,5550.0,4400.0,arrival_s,basement_2021,103,"Vanzo et al. 2021, BASEMENT v3, arXiv:2102.12862, Table 5, p. 26",1
+B,transformer,11900.0,3250.0,arrival_s,basement_2021,1287,"Vanzo et al. 2021, BASEMENT v3, arXiv:2102.12862, Table 5, p. 26",1
+C,transformer,13000.0,2700.0,arrival_s,basement_2021,1435,"Vanzo et al. 2021, BASEMENT v3, arXiv:2102.12862, Table 5, p. 26",1
+B-A,transformer,,,interval_s,basement_2021,1184,"Vanzo et al. 2021, BASEMENT v3, arXiv:2102.12862, Table 5, p. 26",1
+C-A,transformer,,,interval_s,basement_2021,1332,"Vanzo et al. 2021, BASEMENT v3, arXiv:2102.12862, Table 5, p. 26",1
+A,transformer,5550.0,4400.0,arrival_s,biscarini_2016_3d,100,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7",0
+B,transformer,11900.0,3250.0,arrival_s,biscarini_2016_3d,1175,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7",0
+C,transformer,13000.0,2700.0,arrival_s,biscarini_2016_3d,1425,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7",0
+B-A,transformer,,,interval_s,biscarini_2016_3d,1075,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7",0
+C-A,transformer,,,interval_s,biscarini_2016_3d,1325,"Biscarini et al. 2016, Water 8:545, doi:10.3390/w8110545, Table 2, p. 7",0

@@ -1,0 +1,46 @@
+# Malpasset report-only bands, written by `python -m inundation.bench.malpasset --write-bands` from published.csv
+# before the first run (2026-12-23) and not adjusted after it. low/high: the envelope of the published models;
+# reference: the measurement. RMSE rows: 0 to the worst envelope model's RMSE.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+S6,peak_level_m,,,80.85,88.35,0,,0.01,84.2,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S7,peak_level_m,,,53,55.8,0,,0.01,49.1,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S8,peak_level_m,,,53.26,53.8,0,,0.01,54,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S9,peak_level_m,,,47.93,48.87,0,,0.01,40.2,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S10,peak_level_m,,,36.41,37,0,,0.01,34.9,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S11,peak_level_m,,,24.53,25.7,0,,0.01,27.4,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S12,peak_level_m,,,18.45,19.23,0,,0.01,21.5,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S13,peak_level_m,,,15.4,17.66,0,,0.01,16.1,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S14,peak_level_m,,,12.47,12.86,0,,0.01,12.9,measured,envelope of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004,published.csv
+S6,arrival_s,,,8.5,8.5,0,0.01,,9,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S7,arrival_s,,,90.35,94.3,0,0.01,,100,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S8,arrival_s,,,185.61,191.61,0,0.01,,180,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S9,arrival_s,,,269.31,275.61,0,0.01,,270,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S10,arrival_s,,,399.98,438.42,0,0.01,,400,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S11,arrival_s,,,598.03,611.52,0,0.01,,600,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S12,arrival_s,,,842.87,851.47,0,0.01,,850,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S13,arrival_s,,,947.79,992.98,0,0.01,,970,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+S14,arrival_s,,,1139.99,1273.12,0,0.01,,1130,measured,envelope of qiao_2022_calibrated qiao_2022_n0033,published.csv
+P1,peak_level_m,,,75.13,81.01,0,,0.01,79.15,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P2,peak_level_m,,,87.38,90.04,0,,0.01,87.2,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P3,peak_level_m,,,52.9,55.09,0,,0.01,54.9,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P4,peak_level_m,,,56.83,59.64,0,,0.01,64.7,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P5,peak_level_m,,,45.56,47.11,0,,0.01,51.1,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P6,peak_level_m,,,43.89,45.74,0,,0.01,43.75,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P7,peak_level_m,,,40.47,42.86,0,,0.01,44.35,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P8,peak_level_m,,,31.84,34.61,0,,0.01,38.6,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P9,peak_level_m,,,32.44,33.16,0,,0.01,31.9,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P10,peak_level_m,,,37.39,38.29,0,,0.01,40.75,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P11,peak_level_m,,,23.57,25.37,0,,0.01,24.15,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P12,peak_level_m,,,25.96,28.06,0,,0.01,24.9,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P13,peak_level_m,,,21.82,24.41,0,,0.01,17.25,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P14,peak_level_m,,,20.58,23.19,0,,0.01,20.7,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P15,peak_level_m,,,19.08,19.43,0,,0.01,18.6,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P16,peak_level_m,,,17.04,20.39,0,,0.01,17.25,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+P17,peak_level_m,,,14.23,16,0,,0.01,14,measured,envelope of pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+A,arrival_s,,,98,111,0,0.01,,100,measured,envelope of basement_2021 hervouet_petitjean_1999 pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+B,arrival_s,,,1226,1305,0,0.01,,1240,measured,envelope of basement_2021 hervouet_petitjean_1999 pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+C,arrival_s,,,1401,1436,0,0.01,,1420,measured,envelope of basement_2021 hervouet_petitjean_1999 pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+B-A,interval_s,,,1128,1207,0,,,1140,measured,envelope of basement_2021 hervouet_petitjean_1999 pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+C-A,interval_s,,,1303,1332,0,,,1320,measured,envelope of basement_2021 hervouet_petitjean_1999 pihm_hydro valiani_2002 yoon_kang_2004,published.csv
+S6-S14,peak_level_rmse_m,,,0,3.97,0,,,,,worst RMSE of hervouet_petitjean_1999 pihm_hydro qiao_2022_n0033 valiani_2002 yoon_kang_2004 in published.csv,
+P1-P17,peak_level_rmse_m,,,0,3.48,0,,,,,worst RMSE of pihm_hydro valiani_2002 yoon_kang_2004 in published.csv,

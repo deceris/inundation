@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import csv
+import datetime
 import hashlib
 import heapq
 import json
 import statistics
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
@@ -34,8 +37,7 @@ from ..workflow import (
 
 if TYPE_CHECKING:
     import argparse
-    from collections.abc import Mapping, Sequence
-    from pathlib import Path
+    from collections.abc import Callable, Mapping, Sequence
 
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
@@ -93,13 +95,23 @@ def add_flux_argument(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_schemes_argument(parser: argparse.ArgumentParser) -> None:
+    """``--schemes``: several schemes in one run of a harness that otherwise runs ``--scheme``."""
+    parser.add_argument(
+        "--schemes",
+        default=None,
+        help=f"CSV of {SCHEMES}, one run each, in place of --scheme (the second-order ones "
+        "need gpu_resident_batch)",
+    )
+
+
 def parse_schemes(text: str) -> list[str]:
-    """``--schemes``: a comma-separated list of SCHEMES, in order."""
+    """``--schemes``: a comma-separated list of SCHEMES, in its order, each once."""
     names = [name.strip() for name in text.split(",") if name.strip()]
     unknown = [name for name in names if name not in SCHEMES]
-    if unknown:
-        raise ValueError(f"unsupported scheme(s) {unknown}; use {SCHEMES}")
-    return names
+    if unknown or not names:
+        raise ValueError(f"unsupported scheme(s) {text!r}; use {SCHEMES}")
+    return list(dict.fromkeys(names))
 
 
 def second_order(schemes: Sequence[str]) -> str:
@@ -468,6 +480,212 @@ def resample_snapshots_uniform(
     return [snapshots[int(i)] for i in nearest], [float(t) for t in targets]
 
 
+# Animations are embedded in the report, so their size is capped: the longer side of the
+# image and the number of frames (thinned evenly over the given ones).
+GIF_MAX_SIDE_PX = 900
+GIF_MAX_FRAMES = 120
+_GIF_DPI = 100.0
+
+
+def thin_frames[T](
+    frames: Sequence[T], times: Sequence[float], limit: int = GIF_MAX_FRAMES
+) -> tuple[list[T], list[float]]:
+    """At most ``limit`` frames, evenly spaced over the given ones (first and last kept)."""
+    if len(frames) != len(times):
+        raise ValueError("need one time per frame")
+    if len(frames) <= limit:
+        return list(frames), [float(t) for t in times]
+    keep = np.unique(np.linspace(0, len(frames) - 1, limit).round().astype(np.int64))
+    return [frames[int(i)] for i in keep], [float(times[int(i)]) for i in keep]
+
+
+def gif_dpi(figsize: tuple[float, float]) -> float:
+    """The resolution that keeps the longer side of a figure within ``GIF_MAX_SIDE_PX``."""
+    return min(_GIF_DPI, GIF_MAX_SIDE_PX / max(figsize))
+
+
+def rasterise_cells(
+    polygons: Sequence[NDArray[np.floating[Any]]],
+    x_cols: NDArray[np.float64],
+    y_rows: NDArray[np.float64],
+) -> NDArray[np.int32]:
+    """The polygon each pixel belongs to, -1 where none: shape ``(len(y_rows), len(x_cols))``.
+
+    ``x_cols`` and ``y_rows`` are the evenly spaced coordinates of the pixel centres (rows
+    from the top, so ``y_rows`` usually falls). A pixel on a shared edge goes to the later
+    polygon. Done once per mesh; every frame is then a lookup through this array.
+    """
+    from PIL import Image, ImageDraw
+
+    width, height = int(x_cols.shape[0]), int(y_rows.shape[0])
+    sx = float(x_cols[1] - x_cols[0]) if width > 1 else 1.0
+    sy = float(y_rows[1] - y_rows[0]) if height > 1 else -1.0
+    image = Image.new("I", (width, height), -1)
+    draw = ImageDraw.Draw(image)
+    for index, polygon in enumerate(polygons):
+        xy = np.empty((polygon.shape[0], 2), np.float64)
+        xy[:, 0] = (polygon[:, 0] - x_cols[0]) / sx
+        xy[:, 1] = (polygon[:, 1] - y_rows[0]) / sy
+        draw.polygon(xy.ravel().tolist(), fill=index)
+    return np.asarray(image, dtype=np.int32)
+
+
+def _figure_rgb(fig: Any) -> NDArray[np.uint8]:
+    fig.canvas.draw()
+    return np.asarray(fig.canvas.buffer_rgba(), dtype=np.uint8)[..., :3].copy()
+
+
+def write_depth_gif(
+    fig: Any,
+    ax: Any,
+    element_of_pixel: Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.int32]],
+    depths: Sequence[NDArray[np.floating[Any]]],
+    titles: Sequence[str],
+    out_path: Path,
+    *,
+    vmax: float,
+    water_alpha: float = 1.0,
+    element_rgb: NDArray[np.uint8] | None = None,
+    decorate: Callable[[Any], None] | None = None,
+    cmap: Any | None = None,
+    dry_m: float | None = None,
+    fps: int = 12,
+) -> None:
+    """Write a depth animation whose frames are array lookups over a figure drawn once.
+
+    ``fig``/``ax`` hold everything that does not change (axes, labels, colour bars, and
+    any background drawn in the axes); matplotlib renders them once. ``element_of_pixel(
+    x, y)`` gives, for the pixel centres of the axes, the element (mesh cell, raster cell)
+    under each pixel or -1; it is called once. Each entry of ``depths`` is one depth per
+    element. A frame is the drawn figure with, inside the axes, ``element_rgb`` (one
+    colour per element, the terrain; None keeps what matplotlib drew) and over it the
+    water colour of every wet element, blended at ``water_alpha``. Dry is a depth not above
+    ``dry_m`` (by default 0.1 % of ``vmax``, at least 0.1 mm) or not finite. ``cmap`` is the
+    colour scale from 0 to ``vmax`` (by default ``water_colormap()``); the caller draws the
+    matching colour bar. ``decorate(ax)`` draws markers that
+    stay on top of the water. The title of each frame is written with Pillow in the
+    place and font of the axes title. All frames share one colour table.
+    """
+    from matplotlib import font_manager
+    from PIL import Image, ImageDraw, ImageFont
+
+    if len(depths) != len(titles) or not depths:
+        raise ValueError("need one title per frame and at least one frame")
+    xlim, ylim = ax.get_xlim(), ax.get_ylim()
+    title = ax.set_title("Xg")
+    fig.tight_layout()
+    fig.canvas.draw()
+    height = int(fig.canvas.get_width_height()[1])
+    title_box = title.get_window_extent()
+    title_xy = (0.5 * (title_box.x0 + title_box.x1), height - 0.5 * (title_box.y0 + title_box.y1))
+    font = ImageFont.truetype(
+        font_manager.findfont(title.get_fontproperties()),
+        max(round(float(title.get_fontsize()) * float(fig.dpi) / 72.0), 6),
+    )
+    title.set_text("")
+    base = _figure_rgb(fig)
+    marks: NDArray[np.bool_] | None = None
+    top = base
+    if decorate is not None:
+        decorate(ax)
+        ax.set_xlim(*xlim)
+        ax.set_ylim(*ylim)
+        top = _figure_rgb(fig)
+        marks = np.any(top != base, axis=2)
+
+    # The pixels strictly inside the axes frame, and the data coordinates of their centres.
+    box = ax.get_window_extent()
+    c0, c1 = int(np.ceil(box.x0)) + 1, int(np.floor(box.x1))
+    r0, r1 = int(np.ceil(height - box.y1)) + 1, int(np.floor(height - box.y0))
+    to_data = ax.transData.inverted()
+    cols = np.arange(c0, c1, dtype=np.float64) + 0.5
+    rows = np.arange(r0, r1, dtype=np.float64) + 0.5
+    x_cols = np.asarray(
+        to_data.transform(np.column_stack([cols, np.zeros_like(cols)])), np.float64
+    )[:, 0]
+    y_rows = np.asarray(
+        to_data.transform(np.column_stack([np.zeros_like(rows), height - rows])), np.float64
+    )[:, 1]
+    element = np.asarray(element_of_pixel(x_cols, y_rows), dtype=np.int64)
+    inside = element >= 0
+    flat = element[inside]
+
+    region = base[r0:r1, c0:c1].copy()
+    if element_rgb is not None:
+        region[inside] = element_rgb[flat]
+    base[r0:r1, c0:c1] = region
+    ground = region[inside].astype(np.float32)
+
+    scale_cmap = water_colormap() if cmap is None else cmap
+    lut = np.asarray(scale_cmap(np.linspace(0.0, 1.0, 256)), np.float64)[:, :3]
+    lut8 = np.round(lut * 255.0).astype(np.uint8)
+    dry = max(1e-4, 1e-3 * vmax) if dry_m is None else dry_m
+
+    def frame_rgb(k: int) -> NDArray[np.uint8]:
+        h = np.asarray(depths[k], dtype=np.float32).ravel()[flat]
+        wet = np.isfinite(h) & (h > dry)
+        level = np.clip(np.nan_to_num(h[wet]) * (255.0 / vmax), 0.0, 255.0).astype(np.uint8)
+        colours = lut8[level]
+        if water_alpha < 1.0:
+            mixed = water_alpha * colours + (1.0 - water_alpha) * ground[wet]
+            colours = np.round(mixed).astype(np.uint8)
+        pixels = region[inside]
+        pixels[wet] = colours
+        image = base.copy()
+        view = image[r0:r1, c0:c1]
+        view[inside] = pixels
+        if marks is not None:
+            image[marks] = top[marks]
+        return image
+
+    # One colour table for every frame: the drawn figure, the terrain, and the whole water
+    # scale (over mid-grey when it is blended), so no frame needs its own.
+    scale = np.repeat(lut8[None, :, :], max(base.shape[0] // 6, 1), axis=0)
+    if water_alpha < 1.0:
+        scale = np.round(water_alpha * scale + (1.0 - water_alpha) * 128.0).astype(np.uint8)
+    scale = np.resize(scale, (scale.shape[0], base.shape[1], 3))
+    sample = np.concatenate([top, base, frame_rgb(len(depths) - 1), scale], axis=0)
+    palette = Image.fromarray(sample).quantize(colors=256, method=Image.Quantize.MEDIANCUT)
+
+    images: list[Any] = []
+    for k, text in enumerate(titles):
+        image = Image.fromarray(frame_rgb(k))
+        ImageDraw.Draw(image).text(title_xy, text, fill=(0, 0, 0), font=font, anchor="mm")
+        images.append(image.quantize(palette=palette, dither=Image.Dither.NONE))
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    images[0].save(
+        out_path,
+        save_all=True,
+        append_images=images[1:],
+        duration=int(1000 / fps),
+        loop=0,
+        optimize=False,
+    )
+
+
+def grid_cells(
+    extent: tuple[float, float, float, float], nx: int, ny: int
+) -> Callable[[NDArray[np.float64], NDArray[np.float64]], NDArray[np.int32]]:
+    """``element_of_pixel`` of ``write_depth_gif`` for a regular grid.
+
+    The grid has ``ny`` rows (south first) of ``nx`` cells over ``extent`` (x0, x1, y0,
+    y1); the element is the row-major index, -1 outside the grid.
+    """
+    dx = (extent[1] - extent[0]) / nx
+    dy = (extent[3] - extent[2]) / ny
+
+    def cell(x: NDArray[np.float64], y: NDArray[np.float64]) -> NDArray[np.int32]:
+        col = np.floor((x - extent[0]) / dx).astype(np.int64)
+        row = np.floor((y - extent[2]) / dy).astype(np.int64)
+        outside = ((row < 0) | (row >= ny))[:, None] | ((col < 0) | (col >= nx))[None, :]
+        return np.where(outside, -1, row[:, None] * nx + col[None, :]).astype(np.int32)
+
+    return cell
+
+
+_TERRAIN_GREENS = ["#14532d", "#3f6212", "#65a30d", "#a3b18a", "#dcedc8"]
+
+
 def save_depth_gif(
     workflow: SWEWorkflow,
     snapshots: Sequence[NDArray[np.floating[Any]]],
@@ -478,14 +696,17 @@ def save_depth_gif(
     title_prefix: str = "",
     fps: int = 12,
 ) -> None:
-    """Save a top-down water-depth animation (gif). Requires matplotlib + pillow (viz extra)."""
+    """Save a top-down water-depth animation (gif). Requires matplotlib + pillow (viz extra).
+
+    The mesh is rasterised once (``rasterise_cells``); a frame is then a lookup of each
+    pixel's cell (``write_depth_gif``), not a redraw of the cells. At most
+    ``GIF_MAX_FRAMES`` frames are written.
+    """
     try:
         import matplotlib
 
         matplotlib.use("Agg")
-        import matplotlib.animation as manimation
         import matplotlib.pyplot as plt
-        from matplotlib.collections import PolyCollection
         from matplotlib.colors import LinearSegmentedColormap, Normalize
     except ModuleNotFoundError as exc:
         raise RuntimeError(
@@ -500,6 +721,7 @@ def save_depth_gif(
     ]
     if not frames:
         raise RuntimeError("gif run produced no usable snapshots")
+    depths, times = thin_frames([h for _, h in frames], [t for t, _ in frames])
 
     polygons, verts = _reordered_polygons(workflow)
     if workflow.geom is None:
@@ -507,71 +729,147 @@ def save_depth_gif(
     zb = np.asarray(workflow.geom.zb, np.float32)
 
     # Terrain background: green gradient by bed elevation (low -> high).
-    terrain_cmap = LinearSegmentedColormap.from_list(
-        "TerrainGreens",
-        ["#14532d", "#3f6212", "#65a30d", "#a3b18a", "#dcedc8"],
-    )
+    terrain_cmap: Any = LinearSegmentedColormap.from_list("TerrainGreens", _TERRAIN_GREENS)
     z_lo = float(zb.min())
     z_hi = float(zb.max())
     if z_hi - z_lo < 1e-6:  # flat bed -> uniform terrain color
         z_hi = z_lo + 1.0
     terrain_norm = Normalize(vmin=z_lo, vmax=z_hi)
-
-    # Water overlay: Blues, transparent where dry so the terrain shows through.
-    water_base: NDArray[np.floating[Any]] = cast(
-        "NDArray[np.floating[Any]]",
-        cast("Any", plt.cm.Blues)(np.linspace(0.28, 1.0, 256)),
-    )
-    water_cmap = LinearSegmentedColormap.from_list("BluesOffset", water_base)
-    water_norm = Normalize(vmin=0.0, vmax=vmax)
-    dry_thresh = max(1e-4, 1e-3 * vmax)
-
-    def _water_rgba(h: NDArray[np.floating[Any]]) -> NDArray[np.floating[Any]]:
-        rgba = np.asarray(cast("Any", water_cmap)(water_norm(h)), np.float64)
-        rgba[np.asarray(h) <= dry_thresh, 3] = 0.0
-        return rgba
+    terrain_rgb = np.round(
+        np.asarray(terrain_cmap(terrain_norm(zb)), np.float64)[:, :3] * 255.0
+    ).astype(np.uint8)
 
     _plt: Any = plt
-    _manim: Any = manimation
     fig: Any
     ax: Any
-    fig, ax = _plt.subplots(figsize=(6, 5))
-    terrain_pc: Any = PolyCollection(
-        polygons,
-        array=zb,
-        cmap=terrain_cmap,
-        edgecolors="face",
-        linewidths=0.0,
-        norm=terrain_norm,
-    )
-    ax.add_collection(terrain_pc)
-    pc: Any = PolyCollection(
-        polygons,
-        facecolors=_water_rgba(frames[0][1]),
-        edgecolors="face",
-        linewidths=0.0,
-    )
-    ax.add_collection(pc)
+    figsize = (6.0, 5.0)
+    fig, ax = _plt.subplots(figsize=figsize, dpi=gif_dpi(figsize))
     ax.set_xlim(verts[:, 0].min(), verts[:, 0].max())
     ax.set_ylim(verts[:, 1].min(), verts[:, 1].max())
     ax.set_aspect("equal")
     ax.set_xlabel("x [m]")
     ax.set_ylabel("y [m]")
-    water_sm: Any = _plt.cm.ScalarMappable(norm=water_norm, cmap=water_cmap)
-    water_sm.set_array(np.empty(0, np.float32))
-    fig.colorbar(terrain_pc, ax=ax, label="bed z [m]")
+    terrain_sm: Any = _plt.cm.ScalarMappable(norm=terrain_norm, cmap=terrain_cmap)
+    water_sm: Any = _plt.cm.ScalarMappable(
+        norm=Normalize(vmin=0.0, vmax=vmax), cmap=water_colormap()
+    )
+    fig.colorbar(terrain_sm, ax=ax, label="bed z [m]")
     fig.colorbar(water_sm, ax=ax, label="h [m]")
+    try:
+        write_depth_gif(
+            fig,
+            ax,
+            lambda x, y: rasterise_cells(polygons, x, y),
+            depths,
+            [f"{title_prefix}t={t:.2f}s" for t in times],
+            out_path,
+            vmax=vmax,
+            element_rgb=terrain_rgb,
+            fps=fps,
+        )
+    finally:
+        _plt.close(fig)
+    sys.stdout.write(f"[gif] top-down depth animation saved: {out_path} ({len(depths)} frames)\n")
+    sys.stdout.flush()
 
-    def _draw(frame: int) -> None:
-        t_snap, h = frames[frame]
-        pc.set_facecolors(_water_rgba(h))
-        ax.set_title(f"{title_prefix}t={t_snap:.2f}s")
 
-    anim: Any = _manim.FuncAnimation(fig, _draw, frames=len(frames), blit=False)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    anim.save(str(out_path), writer=_manim.PillowWriter(fps=fps))
-    _plt.close(fig)
-    sys.stdout.write(f"[gif] top-down depth animation saved: {out_path} ({len(frames)} frames)\n")
+def hillshade(
+    bed: NDArray[np.floating[Any]],
+    dx: float,
+    *,
+    azimuth_deg: float = 315.0,
+    altitude_deg: float = 45.0,
+) -> NDArray[np.float64]:
+    """Lambertian hillshade in [0, 1] of a row-major (south row first) bed raster; NaN stays NaN.
+
+    Light from ``azimuth_deg`` (clockwise from north) at ``altitude_deg`` above the horizon.
+    """
+    z = np.asarray(bed, dtype=np.float64)
+    filled = np.where(np.isfinite(z), z, np.nanmean(z))
+    dz_dy, dz_dx = np.gradient(filled, dx)
+    az = np.deg2rad(azimuth_deg)
+    alt = np.deg2rad(altitude_deg)
+    # Unit normal (-dz/dx, -dz/dy, 1) against the unit vector toward the light.
+    lx, ly, lz = np.sin(az) * np.cos(alt), np.cos(az) * np.cos(alt), np.sin(alt)
+    shade = (-dz_dx * lx - dz_dy * ly + lz) / np.sqrt(1.0 + dz_dx**2 + dz_dy**2)
+    return np.where(np.isfinite(z), np.clip(shade, 0.0, 1.0), np.nan)
+
+
+def water_colormap() -> Any:
+    """Blues without its near-white end, so shallow water shows over terrain."""
+    plt, _ = _plot_imports()
+    from matplotlib.colors import LinearSegmentedColormap
+
+    return LinearSegmentedColormap.from_list(
+        "BluesOffset", plt.get_cmap("Blues")(np.linspace(0.28, 1.0, 256))
+    )
+
+
+def save_raster_depth_gif(
+    frames: Sequence[NDArray[np.floating[Any]]],
+    frame_times: Sequence[float],
+    bed: NDArray[np.floating[Any]],
+    out_path: Path,
+    *,
+    extent: tuple[float, float, float, float],
+    vmax: float,
+    title_prefix: str = "",
+    contour_step_m: float | None = None,
+    decorate: Callable[[Any], None] | None = None,
+    figsize: tuple[float, float] = (12.0, 6.0),
+    fps: int = 12,
+) -> None:
+    """Depth over a hillshade for a regular grid (frames and bed are row-major rasters).
+
+    Dry cells (depth not above 0.1 % of ``vmax``, at least 0.1 mm) and NaN cells show the
+    terrain. ``contour_step_m`` adds bed contours; ``decorate(ax)`` draws markers once.
+    The title carries the time of each frame. The hillshade, contours, axes and markers
+    are drawn once; a frame is a lookup of each pixel's grid cell (``write_depth_gif``).
+    The longer side is at most ``GIF_MAX_SIDE_PX`` and at most ``GIF_MAX_FRAMES`` frames
+    are written. Requires matplotlib + pillow (viz extra).
+    """
+    plt, _ = _plot_imports()
+    from matplotlib.colors import Normalize
+
+    if len(frames) != len(frame_times) or not frames:
+        raise ValueError("need one time per frame and at least one frame")
+    shown, times = thin_frames(frames, frame_times)
+    z = np.asarray(bed, dtype=np.float64)
+    ny, nx = z.shape
+    dx = (extent[1] - extent[0]) / nx
+    fig, ax = plt.subplots(figsize=figsize, dpi=gif_dpi(figsize))
+    ax.imshow(hillshade(z, dx), origin="lower", extent=extent, cmap="gray", vmin=0.0, vmax=1.0)
+    if contour_step_m is not None and np.isfinite(z).any():
+        levels = np.arange(
+            np.ceil(np.nanmin(z) / contour_step_m) * contour_step_m, np.nanmax(z), contour_step_m
+        )
+        if levels.size:
+            ax.contour(z, levels=levels, origin="lower", extent=extent, colors="saddlebrown",
+                       linewidths=0.3, alpha=0.6)  # fmt: skip
+    water_sm = plt.cm.ScalarMappable(norm=Normalize(vmin=0.0, vmax=vmax), cmap=water_colormap())
+    fig.colorbar(water_sm, ax=ax, label="Depth [m]", shrink=0.8)
+    ax.set_xlim(extent[0], extent[1])
+    ax.set_ylim(extent[2], extent[3])
+    ax.set_aspect("equal")
+    ax.set_xlabel("x [m]")
+    ax.set_ylabel("y [m]")
+
+    try:
+        write_depth_gif(
+            fig,
+            ax,
+            grid_cells(extent, nx, ny),
+            shown,
+            [f"{title_prefix}t = {t:.0f} s" for t in times],
+            out_path,
+            vmax=vmax,
+            water_alpha=0.9,
+            decorate=decorate,
+            fps=fps,
+        )
+    finally:
+        plt.close(fig)
+    sys.stdout.write(f"[gif] raster depth animation saved: {out_path} ({len(shown)} frames)\n")
     sys.stdout.flush()
 
 
@@ -697,14 +995,18 @@ def speed_from_momentum(
     cells: NDArray[np.integer[Any]] | None = None,
     *,
     dry_floor: float = 1e-9,
+    wet_depth: float = 0.0,
 ) -> NDArray[np.float64] | None:
-    """Return speed [m/s], or None when momentum snapshots are unavailable."""
+    """Return speed [m/s], or None when momentum snapshots are unavailable.
+
+    Speed is 0 where the depth is below ``wet_depth``.
+    """
     if hu_snapshots is None or hv_snapshots is None:
         return None
     hu = np.asarray(hu_snapshots, dtype=np.float64)
     hv = np.asarray(hv_snapshots, dtype=np.float64)
     h = np.asarray(depth_snapshots, dtype=np.float64)
-    speed = np.hypot(hu, hv) / np.maximum(h, dry_floor)
+    speed = np.where(h >= wet_depth, np.hypot(hu, hv) / np.maximum(h, dry_floor), 0.0)
     return speed if cells is None else speed[:, np.asarray(cells, dtype=np.int64)]
 
 
@@ -930,14 +1232,21 @@ def build_channel_mesh(
 def write_mesh_parquet(
     out_path: Path,
     verts: NDArray[np.floating[Any]],
-    faces: NDArray[np.int32],
+    faces: NDArray[np.int32] | Sequence[NDArray[np.int64]],
     zb: NDArray[np.float32],
+    manning_n: NDArray[np.floating[Any]] | None = None,
+    ids: NDArray[np.integer[Any]] | None = None,
 ) -> None:
     """Write a polygon mesh + per-cell ``z_mean`` bed as a parquet mesh file.
 
+    ``faces`` is ``(N, degree)``, or one vertex index array per cell for cells of
+    different degrees.
+
     Produces the same WKB-geometry + ``z_mean`` layout ``load_mesh_file``
     reads back. Callers provide zeros for flat-bed cases or explicit terrain
-    elevations for terrain cases. Requires the ``mesh-parquet`` extra.
+    elevations for terrain cases. ``manning_n`` adds the per-cell roughness
+    column; ``ids`` the ``id`` column that culvert links name cells by. Requires the
+    ``mesh-parquet`` extra.
     """
     try:
         import pyarrow as pa
@@ -950,10 +1259,10 @@ def write_mesh_parquet(
             'Install with: uv pip install -e ".[mesh-parquet]"'
         ) from exc
 
-    if faces.ndim != 2:
+    if isinstance(faces, np.ndarray) and faces.ndim != 2:
         raise ValueError(f"faces must be (N, degree), got shape {faces.shape}")
-    if zb.shape[0] != faces.shape[0]:
-        raise ValueError(f"zb has {zb.shape[0]} rows, expected {faces.shape[0]}")
+    if zb.shape[0] != len(faces):
+        raise ValueError(f"zb has {zb.shape[0]} rows, expected {len(faces)}")
 
     # shapely + pyarrow inference is patchy under strict pyright (see the
     # executionEnvironments note in pyproject.toml) — go through Any aliases
@@ -962,12 +1271,19 @@ def write_mesh_parquet(
     _to_wkb: Any = cast("Any", shapely).to_wkb
     wkb_list: list[bytes] = [cast("bytes", _to_wkb(Polygon(verts[face]))) for face in faces]
     _pa: Any = pa
-    table: Any = _pa.table(
-        {
-            "geometry": _pa.array(wkb_list, type=_pa.binary()),
-            "z_mean": _pa.array(zb.astype(np.float64), type=_pa.float64()),
-        }
-    )
+    columns: dict[str, Any] = {
+        "geometry": _pa.array(wkb_list, type=_pa.binary()),
+        "z_mean": _pa.array(zb.astype(np.float64), type=_pa.float64()),
+    }
+    if manning_n is not None:
+        if manning_n.shape != (len(faces),):
+            raise ValueError(f"manning_n has shape {manning_n.shape}, expected ({len(faces)},)")
+        columns["manning_n"] = _pa.array(manning_n.astype(np.float64), type=_pa.float64())
+    if ids is not None:
+        if ids.shape != (len(faces),):
+            raise ValueError(f"ids has shape {ids.shape}, expected ({len(faces)},)")
+        columns["id"] = _pa.array(ids.astype(np.int64), type=_pa.int64())
+    table: Any = _pa.table(columns)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     _pq.write_table(table, out_path)
 
@@ -1001,6 +1317,84 @@ def ritter_solution(
     h[fan] = (2.0 * c0 - xi[fan]) ** 2 / (9.0 * g)
     u[fan] = 2.0 * (xi[fan] + c0) / 3.0
     return h, u
+
+
+# ── Ritter tip metrics (docs/implementation/59-ritter-front/results.md) ──────
+# Near the tip a first-order scheme's depth error is of order u dx / (9 g t), about 2 cm
+# at dx 2 m, so the position of any contour shallower than that is set by the error and
+# converges at half order at best. The tip volume beyond a deep contour, and the position
+# of a contour compared with the same contour of the exact solution, converge at the
+# scheme's order. Profiles are column means at cell centres ``x`` (ascending, uniform).
+
+
+def ritter_contour_x(depth: float, t: float, *, h_up: float, dam_x: float, g: float) -> float:
+    """Where the exact Ritter depth equals ``depth`` (0 < depth <= h_up) at time t."""
+    if not 0.0 < depth <= h_up:
+        raise ValueError(f"need 0 < depth <= h_up, got {depth}")
+    if t <= 0.0:
+        raise ValueError(f"t must be positive, got {t}")
+    return dam_x + (2.0 * float(np.sqrt(g * h_up)) - 3.0 * float(np.sqrt(g * depth))) * t
+
+
+def wet_front_x(x: NDArray[np.floating[Any]], h: NDArray[np.floating[Any]], depth: float) -> float:
+    """Linearly interpolated position where ``h`` falls through ``depth`` past its last wet cell.
+
+    NaN when no cell is deeper than ``depth``; the last centre when the last cell is wet.
+    """
+    xs = np.asarray(x, dtype=np.float64)
+    hs = np.asarray(h, dtype=np.float64)
+    wet = np.flatnonzero(hs > depth)
+    if not wet.size:
+        return float("nan")
+    k = int(wet[-1])
+    if k + 1 >= xs.size:
+        return float(xs[k])
+    return float(xs[k] + (hs[k] - depth) / (hs[k] - hs[k + 1]) * (xs[k + 1] - xs[k]))
+
+
+def ritter_contour_lag_rel(
+    x: NDArray[np.floating[Any]],
+    h: NDArray[np.floating[Any]],
+    t: float,
+    *,
+    depth: float,
+    h_up: float,
+    dam_x: float,
+    g: float,
+) -> float:
+    """How far the numerical ``depth`` contour lags the exact one, over the travel 2 c0 t.
+
+    Positive when the numerical contour is behind (upstream of) the exact one.
+    """
+    travel = 2.0 * float(np.sqrt(g * h_up)) * t
+    exact = ritter_contour_x(depth, t, h_up=h_up, dam_x=dam_x, g=g)
+    return (exact - wet_front_x(x, h, depth)) / travel
+
+
+def ritter_tip_volume_rel(
+    x: NDArray[np.floating[Any]],
+    h: NDArray[np.floating[Any]],
+    t: float,
+    *,
+    h_up: float,
+    dam_x: float,
+    g: float,
+    fraction: float = 0.1,
+) -> float:
+    """Water in the cells beyond the exact ``fraction * h_up`` contour, numerical against exact.
+
+    Signed relative difference of the two sums over the same cells (centre past the
+    contour), the exact depth taken at the cell centres; negative when the numerical tip
+    holds less water.
+    """
+    xs = np.asarray(x, dtype=np.float64)
+    hs = np.asarray(h, dtype=np.float64)
+    beyond = xs > ritter_contour_x(fraction * h_up, t, h_up=h_up, dam_x=dam_x, g=g)
+    h_exact, _ = ritter_solution(xs[beyond], t, h_up=h_up, dam_x=dam_x, g=g)
+    exact = float(h_exact.sum())
+    if exact <= 0.0:
+        raise ValueError("no exact water beyond the contour on this grid")
+    return (float(hs[beyond].sum()) - exact) / exact
 
 
 def stoker_middle_depth(h_up: float, h_down: float, g: float) -> float:
@@ -1560,6 +1954,11 @@ FIRST_ORDER = "first order"
 SECOND_ORDER = "second order"
 
 
+def order_suffix(scheme: str) -> str:
+    """``""`` for first order, so its labels and file names stay as they were; else ``-<scheme>``."""
+    return "" if scheme == "fv1_heun" else f"-{scheme}"
+
+
 def closer_to_target(first: float, second: float, target: float, *, tie: float) -> str:
     """Which of two results lies nearer ``target``; a difference under ``tie`` is a tie."""
     a, b = abs(first - target), abs(second - target)
@@ -1607,3 +2006,1062 @@ def comparison_verdict(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "second_order": second,
         "closer": word,
     }
+
+
+# ── Bands ────────────────────────────────────────────────────────────────────
+# A band is the range a published reference gives for one quantity at one point: the
+# spread of the packages on a report's figure, a measurement with its error, a value from
+# another code. A run's value is placed in each band (``band_placement``) and judged by
+# ``band_check``, or shown with its reason by ``band_context``.
+#
+# Band files are CSV with BAND_COLUMNS, one band per row, beside the test's dataset, with
+# a "#" comment header that names the document, figure and page, which packages or
+# measurements are in the band, and the commit or date the bands were fixed on.
+BAND_COLUMNS = (
+    "point",
+    "quantity",
+    "t_from_s",
+    "t_s",
+    "low",
+    "high",
+    "uncertainty",
+    "rise_m",
+    "wet_only",
+    "reference",
+    "reference_name",
+    "figure",
+    "page",
+)
+# Quantities taken from a time series at one point: (series, operation). The series are
+# passed to band_value by name; a band whose series is missing has no value.
+#   max: largest sample in the window; at: interpolated at t_s; last: last sample in the
+#   window; arrival: first time the series stands rise_m above its first sample;
+#   time_of_max: time of the largest sample; total: time integral over the window
+#   (trapezoids), e.g. a hydrograph's volume; mean: that integral divided by the
+#   window's span, e.g. a model's mean speed against a noisy measured series.
+SERIES_QUANTITIES: dict[str, tuple[str, str]] = {
+    "peak_level_m": ("level", "max"),
+    "level_m": ("level", "at"),
+    "final_level_m": ("level", "last"),
+    "peak_level_time_s": ("level", "time_of_max"),
+    "arrival_s": ("level", "arrival"),
+    "peak_depth_m": ("depth", "max"),
+    "depth_m": ("depth", "at"),
+    "peak_speed_ms": ("speed", "max"),
+    "speed_ms": ("speed", "at"),
+    "mean_speed_ms": ("speed", "mean"),
+    "mean_u_ms": ("u", "mean"),
+    "mean_v_ms": ("v", "mean"),
+    "discharge_m3s": ("discharge", "at"),
+    "peak_discharge_m3s": ("discharge", "max"),
+    "peak_discharge_time_s": ("discharge", "time_of_max"),
+    "volume_m3": ("discharge", "total"),
+}
+VERDICTS: tuple[str, ...] = ("inside", "below", "above", "no value")
+
+
+@dataclass(frozen=True)
+class Band:
+    """One band: where a reference puts one quantity at one point.
+
+    ``t_from_s`` and ``t_s`` bound the window a peak, last value or total is taken over
+    (NaN: the run's start or end); a level or depth is read at ``t_s``. ``rise_m`` is
+    used by arrivals only. ``wet_only`` is a depth: when set, a peak, last value or
+    total uses only samples at least that deep. ``reference`` is one value from a
+    single named source (``reference_name``), NaN when there is none. Quantities that
+    are not in SERIES_QUANTITIES (a cross-section maximum, an extent score) are
+    computed by the harness and passed to ``band_check`` or ``band_context``.
+    """
+
+    point: str
+    quantity: str
+    t_from_s: float
+    t_s: float
+    low: float
+    high: float
+    uncertainty: float
+    rise_m: float
+    wet_only: float
+    reference: float
+    reference_name: str
+    figure: str
+    page: str
+
+    @property
+    def widened(self) -> tuple[float, float]:
+        """The band widened on both sides by its uncertainty."""
+        return self.low - self.uncertainty, self.high + self.uncertainty
+
+    @property
+    def window(self) -> list[float | None]:
+        """[from, to] in seconds; None for the run's start or end."""
+        return [
+            None if not np.isfinite(self.t_from_s) else self.t_from_s,
+            None if not np.isfinite(self.t_s) else self.t_s,
+        ]
+
+
+def error_band(point: str, quantity: str, limit: float, source: str) -> Band:
+    """A band on an error metric: 0 to ``limit``, no window, no reference.
+
+    For report-only checks of a harness's own error measures (a hydrograph L1, a
+    relative peak error) against limits fixed in its plan rather than read from a
+    published figure; ``source`` names where the limit was written down.
+    """
+    nan = float("nan")
+    return Band(point, quantity, nan, nan, 0.0, limit, 0.0, nan, nan, nan, "", source, "")
+
+
+def regression_band(
+    point: str,
+    quantity: str,
+    documented: float,
+    half_width: float,
+    source: str,
+    *,
+    reference: float = float("nan"),
+    reference_name: str = "",
+) -> Band:
+    """A band on a harness's own documented value: ``documented`` ± ``half_width``.
+
+    For report-only regression checks of a metric that is not an accuracy measure (a
+    value that moves with a tolerance or a damping, not with resolution). ``source``
+    names where the documented value was measured; ``reference``, when given, is one
+    value from another code at the same setup.
+    """
+    if half_width < 0.0:
+        raise ValueError(f"half_width must be >= 0, got {half_width}")
+    if np.isfinite(reference) and not reference_name:
+        raise ValueError("a reference needs reference_name")
+    nan = float("nan")
+    return Band(
+        point,
+        quantity,
+        nan,
+        nan,
+        documented - half_width,
+        documented + half_width,
+        0.0,
+        nan,
+        nan,
+        reference,
+        reference_name,
+        source,
+        "",
+    )
+
+
+def _band_float(text: str | None) -> float:
+    return float(text) if text is not None and text.strip() else float("nan")
+
+
+def load_bands(path: Path) -> list[Band]:
+    """The bands of a band file: CSV with ``#`` comment lines, one band per row."""
+    lines = [line for line in path.read_text().splitlines() if not line.startswith("#")]
+    reader = csv.DictReader(lines)
+    if tuple(reader.fieldnames or ()) != BAND_COLUMNS:
+        raise ValueError(f"{path.name}: columns must be {', '.join(BAND_COLUMNS)}")
+    bands: list[Band] = []
+    for row in reader:
+        band = Band(
+            point=row["point"].strip(),
+            quantity=row["quantity"].strip(),
+            t_from_s=_band_float(row["t_from_s"]),
+            t_s=_band_float(row["t_s"]),
+            low=float(row["low"]),
+            high=float(row["high"]),
+            uncertainty=float(row["uncertainty"]),
+            rise_m=_band_float(row["rise_m"]),
+            wet_only=_band_float(row["wet_only"]),
+            reference=_band_float(row["reference"]),
+            reference_name=row["reference_name"].strip(),
+            figure=row["figure"].strip(),
+            page=row["page"].strip(),
+        )
+        where = f"{path.name}: {band.point} {band.quantity}"
+        if not band.low <= band.high or not band.uncertainty >= 0.0:
+            raise ValueError(f"{where}: needs low <= high and uncertainty >= 0")
+        if band.t_from_s > band.t_s:
+            raise ValueError(f"{where}: the window ends before it starts")
+        kind = SERIES_QUANTITIES.get(band.quantity, ("", ""))[1]
+        if kind == "arrival" and not np.isfinite(band.rise_m):
+            raise ValueError(f"{where}: an arrival needs rise_m")
+        if kind == "at" and not np.isfinite(band.t_s):
+            raise ValueError(f"{where}: a value at a time needs t_s")
+        if np.isfinite(band.reference) and not band.reference_name:
+            raise ValueError(f"{where}: a reference needs reference_name")
+        bands.append(band)
+    return bands
+
+
+def band_value(
+    band: Band,
+    times_s: NDArray[np.float64],
+    *,
+    level: NDArray[np.float64] | None = None,
+    depth: NDArray[np.float64] | None = None,
+    speed: NDArray[np.float64] | None = None,
+    discharge: NDArray[np.float64] | None = None,
+    u: NDArray[np.float64] | None = None,
+    v: NDArray[np.float64] | None = None,
+) -> float:
+    """The quantity of ``band`` from one point's series; NaN when they cannot give it.
+
+    ``u`` and ``v`` are the depth-averaged velocity components. ``wet_only`` needs
+    ``depth``. Raises for a quantity not in SERIES_QUANTITIES.
+    """
+    if band.quantity not in SERIES_QUANTITIES:
+        raise ValueError(f"{band.quantity} is not taken from a series")
+    name, op = SERIES_QUANTITIES[band.quantity]
+    series = {
+        "level": level,
+        "depth": depth,
+        "speed": speed,
+        "discharge": discharge,
+        "u": u,
+        "v": v,
+    }[name]
+    if series is None:
+        return float("nan")
+    if op == "at":
+        return float(np.interp(band.t_s, times_s, series))
+    if op == "arrival":
+        risen = np.flatnonzero(series >= series[0] + band.rise_m)
+        return float(times_s[risen[0]]) if risen.size else float("nan")
+    keep = np.ones(times_s.shape, dtype=np.bool_)
+    if np.isfinite(band.t_from_s):
+        keep &= times_s >= band.t_from_s - 1e-9
+    if np.isfinite(band.t_s):
+        keep &= times_s <= band.t_s + 1e-9
+    if np.isfinite(band.wet_only):
+        if depth is None:
+            return float("nan")
+        keep &= depth >= band.wet_only
+    if not keep.any():
+        return float("nan")
+    t, w = times_s[keep], series[keep]
+    if op == "max":
+        return float(w.max())
+    if op == "last":
+        return float(w[-1])
+    if op == "time_of_max":
+        return float(t[int(np.argmax(w))])
+    if op == "mean":
+        span = float(t[-1] - t[0])
+        if span <= 0.0:
+            return float(w.mean())
+        return float(np.sum(0.5 * (w[1:] + w[:-1]) * np.diff(t)) / span)
+    return float(np.sum(0.5 * (w[1:] + w[:-1]) * np.diff(t))) if t.size > 1 else 0.0
+
+
+def band_placement(band: Band, value: float, *, run: str = "") -> dict[str, Any]:
+    """Where ``value`` sits in ``band`` widened by its uncertainty. No verdict of its own.
+
+    ``verdict`` is inside, below, above or "no value"; ``off_by`` is how far outside the
+    widened band the value lies (0 inside); ``position`` is 0 at the band's low edge and
+    1 at its high edge (not widened). There is no "passed" key.
+    """
+    low, high = band.widened
+    finite = bool(np.isfinite(value))
+    if not finite:
+        verdict, off_by = "no value", None
+    elif value < low:
+        verdict, off_by = "below", low - value
+    elif value > high:
+        verdict, off_by = "above", value - high
+    else:
+        verdict, off_by = "inside", 0.0
+    span = band.high - band.low
+    has_reference = bool(np.isfinite(band.reference))
+    return {
+        "run": run,
+        "point": band.point,
+        "quantity": band.quantity,
+        "window": band.window,
+        "value": value if finite else None,
+        "low": band.low,
+        "high": band.high,
+        "uncertainty": band.uncertainty,
+        "verdict": verdict,
+        "position": (value - band.low) / span if span > 0.0 and finite else None,
+        "off_by": off_by,
+        "reference": band.reference if has_reference else None,
+        "reference_name": band.reference_name if has_reference else None,
+        "minus_reference": value - band.reference if has_reference and finite else None,
+        "source": f"{band.figure}, {band.page}",
+    }
+
+
+def band_counts(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """How many rows lie inside, below and above their bands, and how many have no value."""
+    counts = dict.fromkeys(VERDICTS, 0)
+    for row in rows:
+        counts[str(row["verdict"])] += 1
+    return counts
+
+
+def band_comparison(
+    first: Sequence[Mapping[str, Any]], second: Sequence[Mapping[str, Any]], label: str = ""
+) -> list[dict[str, Any]]:
+    """First order against second order on every band both runs have a value for."""
+
+    def key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+        return (row["point"], row["quantity"], tuple(row["window"]))
+
+    by_key = {key(row): row for row in second}
+    rows: list[dict[str, Any]] = []
+    for a in first:
+        b = by_key.get(key(a))
+        if b is None or a["value"] is None or b["value"] is None:
+            continue
+        low, high = a["low"] - a["uncertainty"], a["high"] + a["uncertainty"]
+        start, end = a["window"]
+        when = "" if end is None else f" at {end:g} s" if start is None else f" {start:g}-{end:g} s"
+        rows.append(
+            comparison_row(
+                f"{label}{a['point']}, {a['quantity']}{when}",
+                f"{a['low']:g} to {a['high']:g} ± {a['uncertainty']:g} ({a['source']})",
+                a["value"],
+                b["value"],
+                closer_to_range(a["value"], b["value"], low, high),
+            )
+        )
+    return rows
+
+
+def run_band_comparison(
+    rows: Sequence[Mapping[str, Any]], first_run: str, second_run: str, label: str = ""
+) -> list[dict[str, Any]]:
+    """``band_comparison`` of two runs' rows plus its verdict; empty unless both ran."""
+    first = [row for row in rows if row["run"] == first_run]
+    second = [row for row in rows if row["run"] == second_run]
+    if not first or not second:
+        return []
+    compared = band_comparison(first, second, label)
+    return [*compared, comparison_verdict(compared)] if compared else []
+
+
+def format_band_rows(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One printable line per row: value, band, verdict and the reference."""
+    lines: list[str] = []
+    for row in rows:
+        start, end = row["window"]
+        when = "" if end is None else f" @{end:g}s" if start is None else f" {start:g}-{end:g}s"
+        value = "no value" if row["value"] is None else f"{row['value']:.3f}"
+        ref = "" if row["reference"] is None else f"  {row['reference_name']} {row['reference']:g}"
+        lines.append(
+            f"  {row['run']:<12} {row['point']:>4} {row['quantity'] + when:<26} {value:>10}  "
+            f"[{row['low']:g}, {row['high']:g}] ±{row['uncertainty']:g}  {row['verdict']}{ref}"
+        )
+    return lines
+
+
+# ── Checks, context comparisons and explanations ─────────────────────────────
+# The rule (docs/implementation/72-checks-and-explanations/plan.md):
+#
+# - Every comparison with a reference (an exact solution, other packages' range, a
+#   laboratory or field measurement) is a Check: it passes or fails, and a failed check
+#   fails the benchmark. So do the health checks of every run.
+# - A failed check can carry a written Explanation, given where the harness declares the
+#   check (``explained=``). It still fails, and the harness still exits 1; the report
+#   gives a benchmark whose failures are all explained, unchanged and of a known cause
+#   the verdict KNOWN FAILURES instead of FAIL. The summary separates
+#   failed-and-explained-and-unchanged, failed-and-explained-but-moved and
+#   failed-without-explanation, and flags an explanation on a check that passes as stale.
+# - A comparison is left without a verdict only as a Context, which needs the written
+#   reason the reference cannot judge the solver. There is no third kind: checks_summary
+#   takes Check, Context and NotChecked and nothing else.
+# - A limit comes from the reference and its basis is written beside it; a Check without
+#   a basis cannot be made.
+#
+# A harness builds its items with the functions below, writes checks_summary() under
+# "checks" in summary.json and exits 0 only when that block's "passed" is true.
+
+CHECKS_VERSION = 1
+CHECK_KINDS = ("reference", "health")
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# A failed check has moved when its value differs from the one its explanation was
+# written for by more than the explanation's own tolerance or, without one, this share
+# of that value.
+MOVED_RTOL = 0.01
+NO_VALUE = "no value"
+# States of a check in the summary block.
+STATE_PASSED = "passed"
+STATE_EXPLAINED = "explained"
+STATE_MOVED = "moved"
+STATE_UNEXPLAINED = "unexplained"
+
+CheckValue = float | bool | None
+
+
+def _number(value: float | None) -> float | None:
+    """A finite float, or None: NaN and infinity are "no value" in summary.json."""
+    if value is None:
+        return None
+    number = float(value)
+    return number if np.isfinite(number) else None
+
+
+def _in_range(value: CheckValue, low: float | None, high: float | None) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return (low is None or value >= low) and (high is None or value <= high)
+
+
+def _check_id(item_id: str, run: str) -> None:
+    if not item_id or any(c.isspace() for c in item_id):
+        raise ValueError(f"an id must be non-empty and without spaces, got {item_id!r}")
+    if run and not item_id.startswith(f"{run}/"):
+        raise ValueError(f"the id {item_id!r} must start with its run, {run + '/'!r}")
+
+
+@dataclass(frozen=True)
+class Explanation:
+    """Why a check fails, written by a person where the check is declared.
+
+    The check still fails; the explanation is shown beside it. ``what`` says what is
+    wrong, ``why`` gives the cause as far as it is recorded (or plainly "cause not
+    investigated"), ``documented_in`` is a path in the repository where it is written
+    up (an ``#anchor`` may follow), ``value_when_written`` is the check's value on
+    ``written_on`` (ISO date). ``tolerance`` is how far the value may differ, either way,
+    before the failure counts as moved; None means ``MOVED_RTOL`` of the value.
+    ``cause_known`` is False when ``why`` does not establish the cause (not investigated,
+    or candidates that cannot be told apart): such a failure keeps its benchmark at FAIL.
+
+    Every field is checked when the explanation is made, the path included, so a wrong
+    one stops the harness and the unit test that builds its checks.
+    """
+
+    what: str
+    why: str
+    documented_in: str
+    value_when_written: CheckValue
+    written_on: str
+    tolerance: float | None = None
+    cause_known: bool = True
+
+    def __post_init__(self) -> None:
+        for name in ("what", "why", "documented_in"):
+            if not str(getattr(self, name)).strip():
+                raise ValueError(f"an explanation needs a non-empty {name}")
+        path = self.documented_in.split("#", 1)[0]
+        if Path(path).is_absolute() or not (REPO_ROOT / path).exists():
+            raise ValueError(
+                f"documented_in must be a path in the repository that exists, got {path!r}"
+            )
+        try:
+            datetime.date.fromisoformat(self.written_on)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"written_on must be a date like 2026-12-28: {exc}") from exc
+        value = self.value_when_written
+        if value is not None and not isinstance(value, bool) and not np.isfinite(value):
+            raise ValueError("value_when_written must be finite, or None for no value")
+        if self.tolerance is not None and not self.tolerance >= 0.0:
+            raise ValueError("tolerance must be 0 or more")
+
+    def at(self, value_when_written: CheckValue, tolerance: float | None = None) -> Explanation:
+        """The same explanation for another check of the same cause, with its own value."""
+        return replace(
+            self,
+            value_when_written=value_when_written,
+            tolerance=self.tolerance if tolerance is None else tolerance,
+        )
+
+    def moved(self, value: CheckValue) -> bool:
+        """Whether ``value`` has left the one this explanation was written for."""
+        written = self.value_when_written
+        if isinstance(value, bool) or isinstance(written, bool) or value is None or written is None:
+            return value is not written and value != written
+        tolerance = MOVED_RTOL * abs(written) if self.tolerance is None else self.tolerance
+        return abs(value - written) > tolerance
+
+
+@dataclass(frozen=True)
+class Check:
+    """One quantity against its limit: passes or fails, and reaches the verdict.
+
+    Make one with ``check_range``, ``check_limit``, ``check_near``, ``check_true`` or
+    ``band_check``; they compute ``passed``. ``id`` is stable across runs and unique in
+    the benchmark, and starts with ``run`` when the check belongs to one run of several
+    (``"dx20-K30/A/arrival_s"``). ``low`` and ``high`` are the limits applied (None:
+    open); ``basis`` says where they come from and is mandatory. A value that is not
+    finite is stored as None and fails. ``kind`` is ``reference`` (a comparison with a
+    reference) or ``health`` (finite, no negative depth, volume balance, repeats).
+    ``explained`` is the written explanation of a failure; it never changes ``passed``.
+    """
+
+    id: str
+    quantity: str
+    value: CheckValue
+    low: float | None
+    high: float | None
+    basis: str
+    passed: bool
+    run: str = ""
+    kind: str = "reference"
+    unit: str = ""
+    reference: float | None = None
+    reference_name: str = ""
+    explained: Explanation | None = None
+    band: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _check_id(self.id, self.run)
+        if not self.basis.strip():
+            raise ValueError(f"{self.id}: a check needs the basis of its limit")
+        if self.kind not in CHECK_KINDS:
+            raise ValueError(f"{self.id}: kind must be one of {CHECK_KINDS}")
+        if not isinstance(self.value, bool) and self.low is None and self.high is None:
+            raise ValueError(f"{self.id}: a check needs a limit")
+        if self.passed != _in_range(self.value, self.low, self.high):
+            raise ValueError(f"{self.id}: passed does not follow from the value and its limits")
+
+    @property
+    def state(self) -> str:
+        if self.passed:
+            return STATE_PASSED
+        if self.explained is None:
+            return STATE_UNEXPLAINED
+        return STATE_MOVED if self.explained.moved(self.value) else STATE_EXPLAINED
+
+    def to_row(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "run": self.run,
+            "kind": self.kind,
+            "quantity": self.quantity,
+            "value": self.value,
+            "low": self.low,
+            "high": self.high,
+            "unit": self.unit,
+            "reference": self.reference,
+            "reference_name": self.reference_name,
+            "basis": self.basis,
+            "passed": self.passed,
+            "state": self.state,
+            "explanation": None if self.explained is None else asdict(self.explained),
+            # An explanation on a check that passes no longer matches anything.
+            "stale_explanation": self.passed and self.explained is not None,
+            "band": None if self.band is None else dict(self.band),
+        }
+
+
+@dataclass(frozen=True)
+class Context:
+    """A comparison shown without a verdict, with the reason it cannot have one.
+
+    ``reason`` says why the reference cannot judge the solver here (the measured rise is
+    below the survey's accuracy, the published models all miss the point) and is
+    mandatory: a comparison without a verdict and without a reason cannot be written.
+    """
+
+    id: str
+    quantity: str
+    value: float | None
+    reason: str
+    run: str = ""
+    low: float | None = None
+    high: float | None = None
+    unit: str = ""
+    reference: float | None = None
+    reference_name: str = ""
+    band: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        _check_id(self.id, self.run)
+        if not self.reason.strip():
+            raise ValueError(
+                f"{self.id}: a comparison without a verdict needs the reason the reference "
+                "cannot judge the solver; without one it is a check"
+            )
+
+    def to_row(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "run": self.run,
+            "quantity": self.quantity,
+            "value": self.value,
+            "low": self.low,
+            "high": self.high,
+            "unit": self.unit,
+            "reference": self.reference,
+            "reference_name": self.reference_name,
+            "reason": self.reason,
+            "band": None if self.band is None else dict(self.band),
+        }
+
+
+@dataclass(frozen=True)
+class NotChecked:
+    """A health check this run could not make, with why: repeats after a single run."""
+
+    id: str
+    quantity: str
+    reason: str
+    run: str = ""
+
+    def __post_init__(self) -> None:
+        _check_id(self.id, self.run)
+        if not self.reason.strip():
+            raise ValueError(f"{self.id}: say why it was not checked")
+
+    def to_row(self) -> dict[str, Any]:
+        return {"id": self.id, "run": self.run, "quantity": self.quantity, "reason": self.reason}
+
+
+CheckItem = Check | Context | NotChecked
+
+
+def check_range(
+    check_id: str,
+    quantity: str,
+    value: float,
+    low: float | None,
+    high: float | None,
+    *,
+    basis: str,
+    run: str = "",
+    unit: str = "",
+    reference: float | None = None,
+    reference_name: str = "",
+    kind: str = "reference",
+    explained: Explanation | None = None,
+) -> Check:
+    """``low <= value <= high``; one of the two may be None. Not finite fails."""
+    number = _number(value)
+    return Check(
+        check_id,
+        quantity,
+        number,
+        low,
+        high,
+        basis,
+        _in_range(number, low, high),
+        run=run,
+        kind=kind,
+        unit=unit,
+        reference=_number(reference),
+        reference_name=reference_name,
+        explained=explained,
+    )
+
+
+def check_limit(
+    check_id: str,
+    quantity: str,
+    value: float,
+    limit: float,
+    *,
+    basis: str,
+    run: str = "",
+    unit: str = "",
+    kind: str = "reference",
+    explained: Explanation | None = None,
+) -> Check:
+    """``value <= limit``: an error measure against the largest error allowed."""
+    return check_range(
+        check_id,
+        quantity,
+        value,
+        None,
+        limit,
+        basis=basis,
+        run=run,
+        unit=unit,
+        kind=kind,
+        explained=explained,
+    )
+
+
+def check_near(
+    check_id: str,
+    quantity: str,
+    value: float,
+    reference: float,
+    tolerance: float,
+    *,
+    basis: str,
+    reference_name: str,
+    run: str = "",
+    unit: str = "",
+    explained: Explanation | None = None,
+) -> Check:
+    """``|value - reference| <= tolerance``: a result against a measured or exact value."""
+    if not tolerance >= 0.0:
+        raise ValueError(f"{check_id}: the tolerance must be 0 or more")
+    return check_range(
+        check_id,
+        quantity,
+        value,
+        reference - tolerance,
+        reference + tolerance,
+        basis=basis,
+        run=run,
+        unit=unit,
+        reference=reference,
+        reference_name=reference_name,
+        explained=explained,
+    )
+
+
+def check_true(
+    check_id: str,
+    quantity: str,
+    ok: bool,
+    *,
+    basis: str,
+    run: str = "",
+    kind: str = "reference",
+    explained: Explanation | None = None,
+) -> Check:
+    """A yes-or-no check: every depth finite, repeat runs identical, a point stayed dry."""
+    return Check(
+        check_id, quantity, bool(ok), None, None, basis, bool(ok), run=run, kind=kind,
+        explained=explained,
+    )  # fmt: skip
+
+
+def _band_id(band: Band, run: str) -> str:
+    start, end = band.window
+    window = "" if end is None else f"@{end:g}s" if start is None else f"@{start:g}-{end:g}s"
+    parts = [run, band.point.replace(" ", "_"), band.quantity + window]
+    return "/".join(p for p in parts if p)
+
+
+def band_check(
+    band: Band,
+    value: float,
+    *,
+    run: str = "",
+    check_id: str | None = None,
+    basis: str = "",
+    explained: Explanation | None = None,
+) -> Check:
+    """``value`` against ``band`` widened by its uncertainty, as a check.
+
+    The id defaults to ``run/point/quantity`` with the band's window; the basis to the
+    band's figure and page plus its uncertainty. ``band`` on the check is the row of
+    ``band_placement`` plus ``passed``, for ``band_rows``.
+    """
+    row = band_placement(band, value, run=run)
+    low, high = band.widened
+    source = ", ".join(s for s in (band.figure, band.page) if s)
+    widened = f"; widened by its uncertainty of {band.uncertainty:g}" if band.uncertainty else ""
+    has_reference = bool(np.isfinite(band.reference))
+    check = check_range(
+        check_id or _band_id(band, run),
+        f"{band.point} {band.quantity}".strip(),
+        value,
+        low,
+        high,
+        basis=basis or (source + widened if source else ""),
+        run=run,
+        reference=band.reference if has_reference else None,
+        reference_name=band.reference_name if has_reference else "",
+        explained=explained,
+    )
+    return replace(check, band=row | {"passed": check.passed})
+
+
+def context(
+    context_id: str,
+    quantity: str,
+    value: float,
+    *,
+    reason: str,
+    run: str = "",
+    low: float | None = None,
+    high: float | None = None,
+    unit: str = "",
+    reference: float | None = None,
+    reference_name: str = "",
+) -> Context:
+    """A comparison shown as context; ``reason`` is why the reference cannot judge it."""
+    return Context(
+        context_id,
+        quantity,
+        _number(value),
+        reason,
+        run=run,
+        low=low,
+        high=high,
+        unit=unit,
+        reference=_number(reference),
+        reference_name=reference_name,
+    )
+
+
+def band_context(
+    band: Band, value: float, *, reason: str, run: str = "", context_id: str | None = None
+) -> Context:
+    """``value`` placed in ``band`` without a verdict; ``reason`` is mandatory."""
+    low, high = band.widened
+    has_reference = bool(np.isfinite(band.reference))
+    return Context(
+        context_id or _band_id(band, run),
+        f"{band.point} {band.quantity}".strip(),
+        _number(value),
+        reason,
+        run=run,
+        low=low,
+        high=high,
+        reference=band.reference if has_reference else None,
+        reference_name=band.reference_name if has_reference else "",
+        band=band_placement(band, value, run=run),
+    )
+
+
+def band_rows(items: Sequence[CheckItem]) -> list[dict[str, Any]]:
+    """The band rows of the items made from a band, for the band tables and comparisons."""
+    return [dict(i.band) for i in items if not isinstance(i, NotChecked) and i.band is not None]
+
+
+HEALTH_PARTS = ("finite", "min_depth_m", "volume_balance", "repeats")
+
+
+def health_checks(
+    run: str,
+    *,
+    finite: bool,
+    min_depth_m: float,
+    repeats: int,
+    repeats_identical: bool | None,
+    volume_error: float | None,
+    volume_limit: float | None = None,
+    volume_basis: str = "",
+    volume_unit: str = "",
+    volume_not_checked: str = "",
+    min_depth_tol: float = 0.0,
+    explained: Mapping[str, Explanation] | None = None,
+) -> list[CheckItem]:
+    """The health checks of one run; every run of every benchmark carries them.
+
+    - ``<run>/health/finite``: every final depth finite;
+    - ``<run>/health/min_depth_m``: no depth below ``-min_depth_tol`` (0 unless the
+      harness documents a round-off);
+    - ``<run>/health/volume_balance``: ``|volume_error| <= volume_limit``, with the basis
+      of that limit. A harness that cannot compute a balance passes ``volume_error=None``
+      and says why in ``volume_not_checked``;
+    - ``<run>/health/repeats``: repeat runs identical, only when ``repeats`` is 2 or
+      more. With one run the row says "not checked": one result is always identical to
+      itself.
+
+    ``explained`` maps a part (``HEALTH_PARTS``) to the explanation of its failure.
+    """
+    explained = explained or {}
+    unknown = set(explained) - set(HEALTH_PARTS)
+    if unknown:
+        raise ValueError(f"explained: {sorted(unknown)} are not among {HEALTH_PARTS}")
+    prefix = f"{run}/health" if run else "health"
+    items: list[CheckItem] = [
+        check_true(
+            f"{prefix}/finite",
+            "every final depth is a finite number",
+            finite,
+            basis="a result that is not finite is no result",
+            run=run,
+            kind="health",
+            explained=explained.get("finite"),
+        ),
+        check_range(
+            f"{prefix}/min_depth_m",
+            "smallest final depth",
+            min_depth_m,
+            -min_depth_tol,
+            None,
+            basis="water depth is not negative"
+            + (f"; round-off of {min_depth_tol:g} m is allowed" if min_depth_tol else ""),
+            run=run,
+            unit="m",
+            kind="health",
+            explained=explained.get("min_depth_m"),
+        ),
+    ]
+    if volume_error is None:
+        if not volume_not_checked.strip():
+            raise ValueError(f"{prefix}: give the volume error, or why it is not checked")
+        items.append(
+            NotChecked(f"{prefix}/volume_balance", "volume balance", volume_not_checked, run)
+        )
+    else:
+        if volume_limit is None or not volume_limit >= 0.0:
+            raise ValueError(f"{prefix}: the volume balance needs a limit of 0 or more")
+        items.append(
+            check_range(
+                f"{prefix}/volume_balance",
+                "volume balance error",
+                volume_error,
+                -volume_limit,
+                volume_limit,
+                basis=volume_basis,
+                run=run,
+                unit=volume_unit,
+                kind="health",
+                explained=explained.get("volume_balance"),
+            )
+        )
+    if repeats < MIN_REPEATS_FOR_DETERMINISM:
+        items.append(
+            NotChecked(
+                f"{prefix}/repeats",
+                "repeat runs identical",
+                f"{repeats} run was made; identical repeats need two or more",
+                run,
+            )
+        )
+    else:
+        if repeats_identical is None:
+            raise ValueError(f"{prefix}: {repeats} runs were made, say whether they were identical")
+        items.append(
+            check_true(
+                f"{prefix}/repeats",
+                f"{repeats} repeat runs identical",
+                repeats_identical,
+                basis="the solver is deterministic: the same run gives the same bits",
+                run=run,
+                kind="health",
+                explained=explained.get("repeats"),
+            )
+        )
+    return items
+
+
+def _checks_block(
+    benchmark: str,
+    checks: Sequence[Mapping[str, Any]],
+    contexts: Sequence[Mapping[str, Any]],
+    not_checked: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    if not checks:
+        raise ValueError(f"{benchmark}: no check was made, so the benchmark could not fail")
+    ids = [str(row["id"]) for row in (*checks, *contexts, *not_checked)]
+    doubled = sorted({i for i in ids if ids.count(i) > 1})
+    if doubled:
+        raise ValueError(f"{benchmark}: ids used more than once: {doubled}")
+    states = [row["state"] for row in checks]
+    counts = {
+        "checks": len(checks),
+        "passed": states.count(STATE_PASSED),
+        "failed": len(checks) - states.count(STATE_PASSED),
+        "explained": states.count(STATE_EXPLAINED),
+        "moved": states.count(STATE_MOVED),
+        "unexplained": states.count(STATE_UNEXPLAINED),
+        "stale": sum(1 for row in checks if row["stale_explanation"]),
+        "context": len(contexts),
+        "not_checked": len(not_checked),
+    }
+    return {
+        "version": CHECKS_VERSION,
+        "benchmark": benchmark,
+        "passed": counts["failed"] == 0,
+        "counts": counts,
+        "checks": [dict(row) for row in checks],
+        "context": [dict(row) for row in contexts],
+        "not_checked": [dict(row) for row in not_checked],
+        "moved_rtol": MOVED_RTOL,
+    }
+
+
+def checks_summary(benchmark: str, items: Sequence[CheckItem]) -> dict[str, Any]:
+    """The verdict of a benchmark and its ``summary.json`` block, under "checks".
+
+    ``passed`` is true only when every check passed; an explanation never changes it.
+    Each check row gets a ``state``: ``passed``, or for a failed one ``explained`` (an
+    explanation is attached and the value is the one it was written for), ``moved``
+    (explained, but the value differs by more than the tolerance, in either direction)
+    or ``unexplained``. A check that passes with an explanation attached is flagged
+    ``stale_explanation``. Raises for anything that is not a Check, Context or
+    NotChecked, for a repeated id, and when there is no check at all.
+    """
+    checks = [i for i in items if isinstance(i, Check)]
+    contexts = [i for i in items if isinstance(i, Context)]
+    not_checked = [i for i in items if isinstance(i, NotChecked)]
+    if len(checks) + len(contexts) + len(not_checked) != len(items):
+        raise TypeError(
+            "checks_summary takes Check, Context and NotChecked only: a comparison is a "
+            "check, or context with its reason"
+        )
+    return _checks_block(
+        benchmark,
+        [c.to_row() for c in checks],
+        [c.to_row() for c in contexts],
+        [n.to_row() for n in not_checked],
+    )
+
+
+def merge_check_blocks(benchmark: str, blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """One block from the blocks of a harness that runs its cases in separate processes."""
+    return _checks_block(
+        benchmark,
+        [row for block in blocks for row in block["checks"]],
+        [row for block in blocks for row in block["context"]],
+        [row for block in blocks for row in block["not_checked"]],
+    )
+
+
+def checks_line(counts: Mapping[str, int]) -> str:
+    """One line of counts: passed, and the failed ones by state."""
+    line = f"checks: {counts['passed']} of {counts['checks']} passed"
+    if counts["failed"]:
+        line += (
+            f"; {counts['failed']} failed: {counts['explained']} explained and unchanged, "
+            f"{counts['moved']} explained but moved, {counts['unexplained']} without explanation"
+        )
+    if counts["stale"]:
+        line += f"; {counts['stale']} stale explanation(s)"
+    return line + f"; {counts['context']} context, {counts['not_checked']} not checked"
+
+
+def format_limit(row: Mapping[str, Any]) -> str:
+    """A check row's limits as text: a range, one bound, or yes for a yes-or-no check."""
+    low, high, unit = row.get("low"), row.get("high"), row.get("unit") or ""
+    suffix = f" {unit}" if unit else ""
+    if low is None and high is None:
+        return "yes"
+    if low is None:
+        return f"at most {high:.6g}{suffix}"
+    if high is None:
+        return f"at least {low:.6g}{suffix}"
+    return f"{low:.6g} to {high:.6g}{suffix}"
+
+
+def format_value(value: object, unit: str = "") -> str:
+    if value is None:
+        return NO_VALUE
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    text = f"{value:.6g}" if isinstance(value, float) else str(value)
+    return f"{text} {unit}" if unit else text
+
+
+STATE_WORDS = {
+    STATE_EXPLAINED: "explained, unchanged",
+    STATE_MOVED: "explained, but moved",
+    STATE_UNEXPLAINED: "no explanation",
+}
+
+
+def format_checks(block: Mapping[str, Any]) -> list[str]:
+    """Printable lines: each failed check with its state, stale explanations, the counts."""
+    lines: list[str] = []
+    for row in block["checks"]:
+        unit = row.get("unit") or ""
+        explanation = row.get("explanation")
+        if row["stale_explanation"]:
+            lines.append(f"  STALE explanation on {row['id']}: the check passes now")
+        if row["passed"]:
+            continue
+        lines.append(
+            f"  FAILED ({STATE_WORDS[row['state']]}) {row['id']}: "
+            f"{format_value(row['value'], unit)}, limit {format_limit(row)}"
+        )
+        if explanation is not None:
+            was = format_value(explanation["value_when_written"], unit)
+            lines.append(
+                f"      {explanation['what']} [{explanation['documented_in']}; was {was} on "
+                f"{explanation['written_on']}]"
+            )
+    lines.append(checks_line(block["counts"]))
+    return lines

@@ -421,6 +421,7 @@ def test_the_networks_volume_closes_through_floods() -> None:
     assert abs(gap) < 1e-11 * run.inflow
 
 
+@pytest.mark.slow  # 2.5 s
 def test_a_draining_node_never_goes_below_empty() -> None:
     table = chain()
     state = initial_state(table, np.array([0.3, 0.3, 0.3, 0.0]))
@@ -449,6 +450,7 @@ def test_negative_lateral_inflow_is_refused() -> None:
         network_step(table, initial_state(table), 1.0, np.array([-1.0, 0.0, 0.0, 0.0]))
 
 
+@pytest.mark.slow  # 7.6 s
 def test_flow_does_not_depend_on_how_a_conduit_was_drawn() -> None:
     table = chain()
     turned = replace(
@@ -561,6 +563,7 @@ def test_a_still_lake_over_the_manholes_stays_still(side: float) -> None:
         np.testing.assert_allclose(street.depth[:2], [1.0, 2.0], atol=1e-9)
 
 
+@pytest.mark.slow  # 12.4 s
 def test_empty_nodes_under_a_lake_fill_to_its_level_and_come_to_rest() -> None:
     table = _drowned()
     street = _street([1.0, 2.0, 0.0], 100.0)
@@ -575,6 +578,7 @@ def test_empty_nodes_under_a_lake_fill_to_its_level_and_come_to_rest() -> None:
     assert abs(state.flow[0]) < 0.02
 
 
+@pytest.mark.slow  # 5.7 s
 def test_water_never_runs_from_a_lower_street_to_a_higher_one() -> None:
     table = _drowned()
     street = _street([0.1, 2.0, 0.0], 100.0)

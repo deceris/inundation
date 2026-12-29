@@ -15,7 +15,7 @@ mesh reveals mesh-imprint/anisotropy bugs a channel-aligned shock cannot.
 No closed form exists. The reference is a fine-grid 1D axisymmetric
 finite-volume solve (`bench/common.solve_radial_dambreak`, HLL + SSP-RK2,
 r-weighted so the `r = 0` face flux vanishes). The coarse 2D solver's depth is
-radially binned onto the same radii and gated against it.
+radially binned onto the same radii and compared with it.
 
 ## Setup
 
@@ -32,21 +32,40 @@ radially binned onto the same radii and gated against it.
 | Reference            | 2000 cells                      | axisymmetric FV resolution |
 | Sectors              | 12                              | angular bins for isotropy  |
 
-## Gates
+## Checks
 
-| Gate                    | Threshold | Notes                                      |
-| ----------------------- | --------- | ------------------------------------------ |
-| `GATE_L1_REL`           | 0.10      | relative L1 depth error vs reference       |
-| `GATE_FRONT_REL`        | 0.05      | bore-front radius error                    |
-| `GATE_ISOTROPY`         | 0.08      | front-radius spread across angular sectors |
-| `GATE_VOLUME_DRIFT_REL` | 1e-5      | volume conservation (zero source)          |
-| `GATE_DETERMINISM_REL`  | 1e-5      | run-to-run reproducibility                 |
+Every comparison is a check that passes or fails, or context with a written
+reason ([effort 72](../../../docs/implementation/72-checks-and-explanations/plan.md)).
+`case_checks` builds the list from a run's numbers; `summary.json` carries it
+under `checks`, and the exit code is 0 only when every check passed.
 
-The isotropy gate is the core 2D directional-correctness check: on a Cartesian
+| Check                         | Limit  | Basis                                                        |
+| ----------------------------- | ------ | ------------------------------------------------------------ |
+| `<run>/l1_rel`                | ≤ 0.10 | effort 14's plan; first order lands at 3 to 8 % (Toro)       |
+| `<run>/front_rel_err`         | ≤ 0.05 | effort 14's plan: 5 % of the reference front radius          |
+| `<run>/isotropy_spread`       | ≤ 0.08 | effort 14's plan; the exact spread is 0                      |
+| `<run>/health/finite`         | yes    | a result that is not finite is no result                     |
+| `<run>/health/min_depth_m`    | ≥ 0    | water depth is not negative                                  |
+| `<run>/health/volume_balance` | ≤ 1e-5 | closed domain, no source                                     |
+| `<run>/health/repeats`        | ≤ 1e-5 | largest difference between repeats over the peak depth       |
+
+A run is `circular-<scheme>`, with the backend appended when it is not the
+default. With one run the repeats row says "not checked". The L2 norm is
+context: a second norm of the profile the L1 check judges, without a limit of
+its own. The reference is this repository's own 1D radial solver, not an
+independent code.
+
+The isotropy check is the core 2D directional-correctness check: on a Cartesian
 grid the circular front is slightly faster along the axes than the diagonals
-(4-fold grid imprint). Determinism is tolerance-based, not bit-exact (see the
-`atomicAdd` note in [dambreak.md](dambreak.md)); a healthy run reproduces to
-~1e-6 relative.
+(4-fold grid imprint). Each sector's front is where its radial depth profile
+(bins one cell wide) falls through `1.2 h_out`, interpolated between bin
+centres (`sector_front_radii`). Until effort 72 it was the centre of the last
+wet bin of two cells (0.4 m on a front at 8.6 m), so the spread moved in steps
+of 4.7 %, read exactly 0 and could not see one sector a whole bin off. The 8 %
+limit was fixed for that reading and no reference gives a tighter one. The
+default `gpu_resident_batch` repeats bit-identically; the repeats check is a
+tolerance so that the atomic fallback can also be scored (see the determinism
+note in [dambreak.md](dambreak.md)).
 
 ## Backends
 
@@ -68,7 +87,7 @@ just benchmark-radial-dambreak --repeats 3 --warmup 1 --gif --gif-2d
 just benchmark-radial-dambreak --backends gpu_resident_batch,fixed_dt_batch_barrier
 ```
 
-`--repeats >= 2` enables the determinism check; `--warmup` runs are excluded
+`--repeats >= 2` enables the repeats check; `--warmup` runs are excluded
 from timing. Both animations come from a single _untimed_ extra run, so perf
 numbers stay clean.
 
@@ -91,6 +110,7 @@ Written under `.tmp/radial-dambreak-bench/`:
 
 ## Measured result (MoltenVK, `gpu_resident_batch`)
 
-PASS — L1 = 0.051, L2 = 0.089, front_rel = 0.017, isotropy = 0.000,
-vol_drift = 3.8e-8. See
+PASS — L1 = 0.051, L2 = 0.089, front_rel = 0.017, vol_drift = 3.8e-8. The
+isotropy of 0.000 recorded there is the binned reading's; the interpolated
+reading has not been run yet. See
 [results.md](../../../docs/implementation/14-radial-dambreak/results.md).

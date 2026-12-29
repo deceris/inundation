@@ -1,0 +1,32 @@
+# EA Test 8A, envelope of the packages as read from Figures 4.42 (levels) and 4.43 (speeds)
+# of Neelz and Pender (2013), Environment Agency report SC120002, printed pp. 101-103, with the
+# package values of App. A pp. 135-137 as read in docs/implementation/55-benchmark-survey/rd51.md
+# and the report's text, pp. 105-106 (ea-sc120002.md). All packages that ran 8A are in the band.
+# reference: HEC-RAS 5.0.4 full momentum at 2 m (reference_name), read from RD-51 Figs 162-167.
+# Where the report gives no package band, low = high = the HEC-RAS value and only
+# minus_reference is meant; at points 2 and 4 the band is HEC-RAS +- 0.04 m, the spread the
+# report states for the peak levels there.
+# Windows in seconds: rain 0-1200, source 1200-7200; final_level_m is the output at 5 h. A peak
+# level counts only outputs with at least 0.01 m of water (wet_only).
+# uncertainty 0: the bands are the survey's readings, used as they stand.
+# Bands fixed on 2026-12-22 in docs/implementation/58-ea-test8/plan.md (commit 34a25e2),
+# before the first run.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+P1,peak_level_m,0,1200,27.60,27.67,0,,0.01,27.62,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P1,p. 101
+P1,peak_level_m,1200,7200,27.64,27.78,0,,0.01,27.655,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P1,p. 101
+P1,final_level_m,,,27.52,27.58,0,,,,,Fig 4.42 P1,p. 101
+P2,peak_level_m,0,1200,28.683,28.763,0,,0.01,28.723,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 163 +- 0.04 m,RD-51
+P2,peak_level_m,1200,7200,28.71,28.82,0,,0.01,28.806,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P2,p. 101
+P2,final_level_m,,,28.53,28.59,0,,,28.55,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P2,p. 101
+P2,peak_speed_ms,0,1200,0.45,0.82,0,,,0.56,HEC-RAS 5.0.4 (RD-51),Fig 4.43 P2,p. 103
+P2,peak_speed_ms,1200,7200,0.60,1.00,0,,,0.85,HEC-RAS 5.0.4 (RD-51),Fig 4.43 P2,p. 103
+P3,final_level_m,,,24.34,24.42,0,,,24.39,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P3,p. 102
+P4,peak_level_m,0,1200,24.50,24.58,0,,0.01,24.54,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 165 +- 0.04 m,RD-51
+P4,peak_level_m,1200,7200,24.545,24.625,0,,0.01,24.585,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 165 +- 0.04 m,RD-51
+P4,final_level_m,,,24.395,24.395,0,,,24.395,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 165,RD-51
+P5,peak_level_m,0,1200,24.306,24.306,0,,0.01,24.306,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 166,RD-51
+P5,final_level_m,,,24.39,24.39,0,,,24.39,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 166,RD-51
+P6,peak_level_m,0,1200,27.02,27.02,0,,0.01,27.02,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 167,RD-51
+P6,peak_level_m,1200,7200,27.056,27.056,0,,0.01,27.056,HEC-RAS 5.0.4 (RD-51),RD-51 Fig 167,RD-51
+P6,final_level_m,,,26.87,27.03,0,,,26.947,HEC-RAS 5.0.4 (RD-51),Fig 4.42 P6,p. 102
+P6,peak_speed_ms,,,0.5,2.0,0,,,1.10,HEC-RAS 5.0.4 (RD-51),Fig 4.43 P6,p. 103

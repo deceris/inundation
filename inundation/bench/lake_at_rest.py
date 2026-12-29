@@ -1,4 +1,4 @@
-"""Lake-at-rest (C-property) port-parity benchmark. See LAKE_AT_REST_TEST.md."""
+"""Lake-at-rest (C-property) port-parity benchmark. See lake_at_rest.md."""
 
 from __future__ import annotations
 
@@ -94,7 +94,8 @@ def build_case(
 
     flat_bed=True builds zb=0 everywhere: a true trivial-rest control case,
     used to isolate whether divergence is a bed-slope/well-balance issue or
-    a kernel defect independent of bathymetry (see LAKE_AT_REST_BASELINE_RESULTS.md).
+    a kernel defect independent of bathymetry (see
+    docs/implementation/00-lake-at-rest/results.md).
     """
     xs = np.linspace(0.0, 1.0, NX + 1)
     ys = np.linspace(0.0, 1.0, NY + 1)

@@ -46,7 +46,11 @@ HIGH_M = 9.0
 # near the boundary lags the stage by centimetres only.
 RISE_S = 600.0
 Backend = Literal["baseline", "gpu_resident_batch"]
-BACKENDS = pytest.mark.parametrize("backend", ["gpu_resident_batch", "baseline"])
+# The baseline takes 5.4 to 9.5 s in each of the three tests below, the resident solver
+# under 2 s.
+BACKENDS = pytest.mark.parametrize(
+    "backend", ["gpu_resident_batch", pytest.param("baseline", marks=pytest.mark.slow)]
+)
 
 
 def _bed(x: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -173,6 +177,7 @@ def _steepest(workflow: SWEWorkflow, result: WorkflowResult) -> float:
     return max(slopes)
 
 
+@pytest.mark.slow  # 2.6 s
 def test_a_ramp_comes_in_smoother_than_steps(tmp_path: Path) -> None:
     steps = 4
     step_s = RISE_S / steps
@@ -190,6 +195,7 @@ def test_a_ramp_comes_in_smoother_than_steps(tmp_path: Path) -> None:
     assert ramped_slope < 0.5 * stepped_slope
 
 
+@pytest.mark.slow  # 6.9 s
 def test_both_backends_agree_on_a_ramp(tmp_path: Path) -> None:
     phases = [SimulationPhase(RISE_S, [], {"up": Wall(), "down": Stage(LOW_M, HIGH_M)})]
     resident = _workflow(tmp_path, "gpu_resident_batch").run(phases)
@@ -197,6 +203,7 @@ def test_both_backends_agree_on_a_ramp(tmp_path: Path) -> None:
     np.testing.assert_allclose(resident.h_final, baseline.h_final, atol=5e-3)
 
 
+@pytest.mark.slow  # 2.4 s
 def test_hancock_reads_the_ramp_at_mid_step(tmp_path: Path) -> None:
     def one_step(stage: Stage) -> WorkflowResult:
         workflow = _workflow(tmp_path, "gpu_resident_batch", "muscl_hancock")

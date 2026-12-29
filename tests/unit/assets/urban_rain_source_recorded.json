@@ -1,0 +1,207 @@
+{
+ "source": "validation run of 2026-12-28 (commit 8853aab, M1 Max, standard depth, one run per order): the run row of each order and its value for every row of Test8Aenvelope.csv, in the file's order. Both runs passed the gate on finite and non-negative depth; the volume error was stored unsigned.",
+ "runs": {
+  "fv1_heun": {
+   "run": {
+    "volume_balance_rel": 8.192347548185074e-09,
+    "min_depth_m": 4.671309117298961e-09,
+    "finite": true,
+    "volume_injected_m3": 11949.395000000002,
+    "volume_expected_m3": 11949.395000000002
+   },
+   "bands": [
+    [
+     "P1",
+     "peak_level_m",
+     27.630491852760315
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     27.668116331100464
+    ],
+    [
+     "P1",
+     "final_level_m",
+     27.521858364343643
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.741610690951347
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.822254806756973
+    ],
+    [
+     "P2",
+     "final_level_m",
+     28.57810593917613
+    ],
+    [
+     "P2",
+     "peak_speed_ms",
+     0.5721437057135269
+    ],
+    [
+     "P2",
+     "peak_speed_ms",
+     0.8153894452637215
+    ],
+    [
+     "P3",
+     "final_level_m",
+     24.38542264699936
+    ],
+    [
+     "P4",
+     "peak_level_m",
+     24.557162150740623
+    ],
+    [
+     "P4",
+     "peak_level_m",
+     24.5968014895916
+    ],
+    [
+     "P4",
+     "final_level_m",
+     24.415415171533823
+    ],
+    [
+     "P5",
+     "peak_level_m",
+     24.320928171277046
+    ],
+    [
+     "P5",
+     "final_level_m",
+     24.385421186685562
+    ],
+    [
+     "P6",
+     "peak_level_m",
+     27.025141652673483
+    ],
+    [
+     "P6",
+     "peak_level_m",
+     27.055324342101812
+    ],
+    [
+     "P6",
+     "final_level_m",
+     27.001188296350094
+    ],
+    [
+     "P6",
+     "peak_speed_ms",
+     0.833099721371469
+    ]
+   ]
+  },
+  "muscl_heun": {
+   "run": {
+    "volume_balance_rel": 1.2461752681792898e-08,
+    "min_depth_m": 4.67131000547738e-09,
+    "finite": true,
+    "volume_injected_m3": 11949.395000000002,
+    "volume_expected_m3": 11949.395000000002
+   },
+   "bands": [
+    [
+     "P1",
+     "peak_level_m",
+     27.62884759902954
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     27.667752265930176
+    ],
+    [
+     "P1",
+     "final_level_m",
+     27.52160295844078
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.73842054605484
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.822260573506355
+    ],
+    [
+     "P2",
+     "final_level_m",
+     28.578105939240864
+    ],
+    [
+     "P2",
+     "peak_speed_ms",
+     0.5962441921783153
+    ],
+    [
+     "P2",
+     "peak_speed_ms",
+     0.8338253608547769
+    ],
+    [
+     "P3",
+     "final_level_m",
+     24.3864443898201
+    ],
+    [
+     "P4",
+     "peak_level_m",
+     24.55090844631195
+    ],
+    [
+     "P4",
+     "peak_level_m",
+     24.58696110546589
+    ],
+    [
+     "P4",
+     "final_level_m",
+     24.415406171232462
+    ],
+    [
+     "P5",
+     "peak_level_m",
+     24.32049812376499
+    ],
+    [
+     "P5",
+     "final_level_m",
+     24.386443972587585
+    ],
+    [
+     "P6",
+     "peak_level_m",
+     27.026231231167912
+    ],
+    [
+     "P6",
+     "peak_level_m",
+     27.071118868887424
+    ],
+    [
+     "P6",
+     "final_level_m",
+     27.001188296386676
+    ],
+    [
+     "P6",
+     "peak_speed_ms",
+     1.026200986342906
+    ]
+   ]
+  }
+ }
+}

@@ -25,6 +25,11 @@ Each level is a separate subprocess running the harness's own CLI, so the
 metrics are exactly the ones the harness gates on — no reimplementation. Gate
 failures at coarse levels are expected and are not treated as errors; only a
 missing or unparseable summary is.
+
+One fitted order is gated (``ORDER_GATES``): the Ritter tip volume, which effort
+59 measured converging at order 0.96 (first order) and 1.07 (MUSCL). A gated
+metric whose fit fails or falls short makes the sweep exit 1; a sweep that did
+not run the case, or ran fewer than two levels, does not check it.
 """
 
 from __future__ import annotations
@@ -64,7 +69,16 @@ SWEEP_CASES: tuple[SweepCase, ...] = (
         domain_x_m=1000.0,
         # 1D case: refine along the wave direction only, ny stays a strip.
         levels=((125, 5), (250, 5), (500, 5), (1000, 5), (2000, 5)),
-        metrics=("l1_rel", "l2_rel", "front_rel_err", "volume_drift_rel"),
+        # tip_volume_err is gated in the harness and on its order below;
+        # contour_lag_rel and front_rel_err (the 1 mm front) are report-only there.
+        metrics=(
+            "l1_rel",
+            "l2_rel",
+            "tip_volume_err",
+            "contour_lag_rel",
+            "front_rel_err",
+            "volume_drift_rel",
+        ),
     ),
     SweepCase(
         name="radial_dambreak",
@@ -90,6 +104,11 @@ SWEEP_CASES: tuple[SweepCase, ...] = (
         ),
     ),
 )
+
+# Minimum fitted order per (case, metric); docs/implementation/59-ritter-front/.
+ORDER_GATES: dict[tuple[str, str], float] = {
+    ("dambreak/ritter", "tip_volume_err"): 0.7,
+}
 
 DEFAULT_OUTPUT_ROOT = ".tmp/grid-convergence"
 # The sweep measures error, not throughput, so one untimed repeat per level.
@@ -198,6 +217,23 @@ def _fit_table(results: list[LevelResult]) -> list[dict[str, object]]:
     return fits
 
 
+def order_gate_failures(fits: list[dict[str, object]]) -> list[str]:
+    """Fits that fall short of ORDER_GATES, or could not be fitted; one line each."""
+    failures: list[str] = []
+    for f in fits:
+        key = (str(f["case"]), str(f["metric"]))
+        if key not in ORDER_GATES or len(cast("list[float]", f["dx_m"])) < 2:
+            continue
+        minimum = ORDER_GATES[key]
+        order = f["order"]
+        where = f"{key[0]} {key[1]} ({f['backend']})"
+        if order is None:
+            failures.append(f"{where}: no order ({f.get('note')}), gate p >= {minimum}")
+        elif cast("float", order) < minimum:
+            failures.append(f"{where}: p {cast('float', order):.2f} < {minimum}")
+    return failures
+
+
 def _print_report(results: list[LevelResult], fits: list[dict[str, object]]) -> None:
     print()
     print(f"{'case':28} {'dx_m':>8} {'nx':>6} {'ny':>6} {'wall_s':>8}")
@@ -260,6 +296,11 @@ def main() -> int:
 
     fits = _fit_table(results)
     _print_report(results, fits)
+    failures = order_gate_failures(fits)
+    print()
+    print("order gates: " + ", ".join(f"{c} {m} p>={p}" for (c, m), p in ORDER_GATES.items()))
+    for line in failures:
+        print(f"  !! {line}")
 
     summary_path = output_root / "convergence.json"
     summary_path.write_text(
@@ -278,12 +319,19 @@ def main() -> int:
                     for r in results
                 ],
                 "fits": fits,
+                "order_gates": [
+                    {"case": c, "metric": m, "min_order": p} for (c, m), p in ORDER_GATES.items()
+                ],
+                "order_gate_failures": failures,
             },
             indent=2,
         ),
         encoding="utf-8",
     )
     print(f"\n[summary] {summary_path}")
+    if failures:
+        print("RESULT: FAIL")
+        return 1
     return 0
 
 

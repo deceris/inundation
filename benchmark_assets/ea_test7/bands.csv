@@ -1,0 +1,55 @@
+# EA SC120002 Test 7 (Severn at Upton) report-only bands, fixed on 2026-12-23 before the first full run (two 1 h plumbing
+# runs at 20 m preceded them; every floodplain point was still dry) and not adjusted after it.
+# low/high: the envelope of the six full-SWE packages (InfoWorks ICM, ISIS 2D, MIKE FLOOD, SOBEK, TUFLOW, XPSTORM; ISIS Fast
+# left out as the report does) read from Neelz & Pender 2013 (SC120002) Figs 4.32-4.36, or a value from its text (low = high);
+# uncertainty: the reading error, 0.05 m on levels (1 m grid, about 110 px per m at 300 dpi), 0.5 h on times.
+# reference: HEC-RAS 5.0.4 2D, full equations, 20 m (USACE RD-51, 2018, Figs 104-140), read at 150 dpi, about 0.03 m.
+# HEC-RAS plots end at about 42 h, so its final values are read there; RD-51 plots the river at the 1D cross-section
+# locations (section 8.9.1) and does not say whether it ran in 1D.
+# Final extent (final_wet_area_km2, final_csi): the wet cells of the six packages' final-depth maps (SC120002 Fig 4.39,
+# p. 93), read by inundation.bench.river_floodplain.read_extent_maps on the 20 m grid of this harness; csi is against the
+# cells at least four of the six packages call wet. A run's value uses depth >= 0.01 m at 72 h.
+# wet_only 0.01 on the floodplain points' peak and final levels: a dry point has no level (it reports NaN).
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+M015,peak_level_m,,,14.5,14.82,0.05,,,14.85,HEC-RAS RD-51 Fig 104,SC120002 Fig 4.32,p. 84
+M025,peak_level_m,,,13.24,13.55,0.05,,,13.52,HEC-RAS RD-51 Fig 105,SC120002 Fig 4.32,p. 85
+M035,peak_level_m,,,12.57,12.67,0.05,,,12.62,HEC-RAS RD-51 Fig 106,SC120002 Fig 4.32,p. 85
+M045,peak_level_m,,,12.02,12.3,0.05,,,12.1,HEC-RAS RD-51 Fig 107,SC120002 Fig 4.32,p. 85
+M015,peak_level_time_s,,,34200,39600,1800,,,36000,HEC-RAS RD-51 Fig 104,SC120002 Fig 4.32,p. 84
+M045,peak_level_time_s,,,55800,61200,1800,,,61200,HEC-RAS RD-51 Fig 107,SC120002 Fig 4.32,p. 85
+M015,level_m,,144000,9.9,10.05,0.05,,,,,SC120002 Fig 4.32,p. 84
+M025,level_m,,144000,9.25,9.45,0.05,,,,,SC120002 Fig 4.32,p. 85
+M035,level_m,,144000,8.62,8.78,0.05,,,,,SC120002 Fig 4.32,p. 85
+M045,level_m,,144000,7.7,7.88,0.05,,,,,SC120002 Fig 4.32,p. 85
+P1,peak_level_m,,,13.56,13.56,0.03,,0.01,13.56,HEC-RAS RD-51 Fig 108,RD-51 Fig 108 (HEC-RAS only; SC120002 shows no P1 plot),p. 75
+P1,final_level_m,,,12.13,12.13,0.05,,0.01,12.17,HEC-RAS RD-51 Fig 108,SC120002 text (lowest bank-breakline point),p. 95
+P2,peak_level_m,,,13.18,13.39,0.05,,0.01,13.38,HEC-RAS RD-51 Fig 110,SC120002 Fig 4.34,p. 88
+P2,level_m,,144000,11.57,11.68,0.05,,,,,SC120002 Fig 4.34,p. 88
+P3,peak_level_m,,,13.1,13.3,0,,0.01,13.38,HEC-RAS RD-51 Fig 112,SC120002 text (FP1 one water body at 13.20 +- 0.1),p. 95
+P4,peak_level_m,,,13.1,13.3,0,,0.01,13.38,HEC-RAS RD-51 Fig 114,SC120002 text (FP1 one water body at 13.20 +- 0.1),p. 95
+P5,peak_level_m,,,13.1,13.3,0,,0.01,13.36,HEC-RAS RD-51 Fig 116,SC120002 text (FP1 one water body at 13.20 +- 0.1),p. 95
+P6,peak_level_m,,,13,13.29,0.05,,0.01,13.36,HEC-RAS RD-51 Fig 118,SC120002 Fig 4.34,p. 88
+P6,level_m,,252000,10.85,11.55,0.05,,,,,SC120002 Fig 4.34,p. 88
+P7,final_level_m,,,12.5,12.5,0.05,,0.01,12.54,HEC-RAS RD-51 Fig 120,SC120002 text (lowest embankment point),p. 96
+P8,peak_level_m,,,12.33,12.93,0.05,,0.01,12.92,HEC-RAS RD-51 Fig 122,SC120002 Fig 4.35,p. 88
+P8,level_m,,252000,12.33,12.55,0.05,,,,,SC120002 Fig 4.35,p. 88
+P9,peak_level_m,,,11.36,12.75,0.05,,0.01,12.73,HEC-RAS RD-51 Fig 124,SC120002 Fig 4.35,p. 89
+P9,level_m,,144000,11.36,12.54,0.05,,,12.5,HEC-RAS RD-51 Fig 124,SC120002 Fig 4.35,p. 89
+P11,peak_level_m,,,12.62,12.9,0.05,,0.01,12.7,HEC-RAS RD-51 Fig 128,SC120002 Fig 4.36,p. 89
+P11,level_m,,144000,11.3,11.97,0.05,,,,,SC120002 Fig 4.36,p. 89
+P12,peak_level_m,,,12.4,12.54,0.05,,0.01,12.46,HEC-RAS RD-51 Fig 130,SC120002 Fig 4.36,p. 90
+P12,level_m,,144000,11.43,11.58,0.05,,,11.52,HEC-RAS RD-51 Fig 130,SC120002 Fig 4.36,p. 90
+P14,peak_level_m,,,12.48,12.61,0.05,,0.01,12.53,HEC-RAS RD-51 Fig 134,SC120002 Fig 4.36,p. 90
+P14,level_m,,144000,11.43,11.58,0.05,,,11.55,HEC-RAS RD-51 Fig 134,SC120002 Fig 4.36,p. 90
+P17,peak_level_m,,,12.4,12.53,0.05,,0.01,12.45,HEC-RAS RD-51 Fig 140,SC120002 Fig 4.36,p. 90
+P17,level_m,,144000,11.43,11.58,0.05,,,11.52,HEC-RAS RD-51 Fig 140,SC120002 Fig 4.36,p. 90
+P12,final_level_m,,,11.45,11.55,0.02,,0.01,,,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+P13,final_level_m,,,11.45,11.55,0.02,,0.01,11.52,HEC-RAS RD-51 Fig 132,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+P14,final_level_m,,,11.45,11.55,0.02,,0.01,,,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+P15,final_level_m,,,11.45,11.55,0.02,,0.01,,,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+P16,final_level_m,,,11.45,11.55,0.02,,0.01,,,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+P17,final_level_m,,,11.45,11.55,0.02,,0.01,,,SC120002 text (FP3 final ~11.5 within ~0.05 m),p. 96
+FP1,final_wet_area_km2,,,0.567,1.171,0.03,,,,,SC120002 Fig 4.39 (read_extent_maps),p. 93
+FP2,final_wet_area_km2,,,1.286,1.509,0.03,,,,,SC120002 Fig 4.39 (read_extent_maps),p. 93
+FP3,final_wet_area_km2,,,1.898,2.58,0.03,,,,,SC120002 Fig 4.39 (read_extent_maps),p. 93
+FP1-3,final_csi,,,0.8,0.913,0.02,,,,,SC120002 Fig 4.39 (read_extent_maps; csi of each package against the majority),p. 93

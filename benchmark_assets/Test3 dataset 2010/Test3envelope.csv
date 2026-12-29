@@ -1,0 +1,21 @@
+# EA Test 3, envelope of the full shallow-water packages, read by eye from Figure 4.8 of
+# Neelz and Pender (2013), Environment Agency report SC120002 (printed pp. 37-38, PDF pp. 47-48).
+# Packages in the band: MIKE FLOOD, SOBEK, ANUGA, XPSTORM, InfoWorks ICM, JFLOW+, TUFLOW,
+# Ceasg, ISIS 2D GPU, TUFLOW FV1, TUFLOW FV2, TUFLOW GPU.
+# Left out, as the report itself explains on p. 38: ISIS 2D (the plotted run used the
+# total-flow inflow; its other set-up was "similar to most other full models") and
+# Flowroute-i (run with Manning's n 0.03 instead of 0.01).
+# Times in seconds. level_m is the level at t_s; a peak is taken over [0, t_s], the plotted
+# window. Arrival: the level first stands rise_m above its starting value (the dry bed).
+# uncertainty is the reading error; the check widens the band by it on both sides.
+# reference: HEC-RAS 5.0.4, read from RD-51 Figs 20-23 (printed pp. 15-19); its final levels
+# are at the end of its plot, not exactly at 600 s.
+# Bands fixed on 2026-12-22 in commit afc070d, before the first run with them.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+P1,arrival_s,,,60,90,5,0.01,,65,HEC-RAS 5.0.4 (RD-51),Fig 4.8 level P1,p. 37 (PDF 47)
+P1,peak_level_m,,600,9.98,10.02,0.005,,,,,Fig 4.8 level P1,p. 37 (PDF 47)
+P1,level_m,,600,9.975,9.995,0.005,,,9.98,HEC-RAS 5.0.4 (RD-51),Fig 4.8 level P1,p. 37 (PDF 47)
+P1,peak_speed_ms,,300,1.6,2.6,0.05,,,2.05,HEC-RAS 5.0.4 (RD-51),Fig 4.8 velocity P1,p. 37 (PDF 47)
+P2,arrival_s,,,140,185,5,0.01,,130,HEC-RAS 5.0.4 (RD-51),Fig 4.8 level P2,p. 38 (PDF 48)
+P2,peak_level_m,,600,9.805,9.836,0.003,,,,,Fig 4.8 level P2,p. 38 (PDF 48)
+P2,level_m,,600,9.8,9.83,0.003,,,9.829,HEC-RAS 5.0.4 (RD-51),Fig 4.8 level P2,p. 38 (PDF 48)

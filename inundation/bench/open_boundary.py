@@ -13,9 +13,17 @@ Six cases, each with an independently measured volume balance:
   gradually varied flow equation.
 - ``basins``: one channel run whole, then cut in two and run upstream first.
 
+Checks (``row_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every row: finite, no negative depth, the volume balance, nothing clamped, identical
+repeats when more than one run was made. Against the exact solution or the uncut channel:
+the measures listed in ``row_checks``, with the limits of effort 29. Context, with the
+reason at the declaration: the reflection at a normal-depth and at a stage outlet, the
+Ritter profile error and the depth in the backwater's outlet cell. Two checks fail at
+second order for a recorded reason and carry their explanation (``EXPLAINED_MUSCL``).
+
 Run::
 
-    .venv/bin/python -m inundation.bench.open_boundary
+    .venv/bin/python -m inundation.bench.open_boundary [--schemes fv1_heun,muscl_heun]
 """
 
 from __future__ import annotations
@@ -32,9 +40,20 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
+    Explanation,
     add_flux_argument,
     add_scheme_argument,
+    add_schemes_argument,
     build_channel_mesh,
+    check_limit,
+    check_range,
+    checks_summary,
+    context,
+    format_checks,
+    health_checks,
+    order_suffix,
+    parse_schemes,
     ritter_solution,
     stoker_middle_depth,
     write_mesh_parquet,
@@ -61,6 +80,10 @@ if TYPE_CHECKING:
 
     from inundation.workflow import BoundaryCondition
 
+BENCHMARK = "open_boundary"
+EFFORT_29 = "docs/implementation/29-open-boundaries/results.md"
+EFFORT_63 = "docs/implementation/63-muscl-open-boundary/results.md"
+
 # Every case's balance closes to this fraction of the volume moved.
 GATE_BALANCE = 1e-7
 GATE_CLAMP = 1e-9
@@ -76,7 +99,12 @@ UNIFORM_LENGTH_M = 2000.0
 UNIFORM_RUN_S = 4.0 * 3600.0
 UNIFORM_GRIDS = (200, 400)
 GATE_UNIFORM_DEPTH = 0.01
+# The order is checked only while the coarse grid's error is at least this: a scheme that
+# holds uniform flow exactly leaves rounding and the boundary's tail, which have no order.
+# Both orders' errors today come from the time step as much as the grid
+# (docs/implementation/63-muscl-open-boundary/results.md).
 GATE_UNIFORM_ORDER = 0.9
+UNIFORM_ORDER_FLOOR = 1e-3
 GATE_STEADY_DISCHARGE = 1e-3
 
 DAM_X_M = 500.0
@@ -89,6 +117,9 @@ DAM_UP_M = 1.0
 STOKER_DOWN_M = 0.3
 GATE_RITTER_MATCH = 1e-3
 GATE_RITTER_CONTROL = 0.1
+# Set at first order, which reflects 1.1 %. A second-order scheme with a zero-gradient
+# ghost reflects 4 to 6 % at every grid as the bore leaves, depending on its limiter, so
+# MUSCL (5.9 %) fails this check (docs/implementation/63-muscl-open-boundary/results.md).
 GATE_STOKER_FREE = 0.05
 
 LAKE_LENGTH_M = 1000.0
@@ -103,7 +134,8 @@ BACKWATER_CELLS = 600
 BACKWATER_RUN_S = 6.0 * 3600.0
 BACKWATER_DEPTHS_M = {"m1": 0.8, "m2": 0.25}
 # First order, largest in the M2 drawdown beside the outlet: 2.7, 1.3 and 0.6 % on
-# 300, 600 and 1200 cells.
+# 300, 600 and 1200 cells. The outlet's cell sets it; MUSCL leaves that cell first order
+# (1.1 %). The friction's time-step error offsets part of it (effort 63).
 GATE_BACKWATER = 0.015
 
 WET_DEPTH_M = 0.01
@@ -117,6 +149,59 @@ BASIN_OUTPUT_S = 60.0
 GATE_BASIN_VOLUME = 1e-6
 GATE_BASIN_DEPTH = 0.01
 GATE_BASIN_OUTFLOW = 0.02
+
+REFLECTION_REASON = (
+    "a normal-depth or a stage outlet imposes something the bore does not match, so a "
+    "reflection is the correct answer and the uncut channel cannot judge it (effort 29, "
+    "results, 'Analytical gates'). Free outflow is the condition that must not reflect, "
+    "and it is checked"
+)
+RITTER_L1_REASON = (
+    "the exact Ritter profile gives this error, but no document gives a limit for it on "
+    "this grid: the case judges the boundary, through the difference from the uncut "
+    "channel, and the dam-break suite judges the profile"
+)
+END_CELL_REASON = (
+    "the depth in the cell at the stage outlet against the integrated profile; no limit "
+    "was set for it. The profile check leaves the end cells out because the outlet's "
+    "cell sits in the steepest part of the drawdown (effort 63, section 4)"
+)
+ORDER_FLOOR_REASON = (
+    f"the coarse grid's depth error is below {UNIFORM_ORDER_FLOOR:g}: a scheme that holds "
+    "uniform flow that well leaves rounding and the boundary's tail, which have no order "
+    "(effort 63, section 6.1)"
+)
+
+# The two checks a second-order run fails for a recorded reason, by (row, check). The
+# values are those of effort 63's GPU run of 2026-12-23, before the main branch was
+# merged; the scheme was then called muscl.
+EXPLAINED_MUSCL: dict[tuple[str, str], Explanation] = {
+    ("uniform-400", "order"): Explanation(
+        what="At second order the uniform-flow depth error falls with order 0.78 from "
+        "200 to 400 cells, under the limit of 0.9.",
+        why="A time-step error of the friction, not a spatial one: the second-order "
+        "interior scheme holds uniform flow exactly, and the depth error is the steady "
+        "state of friction taken with the post-flux velocity. It shrinks with the time "
+        "step, which falls only 1.71 times when the cell size halves; against the time "
+        "step the order is 1.0.",
+        documented_in=EFFORT_63 + "#2-uniform-flow-the-order-is-a-time-step-order",
+        value_when_written=0.7754,
+        written_on="2026-12-28",
+        tolerance=0.01,
+    ),
+    ("stoker-free", "reflection_rel"): Explanation(
+        what="At second order the bore leaving through free outflow reflects 5.9 % of "
+        "its height, over the limit of 5 %.",
+        why="The limit was set at first order, which reflects 1.1 %. A second-order "
+        "scheme with a zero-gradient ghost reflects 4 to 6 % at every grid: a textbook "
+        "MUSCL-HLL code with Toro's transmissive ghosts gives 4.0 % (minmod), 5.2 % (van "
+        "Leer) and 5.6 % (Barth-Jespersen).",
+        documented_in=EFFORT_63 + "#3-stoker-the-bore-leaving-through-a-zero-gradient-ghost",
+        value_when_written=0.05876,
+        written_on="2026-12-28",
+        tolerance=0.001,
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -248,13 +333,12 @@ def _balance(run: Run, *, initial_m3: float = 0.0) -> dict[str, float]:
     }
 
 
-def _balance_reasons(row: Mapping[str, Any]) -> list[str]:
-    reasons: list[str] = []
-    if row["balance_rel"] >= GATE_BALANCE:
-        reasons.append(f"balance_rel {row['balance_rel']:.2e} >= {GATE_BALANCE}")
-    if row["clamp_rel"] >= GATE_CLAMP:
-        reasons.append(f"clamp_rel {row['clamp_rel']:.2e} >= {GATE_CLAMP}")
-    return reasons
+def _health(*runs: Run) -> dict[str, Any]:
+    """Whether every final depth of a row's runs is finite, and the smallest of them."""
+    return {
+        "finite": all(bool(np.isfinite(run.h).all()) for run in runs),
+        "min_depth_m": min(float(run.h.min()) for run in runs),
+    }
 
 
 def _sloped(x: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -300,6 +384,19 @@ def gradually_varied_profile(
     return depths
 
 
+def _uniform_order(rows: list[dict[str, Any]]) -> None:
+    """Order of the depth error from the coarse grid to the fine one, on the fine row."""
+    coarse, fine = rows
+    ratio = coarse["depth_error_rel"] / fine["depth_error_rel"]
+    order = float(np.log2(ratio))
+    fine["order"] = order
+    # Report-only: the same ratio against the mean time step. The side walls keep dt
+    # from halving with dx, so an error that is set by dt shows order 1 here only.
+    fine["order_dt"] = float(np.log(ratio) / np.log(coarse["mean_dt_s"] / fine["mean_dt_s"]))
+    # The order check needs the coarse grid's error: below the floor there is no order.
+    fine["coarse_depth_error_rel"] = coarse["depth_error_rel"]
+
+
 def case_uniform(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     target = normal_depth(DISCHARGE_M3S, CHANNEL_WIDTH_M, SLOPE, MANNING)
     rows: list[dict[str, Any]] = []
@@ -328,25 +425,17 @@ def case_uniform(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
             "case": f"uniform-{cells}",
             "normal_depth_m": target,
             "depth_error_rel": abs(float(h[middle].mean()) / target - 1.0),
+            "depth_error_signed": float(h[middle].mean()) / target - 1.0,
+            "mean_dt_s": UNIFORM_RUN_S / run.result.steps_total,
             "discharge_error_rel": abs((out[-1] - out[-2]) / last_window_s / DISCHARGE_M3S - 1.0),
             "inflow_error_rel": abs(
                 run.result.boundary_volumes_m3["up"][-1, 1] / (DISCHARGE_M3S * UNIFORM_RUN_S) - 1.0
             ),
             **_balance(run),
+            **_health(run),
         }
-        reasons = _balance_reasons(row)
-        if row["depth_error_rel"] >= GATE_UNIFORM_DEPTH:
-            reasons.append(f"depth_error_rel {row['depth_error_rel']:.4f}")
-        if row["discharge_error_rel"] >= GATE_STEADY_DISCHARGE:
-            reasons.append(f"discharge_error_rel {row['discharge_error_rel']:.2e}")
-        if row["inflow_error_rel"] >= GATE_BALANCE:
-            reasons.append(f"inflow_error_rel {row['inflow_error_rel']:.2e}")
-        row["fail_reasons"] = reasons
         rows.append(row)
-    order = float(np.log2(rows[0]["depth_error_rel"] / rows[1]["depth_error_rel"]))
-    rows[1]["order"] = order
-    if order < GATE_UNIFORM_ORDER:
-        rows[1]["fail_reasons"].append(f"order {order:.2f} < {GATE_UNIFORM_ORDER}")
+    _uniform_order(rows)
     return rows
 
 
@@ -392,13 +481,8 @@ def case_ritter(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
         "wall_difference_m": _shared_difference(closed, long),
         "l1_error_rel": float(np.abs(h - exact).mean() / exact.mean()),
         **_balance(free, initial_m3=DAM_UP_M * DAM_X_M * DAM_WIDTH_M),
+        **_health(long, free, closed),
     }
-    reasons = _balance_reasons(row)
-    if row["difference_from_long_m"] >= GATE_RITTER_MATCH:
-        reasons.append(f"difference_from_long_m {row['difference_from_long_m']:.2e}")
-    if row["wall_difference_m"] < GATE_RITTER_CONTROL:
-        reasons.append(f"the wall control barely differs: {row['wall_difference_m']:.2e}")
-    row["fail_reasons"] = reasons
     return [row]
 
 
@@ -422,11 +506,8 @@ def case_stoker(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
             "case": f"stoker-{label}",
             "reflection_rel": _shared_difference(run, long) / jump,
             **_balance(run, initial_m3=initial),
+            **_health(run, long),
         }
-        reasons = _balance_reasons(row)
-        if label == "free" and row["reflection_rel"] >= GATE_STOKER_FREE:
-            reasons.append(f"reflection_rel {row['reflection_rel']:.3f}")
-        row["fail_reasons"] = reasons
         rows.append(row)
     return rows
 
@@ -452,19 +533,16 @@ def case_lake(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
     level = _bumpy(x) + h
     hu, hv = run.result.hu_final, run.result.hv_final
     speed = float(np.hypot(hu, hv).max() / h.min()) if hu is not None and hv is not None else 0.0
+    # The initial volume as the solver holds it: float32 depths on equal cells.
+    cell_area = channel.dx_m * channel.width_m / channel.across
+    initial_m3 = float(depth.astype(np.float32).astype(np.float64).sum() * cell_area)
     row: dict[str, Any] = {
         "case": "lake",
         "level_error_m": float(np.abs(level - LAKE_LEVEL_M).max()),
         "speed_max_ms": speed,
-        "steps": run.result.steps_total,
-        "wall_s": run.wall_s,
+        **_balance(run, initial_m3=initial_m3),
+        **_health(run),
     }
-    reasons: list[str] = []
-    if row["level_error_m"] >= GATE_LAKE_LEVEL_M:
-        reasons.append(f"level_error_m {row['level_error_m']:.2e}")
-    if row["speed_max_ms"] >= GATE_LAKE_SPEED_MS:
-        reasons.append(f"speed_max_ms {row['speed_max_ms']:.2e}")
-    row["fail_reasons"] = reasons
     return [row]
 
 
@@ -499,13 +577,8 @@ def case_backwater(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
                 (out[-1] - out[-2]) / (BACKWATER_RUN_S / 6.0) / DISCHARGE_M3S - 1.0
             ),
             **_balance(run),
+            **_health(run),
         }
-        reasons = _balance_reasons(row)
-        if row["profile_error_rel"] >= GATE_BACKWATER:
-            reasons.append(f"profile_error_rel {row['profile_error_rel']:.4f}")
-        if row["discharge_error_rel"] >= GATE_STEADY_DISCHARGE:
-            reasons.append(f"discharge_error_rel {row['discharge_error_rel']:.2e}")
-        row["fail_reasons"] = reasons
         rows.append(row)
     return rows
 
@@ -566,17 +639,8 @@ def case_basins(work_dir: Path, options: RunOptions) -> list[dict[str, Any]]:
         "outflow_difference_rel": abs(out_lower / out_whole - 1.0),
         "upper_balance_rel": _balance(first)["balance_rel"],
         **_balance(second),
+        **_health(reference, first, second),
     }
-    reasons = _balance_reasons(row)
-    if row["upper_balance_rel"] >= GATE_BALANCE:
-        reasons.append(f"upper_balance_rel {row['upper_balance_rel']:.2e}")
-    if row["passed_error_rel"] >= GATE_BASIN_VOLUME:
-        reasons.append(f"passed_error_rel {row['passed_error_rel']:.2e}")
-    if row["depth_difference_rel"] >= GATE_BASIN_DEPTH:
-        reasons.append(f"depth_difference_rel {row['depth_difference_rel']:.4f}")
-    if row["outflow_difference_rel"] >= GATE_BASIN_OUTFLOW:
-        reasons.append(f"outflow_difference_rel {row['outflow_difference_rel']:.4f}")
-    row["fail_reasons"] = reasons
     return [row]
 
 
@@ -590,6 +654,210 @@ CASES: dict[str, Callable[[Path, RunOptions], list[dict[str, Any]]]] = {
 }
 
 
+def row_checks(
+    row: Mapping[str, Any],
+    *,
+    scheme: str = "fv1_heun",
+    repeats: int = 1,
+    repeats_identical: bool | None = None,
+) -> list[CheckItem]:
+    """Every check and context comparison of one row, from its numbers. No solver.
+
+    ``row["case"]`` is the row's name as a case function returns it (``uniform-400``);
+    the run a check belongs to is that name with the scheme's suffix.
+    """
+    name = str(row["case"])
+    run = name + order_suffix(scheme)
+    explained = EXPLAINED_MUSCL if scheme == "muscl_heun" else {}
+    plan = "the limit of effort 29, written with the case"
+
+    def limit(key: str, text: str, high: float, basis: str, unit: str = "") -> CheckItem:
+        return check_limit(
+            f"{run}/{key}", text, float(row[key]), high, basis=basis, run=run, unit=unit,
+            explained=explained.get((name, key)),
+        )  # fmt: skip
+
+    def shown(key: str, text: str, reason: str) -> CheckItem:
+        return context(f"{run}/{key}", text, float(row[key]), reason=reason, run=run)
+
+    items = health_checks(
+        run,
+        finite=bool(row["finite"]),
+        min_depth_m=float(row["min_depth_m"]),
+        repeats=repeats,
+        repeats_identical=repeats_identical,
+        volume_error=float(row["balance_rel"]),
+        volume_limit=GATE_BALANCE,
+        volume_basis="1e-7 of the volume moved, fixed in the plan of effort 29: the volume "
+        "through each open stretch is measured independently of the cells",
+    )
+    items.append(
+        check_limit(
+            f"{run}/health/clamp_rel",
+            "water removed by the positivity clamp, over the volume moved",
+            float(row["clamp_rel"]),
+            GATE_CLAMP,
+            basis="1e-9 of the volume moved (rounding): the plan of effort 29 asserts that "
+            "nothing is clamped, since clamped water breaks the balance by its amount",
+            run=run,
+            kind="health",
+        )
+    )
+    if name == "basins":
+        items.append(
+            check_limit(
+                f"{run}/health/upper_volume_balance",
+                "volume balance error of the upstream basin",
+                float(row["upper_balance_rel"]),
+                GATE_BALANCE,
+                basis="1e-7 of the volume moved, as for every run of this suite",
+                run=run,
+                kind="health",
+            )
+        )
+
+    steady = (
+        "discharge leaving over the last output window against the inflow, relative",
+        GATE_STEADY_DISCHARGE,
+        "0.1 %: a steady state passes on what enters; " + plan,
+    )
+    if name.startswith("uniform-"):
+        items += [
+            limit(
+                "depth_error_rel",
+                "mid-channel depth against the Manning normal depth, relative",
+                GATE_UNIFORM_DEPTH,
+                "1 %, " + plan + "; the first-order error is 1.95, 0.85, 0.38 and 0.17 % "
+                "on 100 to 800 cells",
+            ),
+            limit("discharge_error_rel", *steady),
+            limit(
+                "inflow_error_rel",
+                "volume that entered against the discharge asked for, relative",
+                GATE_BALANCE,
+                "1e-7: an imposed discharge enters in full",
+            ),
+        ]
+        if "order" in row:
+            text = "order of the depth error from 200 to 400 cells"
+            if float(row["coarse_depth_error_rel"]) >= UNIFORM_ORDER_FLOOR:
+                items.append(
+                    check_range(
+                        f"{run}/order",
+                        text,
+                        float(row["order"]),
+                        GATE_UNIFORM_ORDER,
+                        None,
+                        basis="at least 0.9 where a first-order scheme gives 1; " + plan,
+                        run=run,
+                        explained=explained.get((name, "order")),
+                    )
+                )
+            else:
+                items.append(shown("order", text, ORDER_FLOOR_REASON))
+    elif name == "ritter":
+        items += [
+            limit(
+                "difference_from_long_m",
+                "largest depth difference from the uncut channel over the shared part",
+                GATE_RITTER_MATCH,
+                "1 mm: free outflow of a supercritical flow must match the longer channel "
+                "cell by cell; " + plan,
+                "m",
+            ),
+            check_range(
+                f"{run}/wall_difference_m",
+                "the same difference with the cut closed by a wall (control)",
+                float(row["wall_difference_m"]),
+                GATE_RITTER_CONTROL,
+                None,
+                basis="at least 0.1 m: were a wall to match the uncut channel too, the "
+                "comparison above would show nothing; " + plan,
+                run=run,
+                unit="m",
+            ),
+            shown(
+                "l1_error_rel",
+                "depth L1 error against the exact Ritter profile, relative",
+                RITTER_L1_REASON,
+            ),
+        ]
+    elif name.startswith("stoker-"):
+        text = "largest depth difference from the uncut channel, over the bore's height"
+        if name == "stoker-free":
+            items.append(
+                limit(
+                    "reflection_rel",
+                    text,
+                    GATE_STOKER_FREE,
+                    "5 % of the bore's height, " + plan + " and set at first order",
+                )
+            )
+        else:
+            items.append(shown("reflection_rel", text, REFLECTION_REASON))
+    elif name == "lake":
+        items += [
+            limit(
+                "level_error_m",
+                "largest departure of the water level from the still level",
+                GATE_LAKE_LEVEL_M,
+                "0.1 mm: still water held by its own level does not move, to rounding; " + plan,
+                "m",
+            ),
+            limit(
+                "speed_max_ms",
+                "largest speed",
+                GATE_LAKE_SPEED_MS,
+                "1 mm/s: still water held by its own level does not move, to rounding; " + plan,
+                "m/s",
+            ),
+        ]
+    elif name.startswith("backwater-"):
+        items += [
+            limit(
+                "profile_error_rel",
+                "largest depth difference from the integrated gradually varied profile, "
+                "end cells excluded, relative",
+                GATE_BACKWATER,
+                "1.5 %, " + plan + ": set 13 % above the 600-cell value of that effort's "
+                "first-order sweep (2.68, 1.32 and 0.63 % on 300, 600 and 1200 cells), not "
+                "taken from a reference (effort 63)",
+            ),
+            limit("discharge_error_rel", *steady),
+            shown(
+                "end_error_rel",
+                "depth in the outlet cell against the profile, relative",
+                END_CELL_REASON,
+            ),
+        ]
+    elif name == "basins":
+        whole = "the channel run whole"
+        items += [
+            limit(
+                "passed_error_rel",
+                "volume received by the lower basin against the volume the upper one passed",
+                GATE_BASIN_VOLUME,
+                "1e-6: the volume must pass exactly; " + plan,
+            ),
+            limit(
+                "depth_difference_rel",
+                f"largest depth difference of the lower basin from {whole}, relative",
+                GATE_BASIN_DEPTH,
+                "1 %, " + plan + ": the exchange holds the discharge over each 60 s output "
+                "window, which sets the error at the cut (2.4 % at 300 s, 0.7 % at 60 s)",
+            ),
+            limit(
+                "outflow_difference_rel",
+                f"volume leaving the far end against {whole}, relative",
+                GATE_BASIN_OUTFLOW,
+                "2 %, " + plan,
+            ),
+        ]
+    else:
+        raise ValueError(f"no checks are defined for the row {name!r}")
+    return items
+
+
 def _metrics(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """``rows`` without their wall time, the one figure repeat runs may differ in."""
     return [{k: v for k, v in row.items() if k != "wall_s"} for row in rows]
@@ -600,28 +868,40 @@ def main() -> int:
     parser.add_argument("--case", choices=sorted(CASES), action="append")
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_schemes_argument(parser)
     add_flux_argument(parser)
     parser.add_argument("--output-dir", type=Path, default=Path(".tmp/open-boundary"))
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism checks")
     parser.add_argument("--warmup", type=int, default=0, help="Runs of the lake case to discard")
     args = parser.parse_args()
-    options = RunOptions(args.cfl, args.scheme, args.flux)
+    try:
+        schemes = parse_schemes(args.schemes or args.scheme)
+    except ValueError as exc:
+        print(exc)
+        return 2
 
     work_dir = args.output_dir / "meshes"
     for _ in range(args.warmup):
-        case_lake(work_dir, options)
+        case_lake(work_dir, RunOptions(args.cfl, schemes[0], args.flux))
 
     correctness: list[dict[str, Any]] = []
     performance: list[dict[str, Any]] = []
-    for name in args.case or list(CASES):
+    items: list[CheckItem] = []
+    runs = [(name, scheme) for scheme in schemes for name in args.case or list(CASES)]
+    for name, scheme in runs:
+        options = RunOptions(args.cfl, scheme, args.flux)
         repeats = [CASES[name](work_dir, options) for _ in range(max(1, args.repeats))]
         deterministic = all(_metrics(rows) == _metrics(repeats[0]) for rows in repeats)
         for row, *others in zip(*repeats, strict=True):
+            items += row_checks(
+                row,
+                scheme=scheme,
+                repeats=len(repeats),
+                repeats_identical=deterministic if len(repeats) > 1 else None,
+            )
+            row["case"] += order_suffix(scheme)
+            row["scheme"] = scheme
             row["backend"] = "gpu_resident_batch"
-            row["deterministic"] = deterministic
-            if not deterministic:
-                row["fail_reasons"].append("repeat runs differ")
-            row["passed"] = not row["fail_reasons"]
             correctness.append(row)
             performance.append(
                 {
@@ -634,12 +914,15 @@ def main() -> int:
                     "steps_total": row.get("steps", 0),
                 }
             )
+    checks = checks_summary(BENCHMARK, items)
     summary = {
+        "passed": checks["passed"],
         "gates": {
             "balance_rel_max": GATE_BALANCE,
             "clamp_rel_max": GATE_CLAMP,
             "uniform_depth_error_rel_max": GATE_UNIFORM_DEPTH,
             "uniform_order_min": GATE_UNIFORM_ORDER,
+            "uniform_order_error_floor": UNIFORM_ORDER_FLOOR,
             "steady_discharge_error_rel_max": GATE_STEADY_DISCHARGE,
             "ritter_difference_m_max": GATE_RITTER_MATCH,
             "stoker_free_reflection_rel_max": GATE_STOKER_FREE,
@@ -652,13 +935,14 @@ def main() -> int:
         },
         "correctness": correctness,
         "performance": performance,
+        "checks": checks,
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(correctness, indent=2))
-    passed = all(row["passed"] for row in correctness)
-    print(f"RESULT: {'PASS' if passed else 'FAIL'}")
-    return 0 if passed else 1
+    print("\n".join(format_checks(checks)))
+    print(f"RESULT: {'PASS' if checks['passed'] else 'FAIL'}")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

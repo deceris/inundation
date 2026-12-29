@@ -242,6 +242,7 @@ class TestFilm:
 
 
 class TestArithmeticGuard:
+    @pytest.mark.slow  # 5.0 s
     def test_broken_error_free_arithmetic_stops_the_run(self) -> None:
         # With fast math on, compensation silently stops working: the solver
         # must say so rather than leak. Subprocess: MoltenVK reads this once.

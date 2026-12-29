@@ -1,0 +1,155 @@
+{
+ "source": "validation run of 2026-12-28 (commit 8853aab, M1 Max, standard depth, one run per order): the run row of each order, its value for every row of Test8Benvelope.csv in the file's order, and the manhole values of the one-way reference. Both runs passed the gates on finite depth, on a dry street at the end of the spin-up and on the pipe's inflow against the table; the water returned during the spin-up (0) and the expected inflow (the inflow itself) were not stored and are written as the gates held them. The two balances were stored unsigned.",
+ "runs": {
+  "fv1_heun": {
+   "run": {
+    "street_volume_balance_rel": 1.3409874350720129e-09,
+    "network_volume_balance_rel": 4.8303588153918604e-15,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "network_inflow_m3": 57239.30662416853,
+    "network_inflow_expected_m3": 57239.30662416853,
+    "returned_before_start_m3": 0.0,
+    "spinup_outfall_m3s": 1.599999843041102
+   },
+   "bands": [
+    [
+     "manhole",
+     "volume_m3",
+     4929.046955658145
+    ],
+    [
+     "manhole",
+     "peak_discharge_m3s",
+     1.991458862523238
+    ],
+    [
+     "manhole",
+     "outflow_start_s",
+     5340.0
+    ],
+    [
+     "manhole",
+     "peak_discharge_time_s",
+     7140.0
+    ],
+    [
+     "manhole",
+     "outflow_end_s",
+     9270.0
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     27.613264799118042
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.750770166516304
+    ],
+    [
+     "P3",
+     "final_level_m",
+     24.228513836860657
+    ],
+    [
+     "P3",
+     "peak_speed_ms",
+     0.610782136366818
+    ]
+   ]
+  },
+  "muscl_heun": {
+   "run": {
+    "street_volume_balance_rel": 8.664134514041552e-09,
+    "network_volume_balance_rel": 1.7796058788573698e-15,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "network_inflow_m3": 57239.30664017098,
+    "network_inflow_expected_m3": 57239.30664017098,
+    "returned_before_start_m3": 0.0,
+    "spinup_outfall_m3s": 1.599999843041102
+   },
+   "bands": [
+    [
+     "manhole",
+     "volume_m3",
+     4974.497885895515
+    ],
+    [
+     "manhole",
+     "peak_discharge_m3s",
+     2.017503796269496
+    ],
+    [
+     "manhole",
+     "outflow_start_s",
+     5340.0
+    ],
+    [
+     "manhole",
+     "peak_discharge_time_s",
+     7080.0
+    ],
+    [
+     "manhole",
+     "outflow_end_s",
+     9270.0
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     27.620309114456177
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     28.745784610509872
+    ],
+    [
+     "P3",
+     "final_level_m",
+     24.232304990291595
+    ],
+    [
+     "P3",
+     "peak_speed_ms",
+     0.6306085022209743
+    ]
+   ]
+  }
+ },
+ "one_way_reference": [
+  [
+   "volume_m3",
+   5903.925487620058
+  ],
+  [
+   "peak_discharge_m3s",
+   2.2778612948483743
+  ],
+  [
+   "outflow_start_s",
+   5340.0
+  ],
+  [
+   "peak_discharge_time_s",
+   7200.0
+  ],
+  [
+   "outflow_end_s",
+   9360.0
+  ]
+ ],
+ "two_way_deviation": {
+  "fv1_heun": {
+   "street_over_rim_max_m": 0.982528009414672,
+   "volume_minus_one_way_m3": -974.8785319619137
+  },
+  "muscl_heun": {
+   "street_over_rim_max_m": 0.9199023628234855,
+   "volume_minus_one_way_m3": -929.4276017245438
+  }
+ }
+}

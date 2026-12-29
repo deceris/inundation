@@ -28,7 +28,7 @@ from inundation.workflow import (
 )
 
 from ._cpu_step import State, heun_step, link_step
-from ._fixtures import requires_vulkan
+from ._fixtures import requires_vulkan, slow_cases
 from ._links import Basin, depth_by_basin, first_row, link_row, write_links, write_mesh
 
 if TYPE_CHECKING:
@@ -221,7 +221,15 @@ CASES: dict[str, Callable[[Path], SWEWorkflow]] = {
 }
 
 
-@pytest.mark.parametrize("case", list(CASES))
+@pytest.mark.parametrize(
+    "case",
+    slow_cases(
+        CASES,
+        "raised_invert",  # 3.0 s
+        "long_pipe",  # 2.1 s
+        "two_into_one",  # 3.3 s
+    ),
+)
 def test_steps_match_the_reference(case: str, tmp_path: Path) -> None:
     workflow = CASES[case](tmp_path)
     got = _steps(workflow, STEPS)
@@ -258,6 +266,7 @@ def test_the_first_step_moves_what_the_rating_gives(tmp_path: Path) -> None:
     assert (peaks[0, 1], volumes[0, 1], int(limited[0])) == (0.0, 0.0, 0)
 
 
+@pytest.mark.slow  # 3.2 s
 def test_levels_equalise_and_no_water_is_lost(tmp_path: Path) -> None:
     mesh = write_mesh(tmp_path / "mesh.parquet", [HIGH, LEVEL])
     row = link_row(
@@ -332,6 +341,7 @@ def test_a_long_drowned_pipe_runs_at_its_barrels_rate(tmp_path: Path) -> None:
     assert peaks[0, 0] == pytest.approx(want, rel=1e-5)
 
 
+@pytest.mark.slow  # 3.4 s
 def test_a_flap_holds_back_what_would_run_backwards(tmp_path: Path) -> None:
     (tmp_path / "open").mkdir()
     open_link = _backwards(tmp_path / "open", flap=0)
@@ -397,6 +407,7 @@ def _north_of_the_embankment(workflow: SWEWorkflow, result: WorkflowResult) -> f
 PAVE_LINKS = (EMBANKMENT / "embankment.links.csv").read_text(encoding="utf-8")
 
 
+@pytest.mark.slow  # 6.4 s
 def test_the_pond_behind_the_embankment_drains_with_its_links_and_stays_without(
     tmp_path: Path,
 ) -> None:
@@ -426,6 +437,7 @@ def test_the_pond_behind_the_embankment_drains_with_its_links_and_stays_without(
     assert (drained.link_peak_m3s[:, 0] > 0.1).all()
 
 
+@pytest.mark.slow  # 7.0 s
 def test_an_empty_links_file_changes_no_bit(tmp_path: Path) -> None:
     header = PAVE_LINKS.splitlines()[0] + "\n"
     _, plain = _embankment(tmp_path, "plain", None)
@@ -437,6 +449,7 @@ def test_an_empty_links_file_changes_no_bit(tmp_path: Path) -> None:
         np.testing.assert_array_equal(a, c)
 
 
+@pytest.mark.slow  # 5.0 s
 def test_repeat_runs_with_links_are_bit_identical(tmp_path: Path) -> None:
     _, first = _embankment(tmp_path, "first", PAVE_LINKS)
     _, second = _embankment(tmp_path, "second", PAVE_LINKS)

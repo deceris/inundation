@@ -1,0 +1,43 @@
+# EA Test 6B, envelope of the full shallow-water packages, read by eye from Figures 4.27
+# (levels at G2, G4, G5, G6; printed pp. 75-76, PDF pp. 85-86), 4.28 (velocities at G2 and
+# G4; p. 77, PDF 87), 4.30 and 4.31 (peaks along cross-sections 1 and 2; pp. 79-80, PDF
+# 89-90) of Neelz and Pender (2013), Environment Agency report SC120002.
+# Only full shallow-water packages took part in 6B. Time series: every package plotted
+# (MIKE FLOOD, SOBEK, ANUGA, XPSTORM, InfoWorks ICM, ISIS 2D, JFLOW+, TUFLOW, Ceasg,
+# ISIS 2D GPU, TUFLOW FV1, TUFLOW FV2, TUFLOW GPU).
+# Cross-sections: left out, as the report itself explains on p. 81 (PDF 91), TUFLOW and
+# XPSTORM (oscillation makes their peak grids high) and ISIS 2D GPU (peak velocities much
+# lower, not corroborated by its time series). ANUGA's grids were not processed (p. 78).
+# The cross-section lines are drawn on Figure 4.29 (p. 78, PDF 88) with no coordinates.
+# Their ends were mapped to model coordinates by fitting the figure's pixels to the six
+# published gauges (fit residual 0.6 m): XS1 (-34.4, 3.1) to (126.0, -17.9), 161.8 m;
+# XS2 (55.8, 30.1) to (122.7, -3.8), 75.0 m. The plotted lengths are about 158 m and 76 m.
+# Only maxima along each line are used, which do not depend much on where the line lies.
+# Times in seconds. level_m is the level at t_s; a peak is taken over [0, t_s], the plotted
+# window. Arrival: the level first stands rise_m above its starting value (0.4 m).
+# uncertainty is the reading error; the check widens the band by it on both sides.
+# reference: HEC-RAS 5.0.4, read from RD-51 Figs 81-99 (printed pp. 56-64); at G2 and G4 its
+# peak speeds lie below the packages'.
+# Bands fixed on 2026-12-22 in commit afc070d, before the first run with them.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+G2,arrival_s,,,5,10,5,0.2,,,,Fig 4.27 G2,p. 75 (PDF 85)
+G2,peak_level_m,,600,2.8,3.25,0.05,,,2.83,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G2,p. 75 (PDF 85)
+G2,level_m,,600,1.25,1.35,0.05,,,,,Fig 4.27 G2,p. 75 (PDF 85)
+G2,peak_speed_ms,,600,4.5,5.4,0.1,,,4.1,HEC-RAS 5.0.4 (RD-51),Fig 4.28 G2,p. 77 (PDF 87)
+G4,arrival_s,,,10,15,5,0.2,,,,Fig 4.27 G4,p. 75 (PDF 85)
+G4,peak_level_m,,600,2.05,2.5,0.05,,,2.21,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G4,p. 75 (PDF 85)
+G4,level_m,,600,1.25,1.35,0.05,,,,,Fig 4.27 G4,p. 75 (PDF 85)
+G4,peak_speed_ms,,600,3.9,4.9,0.1,,,4.35,HEC-RAS 5.0.4 (RD-51),Fig 4.28 G4,p. 77 (PDF 87)
+G5,arrival_s,,,15,20,5,0.2,,19,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G5,p. 76 (PDF 86)
+G5,peak_level_m,,600,1.85,2.45,0.05,,,1.94,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G5,p. 76 (PDF 86)
+G5,level_m,,600,1.25,1.35,0.05,,,,,Fig 4.27 G5,p. 76 (PDF 86)
+G6,level_m,,20,6.95,7.1,0.1,,,7.05,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,60,5.4,5.55,0.1,,,5.4,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,90,4.3,4.45,0.1,,,,,Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,150,3.2,3.45,0.1,,,,,Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,200,2.5,2.7,0.1,,,,,Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,300,1.75,1.9,0.1,,,,,Fig 4.27 G6,p. 76 (PDF 86)
+G6,level_m,,600,1.28,1.38,0.1,,,1.3,HEC-RAS 5.0.4 (RD-51),Fig 4.27 G6,p. 76 (PDF 86)
+XS1,xs_peak_speed_ms,,,8.2,9.05,0.15,,,8.55,HEC-RAS 5.0.4 (RD-51),Fig 4.30,p. 79 (PDF 89)
+XS2,xs_peak_depth_m,,,2.7,3.1,0.05,,,2.85,HEC-RAS 5.0.4 (RD-51),Fig 4.31,p. 80 (PDF 90)
+XS2,xs_peak_speed_ms,,,4.0,6.2,0.1,,,4.98,HEC-RAS 5.0.4 (RD-51),Fig 4.31,p. 80 (PDF 90)

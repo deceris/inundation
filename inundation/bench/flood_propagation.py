@@ -44,21 +44,32 @@ import json
 import statistics
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
+    NotChecked,
     RadialInflowSolution,
     add_flux_argument,
     add_scheme_argument,
+    add_schemes_argument,
     build_channel_mesh,
+    check_limit,
+    check_range,
     check_state_health,
+    check_true,
+    checks_summary,
+    format_checks,
+    health_checks,
     l1_relative_error,
     max_relative_error,
     nearest_cell_indices,
+    order_suffix,
+    parse_schemes,
     resample_snapshots_uniform,
     save_cross_section,
     save_depth_contours,
@@ -135,20 +146,19 @@ CFL_INTERVAL_DEFAULT = 10
 REFERENCE_CELLS = 1400
 WET_TOL_M = 0.01  # front definition, shared by solver and reference
 
-# ── Correctness gates ───────────────────────────────────────────────────────
+# ── Limits of the checks (case_checks) ──────────────────────────────────────
 # Closed domain (reflective walls) started dry + a volume-conserving source
-# schedule, so the final volume should equal the injected volume. It does not,
-# and the residual is not one error but two of opposite sign whose balance
-# flips with both mesh and stopping time (+2.07 m^3 at dx=10 m/t=2 h against
-# -38.98 m^3 at dx=5 m/t=2 h). The positive term is the `max(h_new, 0.0)`
-# positivity clamp in vulkan/shaders/update.py, which fires at the wet/dry
-# margin and can only add mass; the negative term is not identified. Refinement
-# makes the aggregate worse because both terms accumulate over steps and the
-# CFL-bound step count grows as 1/dx. The gate therefore brackets the spec
-# configuration only, and its smallness there is a cancellation rather than a
-# bound — see docs/implementation/19-grid-convergence/results.md before
-# refining or reading anything into this number.
-GATE_VOLUME_DRIFT_REL = 1e-3
+# schedule, so the final volume should equal the injected volume. The
+# `max(h_new, 0.0)` positivity clamp in vulkan/shaders/update.py adds nothing
+# here: instrumented, it contributes exactly 0 at every mesh and stopping time
+# measured (docs/implementation/19-grid-convergence/results.md), and the probe
+# run below counts it again on every run (`probe_clamp_mass_m3`). The drift is
+# one signed float32 rounding error. The compensated update of effort 24
+# (docs/implementation/24-solver-accuracy-fixes/results.md) took it from
+# 2.6e-4 to about 2e-8, and it no longer grows under refinement. The limit was
+# 1e-3 until effort 72, set for the drift before that update; it is now the 1e-6
+# EA Test 1 (disconnected_water_body) holds its balance to on the same update.
+GATE_VOLUME_DRIFT_REL = 1e-6
 # Front celerity: the headline quantity of this test. Relative error of the
 # arrival time at each published gauge against the axisymmetric reference.
 # Measured 0.063 (the solver runs systematically ~5-6% fast); the reference
@@ -166,6 +176,9 @@ GATE_SPEED_L1_REL = 0.05
 GATE_ISOTROPY_M = 0.02
 # Repeat-to-repeat reproducibility (relative to peak depth).
 GATE_DETERMINISM_REL = 1e-4
+
+BENCHMARK = "flood_propagation"
+EFFORT_18 = "docs/implementation/18-flood-propagation"
 
 DEFAULT_OUTPUT_ROOT = ".tmp/flood-propagation-bench"
 # Default to the fully GPU-resident backend. Other retained Vulkan strategies
@@ -231,7 +244,7 @@ class PropagationSpec:
 
 @dataclass(frozen=True)
 class CaseMetrics:
-    """Metrics + gate outcomes for one (case, backend) against the reference."""
+    """The numbers of one (case, backend) against the reference; ``case_checks`` judges them."""
 
     case: str
     backend: str
@@ -251,8 +264,11 @@ class CaseMetrics:
     probe_speed_ref_ms: list[float]
     speed_l1_rel: float
     isotropy_excess_m: float
-    passed: bool
-    fail_reasons: list[str] = field(default_factory=list[str])
+    # Volume balance of the untimed probe run: final minus injected, and what the
+    # positivity clamp added (None where the backend does not count it).
+    probe_volume_drift_m3: float
+    probe_clamp_mass_m3: float | None
+    probe_volume_injected_m3: float | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +284,7 @@ class PerfMetrics:
     cell_steps_per_s: float
     deterministic: bool | None  # None when repeats < 2
     determinism_detail: str
+    repeat_max_rel_diff: float | None = None  # None when repeats < 2
 
 
 def _build_spec(args: argparse.Namespace) -> PropagationSpec:
@@ -404,6 +421,7 @@ def _run_once(
     output_interval_s: float,
     progress: bool,
     capture_momentum_snapshots: bool = False,
+    track_clamp_mass: bool = False,
 ) -> tuple[SWEWorkflow, WorkflowResult]:
     config = WorkflowConfig(
         mesh_source=str(mesh_path),
@@ -421,6 +439,7 @@ def _run_once(
         capture_momentum_snapshots=capture_momentum_snapshots,
         initial_state_order="original",
         solver_impl=backend,
+        track_clamp_mass=track_clamp_mass,
     )
     workflow = SWEWorkflow(config)
     workflow.prepare()
@@ -480,7 +499,7 @@ def _evaluate_case(
     radii = _gauge_radii(gauges)
 
     h_final = np.asarray(result.h_final, dtype=np.float32)
-    finite, min_depth, fail_reasons = check_state_health(h_final, min_depth_tol=-1e-6)
+    finite, min_depth, _ = check_state_health(h_final, min_depth_tol=-1e-6)
 
     injected = _injected_volume(spec)
     drift_rel = volume_drift_rel(result.volume_final_m3, injected)
@@ -523,25 +542,6 @@ def _evaluate_case(
     )
     isotropy_excess = diag_err - axis_err
 
-    if drift_rel > GATE_VOLUME_DRIFT_REL:
-        fail_reasons.append(f"volume_drift_rel:{drift_rel:.3e}>{GATE_VOLUME_DRIFT_REL:.0e}")
-    if not np.isfinite(arrival).all():
-        dry = [int(k) + 1 for k, a in enumerate(arrival) if not np.isfinite(a)]
-        fail_reasons.append(f"gauges_never_wetted:{dry}")
-    if max_arrival_err > GATE_ARRIVAL_ERR_REL:
-        fail_reasons.append(
-            f"arrival_err_rel:{max_arrival_err:.3f}>{GATE_ARRIVAL_ERR_REL} (front celerity)"
-        )
-    if depth_l1 > GATE_DEPTH_L1_REL:
-        fail_reasons.append(f"depth_l1_rel:{depth_l1:.3f}>{GATE_DEPTH_L1_REL}")
-    if speed_l1 > GATE_SPEED_L1_REL:
-        fail_reasons.append(f"speed_l1_rel:{speed_l1:.3f}>{GATE_SPEED_L1_REL}")
-    if isotropy_excess > GATE_ISOTROPY_M:
-        fail_reasons.append(
-            f"isotropy_excess:{isotropy_excess:.3f}>{GATE_ISOTROPY_M} "
-            f"(diagonal gauge tracks the reference worse than the axis gauges)"
-        )
-
     return CaseMetrics(
         case=spec.name,
         backend=backend,
@@ -561,9 +561,180 @@ def _evaluate_case(
         probe_speed_ref_ms=[float(s) for s in speed_ref],
         speed_l1_rel=speed_l1,
         isotropy_excess_m=isotropy_excess,
-        passed=not fail_reasons,
-        fail_reasons=fail_reasons,
+        probe_volume_drift_m3=float(probe_result.volume_final_m3 - probe_result.volume_injected_m3),
+        probe_clamp_mass_m3=probe_result.clamp_mass_m3,
+        probe_volume_injected_m3=float(probe_result.volume_injected_m3),
     )
+
+
+def run_label(metrics: CaseMetrics) -> str:
+    """The run a check belongs to: the case (it carries the order), plus a non-default backend."""
+    default = metrics.backend == DEFAULT_BACKENDS[0]
+    return metrics.case if default else f"{metrics.case}-{metrics.backend}"
+
+
+def case_checks(
+    metrics: CaseMetrics, *, repeats: int = 1, repeat_max_rel_diff: float | None = None
+) -> list[CheckItem]:
+    """Every check of one run, from its numbers. No solver.
+
+    Health: finite, no negative depth, the volume balance of the 5 h run and of the
+    probe run, no water from the positivity clamp, and repeats that reproduce when more
+    than one run was made. Against the radial reference: every gauge wetted, the
+    arrival times, the depth and speed profiles at the probe time, and the diagonal
+    gauge against the axis gauges.
+    """
+    run = run_label(metrics)
+    items: list[CheckItem] = [
+        # The repeats row is replaced below: this harness compares repeats within a
+        # tolerance, not bit for bit.
+        item
+        for item in health_checks(
+            run,
+            finite=metrics.h_final_finite,
+            min_depth_m=metrics.min_depth_m,
+            repeats=1,
+            repeats_identical=None,
+            volume_error=metrics.volume_drift_rel,
+            volume_limit=GATE_VOLUME_DRIFT_REL,
+            volume_basis="1e-6 of the injected volume: the plain is closed and starts dry, "
+            "so the final volume is the injected one. The compensated update of effort 24 "
+            "left 2.1e-8 to 2.3e-8 here, and EA Test 1 holds its balance to the same 1e-6; "
+            "the 1e-3 used until effort 72 was set for the drift before that update",
+        )
+        if not item.id.endswith("/health/repeats")
+    ]
+    repeats_id = f"{run}/health/repeats"
+    if repeats < 2 or repeat_max_rel_diff is None:
+        items.append(
+            NotChecked(
+                repeats_id,
+                "repeat runs reproduce",
+                f"{repeats} run was made; comparing repeats needs two or more",
+                run,
+            )
+        )
+    else:
+        items.append(
+            check_limit(
+                repeats_id,
+                f"largest depth difference between {repeats} repeat runs, over the peak depth",
+                repeat_max_rel_diff,
+                GATE_DETERMINISM_REL,
+                basis=f"1e-4 of the peak depth, fixed in the plan of effort 18 ({EFFORT_18})",
+                run=run,
+                kind="health",
+            )
+        )
+    injected = metrics.probe_volume_injected_m3
+    if injected is None or not injected > 0.0:
+        items.append(
+            NotChecked(
+                f"{run}/health/probe_volume_balance",
+                "volume balance of the probe run",
+                "the probe run's injected volume was not recorded",
+                run,
+            )
+        )
+    else:
+        items.append(
+            check_range(
+                f"{run}/health/probe_volume_balance",
+                "volume balance of the probe run, over its injected volume",
+                metrics.probe_volume_drift_m3 / injected,
+                -GATE_VOLUME_DRIFT_REL,
+                GATE_VOLUME_DRIFT_REL,
+                basis="the limit of the 5 h run, on the run the profiles are read from",
+                run=run,
+                kind="health",
+            )
+        )
+    clamp = metrics.probe_clamp_mass_m3
+    if clamp is None:
+        items.append(
+            NotChecked(
+                f"{run}/health/probe_clamp_m3",
+                "water added by the positivity clamp in the probe run",
+                f"the {metrics.backend} backend does not count it",
+                run,
+            )
+        )
+    else:
+        items.append(
+            check_range(
+                f"{run}/health/probe_clamp_m3",
+                "water added by the positivity clamp in the probe run",
+                clamp,
+                0.0,
+                0.0,
+                basis="the clamp may create no water; instrumented, it added exactly 0 at "
+                "every mesh and stopping time of effort 19",
+                run=run,
+                unit="m3",
+                kind="health",
+            )
+        )
+    reference = "the axisymmetric solve of the same inflow and friction on 1 m cells"
+    items.append(
+        check_true(
+            f"{run}/gauges_wetted",
+            "the front reaches all six published points within the run",
+            bool(np.isfinite(np.asarray(metrics.arrival_s, dtype=np.float64)).all()),
+            basis=f"{reference} wets all six within 65 min; the run lasts 5 h",
+            run=run,
+        )
+    )
+    items.append(
+        check_limit(
+            f"{run}/max_arrival_err_rel",
+            "largest error of the front arrival time at the six points, relative",
+            metrics.max_arrival_err_rel,
+            GATE_ARRIVAL_ERR_REL,
+            basis=f"0.10 against {reference}: the harness's limit since effort 18, whose "
+            "plan allowed 0.15. Not from an outside reference; it leaves room for what the "
+            "comparison cannot resolve: snapshots every 60 s (10 % of the arrival at the "
+            "nearest point, 2 % at the farthest) and about 1.5 % of the reference's own error",
+            run=run,
+        )
+    )
+    profile = (
+        f"0.05 against {reference}, over points 2 to 6: the harness's limit since effort "
+        "18, whose plan allowed {plan}. Not from an outside reference; the reference's own "
+        "depth error is about 0.3 %"
+    )
+    items.append(
+        check_limit(
+            f"{run}/depth_l1_rel",
+            "depth L1 error at the probe time, relative",
+            metrics.depth_l1_rel,
+            GATE_DEPTH_L1_REL,
+            basis=profile.format(plan="0.10"),
+            run=run,
+        )
+    )
+    items.append(
+        check_limit(
+            f"{run}/speed_l1_rel",
+            "speed L1 error at the probe time, relative",
+            metrics.speed_l1_rel,
+            GATE_SPEED_L1_REL,
+            basis=profile.format(plan="0.25"),
+            run=run,
+        )
+    )
+    items.append(
+        check_limit(
+            f"{run}/isotropy_excess_m",
+            "depth error of the diagonal point beyond the worst axis point",
+            metrics.isotropy_excess_m,
+            GATE_ISOTROPY_M,
+            basis="0.02 m, fixed in the plan of effort 18: the exact solution is "
+            "axisymmetric, so the point at 45 degrees must follow it as the axis points do",
+            run=run,
+            unit="m",
+        )
+    )
+    return items
 
 
 def _safe_gif_frames(frames: int) -> int:
@@ -581,6 +752,8 @@ def _run_group(
     args: argparse.Namespace,
 ) -> tuple[CaseMetrics, PerfMetrics]:
     n_cells = spec.nx * spec.ny
+    # Labels the plots; the backend alone at first order.
+    run = f"{backend}{order_suffix(spec.scheme)}"
 
     for w in range(args.warmup):
         print(f"[{spec.name}/{backend}] warmup {w + 1}/{args.warmup}")
@@ -628,12 +801,16 @@ def _run_group(
         t_end_s=spec.probe_time_s,
         output_interval_s=spec.probe_time_s,
         progress=args.solver_progress,
+        # Only here: the timed runs stay as they were. The count reads a buffer the
+        # update writes beside the state, so it leaves the depths unchanged.
+        track_clamp_mass=True,
     )
 
     case_metrics = _evaluate_case(spec, backend, workflow, result, probe)
 
     deterministic: bool | None = None
     determinism_detail = "skipped (repeats=1)"
+    max_rel_diff: float | None = None
     if len(final_states) >= 2:
         scale = max(float(np.abs(final_states[0]).max()), 1e-12)
         max_rel_diff = max(
@@ -658,6 +835,7 @@ def _run_group(
         cell_steps_per_s=(steps_total * n_cells) / median_wall_s if median_wall_s > 0 else 0.0,
         deterministic=deterministic,
         determinism_detail=determinism_detail,
+        repeat_max_rel_diff=max_rel_diff,
     )
 
     if args.gif and backend == args.gif_backend:
@@ -687,7 +865,7 @@ def _run_group(
             gif_result.snap_times,
             wse[:, selected],
             [str(i + 1) for i in selected],
-            Path(args.output_dir) / f"test4-water-levels-{backend}.png",
+            Path(args.output_dir) / f"test4-water-levels-{run}.png",
             ylabel="Water level [m]",
             title="Test 4 flood-front water levels",
         )
@@ -699,13 +877,13 @@ def _run_group(
                 gif_result.snap_times,
                 speed[:, selected],
                 [str(i + 1) for i in selected],
-                Path(args.output_dir) / f"test4-velocities-{backend}.png",
+                Path(args.output_dir) / f"test4-velocities-{run}.png",
                 ylabel="Speed [m/s]",
                 title="Test 4 flood-front velocities",
             )
         else:
             print(
-                f"[{spec.name}/{backend}] WARNING: omitted test4-velocities-{backend}.png; momentum snapshots unavailable"
+                f"[{spec.name}/{backend}] WARNING: omitted test4-velocities-{run}.png; momentum snapshots unavailable"
             )
         times = np.asarray(gif_result.snap_times, dtype=np.float64)
         picks = [int(np.argmin(abs(times - target))) for target in (3600.0, 10800.0)]
@@ -723,7 +901,7 @@ def _run_group(
         save_depth_contours(
             grids,
             [times[p] for p in picks],
-            Path(args.output_dir) / f"test4-depth-contours-{backend}.png",
+            Path(args.output_dir) / f"test4-depth-contours-{run}.png",
             extent=(0.0, spec.domain_x_m, 0.0, spec.domain_y_m),
         )
         line_order = np.argsort(gauges[:, 0])
@@ -732,7 +910,7 @@ def _run_group(
         save_cross_section(
             distance,
             gif_result.snapshots[one_hour][cells[line_order]],
-            Path(args.output_dir) / f"test4-depth-cross-section-{backend}.png",
+            Path(args.output_dir) / f"test4-depth-cross-section-{run}.png",
             ylabel="Depth [m]",
             title="Test 4 depth cross-section at 1 hour",
         )
@@ -740,7 +918,7 @@ def _run_group(
             save_cross_section(
                 distance,
                 speed[one_hour, line_order],
-                Path(args.output_dir) / f"test4-velocity-cross-section-{backend}.png",
+                Path(args.output_dir) / f"test4-velocity-cross-section-{run}.png",
                 ylabel="Speed [m/s]",
                 title="Test 4 velocity cross-section at 1 hour",
             )
@@ -759,22 +937,20 @@ def _run_group(
 def _print_report(all_metrics: list[CaseMetrics], all_perf: list[PerfMetrics]) -> None:
     print()
     print(
-        f"gates: volume_drift<={GATE_VOLUME_DRIFT_REL:.0e} min_depth>=0 finite "
+        f"limits: volume_drift<={GATE_VOLUME_DRIFT_REL:.0e} min_depth>=0 finite "
         f"arrival_err<={GATE_ARRIVAL_ERR_REL} depth_l1<={GATE_DEPTH_L1_REL} "
         f"speed_l1<={GATE_SPEED_L1_REL} isotropy<={GATE_ISOTROPY_M}"
     )
     print(
         f"{'case':12} {'backend':24} {'vol_drift':>9} {'min_h':>10} {'arr_err':>8} "
-        f"{'depth_l1':>9} {'speed_l1':>9} {'isotropy':>9} {'pass':>5}"
+        f"{'depth_l1':>9} {'speed_l1':>9} {'isotropy':>9}"
     )
     for m in all_metrics:
         print(
             f"{m.case:12} {m.backend:24} {m.volume_drift_rel:9.3e} {m.min_depth_m:10.3e} "
             f"{m.max_arrival_err_rel:8.3f} {m.depth_l1_rel:9.3f} {m.speed_l1_rel:9.3f} "
-            f"{m.isotropy_excess_m:9.3f} {m.passed!s:>5}"
+            f"{m.isotropy_excess_m:9.3f}"
         )
-        for reason in m.fail_reasons:
-            print(f"  !! {reason}")
         radii = " ".join(f"{r:8.1f}" for r in m.gauge_radii_m)
         print(f"  gauge radius        [m]: {radii}")
         print("  front arrival     [min]: " + " ".join(f"{a / 60:8.2f}" for a in m.arrival_s))
@@ -826,6 +1002,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cfl-interval", type=int, default=CFL_INTERVAL_DEFAULT)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_schemes_argument(parser)
     add_flux_argument(parser)
     parser.add_argument("--repeats", type=int, default=2, help=">=2 enables determinism check")
     parser.add_argument("--warmup", type=int, default=1)
@@ -847,6 +1024,14 @@ def main() -> int:
             print(f"unknown backend {backend_name!r}; choose from {AVAILABLE_BACKENDS}")
             return 2
     backends: list[BackendImpl] = [cast("BackendImpl", b) for b in raw_backends]
+    try:
+        schemes = parse_schemes(args.schemes or args.scheme)
+    except ValueError as exc:
+        print(exc)
+        return 2
+    if schemes != ["fv1_heun"] and backends != ["gpu_resident_batch"]:
+        print("a second-order scheme runs on gpu_resident_batch only")
+        return 2
     if args.gif_backend is None:
         args.gif_backend = backends[0]
 
@@ -876,14 +1061,25 @@ def main() -> int:
 
     all_metrics: list[CaseMetrics] = []
     all_perf: list[PerfMetrics] = []
-    for backend in backends:
-        metrics, perf = _run_group(spec, mesh_path, backend, args)
-        all_metrics.append(metrics)
-        all_perf.append(perf)
+    for scheme in schemes:
+        # First order keeps the case name; another order is a case of its own.
+        order_spec = replace(spec, name=f"{spec.name}{order_suffix(scheme)}", scheme=scheme)
+        for backend in backends:
+            metrics, perf = _run_group(order_spec, mesh_path, backend, args)
+            all_metrics.append(metrics)
+            all_perf.append(perf)
 
     _print_report(all_metrics, all_perf)
+    items: list[CheckItem] = []
+    for metrics, perf in zip(all_metrics, all_perf, strict=True):
+        items += case_checks(
+            metrics, repeats=perf.repeats, repeat_max_rel_diff=perf.repeat_max_rel_diff
+        )
+    checks = checks_summary(BENCHMARK, items)
+    print("\n".join(format_checks(checks)))
 
     summary = {
+        "passed": checks["passed"],
         "gates": {
             "volume_drift_rel": GATE_VOLUME_DRIFT_REL,
             "arrival_err_rel": GATE_ARRIVAL_ERR_REL,
@@ -896,14 +1092,13 @@ def main() -> int:
         "probe_time_s": spec.probe_time_s,
         "correctness": [asdict(m) for m in all_metrics],
         "performance": [asdict(p) for p in all_perf],
+        "checks": checks,
     }
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\n[summary] {summary_path}")
-
-    correctness_ok = all(m.passed for m in all_metrics)
-    determinism_ok = all(p.deterministic is not False for p in all_perf)
-    return 0 if (correctness_ok and determinism_ok) else 1
+    print(f"RESULT: {'PASS' if checks['passed'] else 'FAIL'}")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

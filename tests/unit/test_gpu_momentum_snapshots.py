@@ -238,6 +238,7 @@ class TestStateAtOutputTime:
             assert hu[k].tobytes() == stopped.download_hu().tobytes()
             assert hv[k].tobytes() == stopped.download_hv().tobytes()
 
+    @pytest.mark.slow  # 3.9 s
     def test_dried_inactive_blocks_hold_zero_momentum(
         self, grid: MeshGeometry, make_resident: Callable[..., Any]
     ) -> None:

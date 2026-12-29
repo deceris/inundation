@@ -326,3 +326,22 @@ def test_the_backwater_reference_rises_towards_a_high_level() -> None:
     x = np.linspace(100.0, 2900.0, 8)
     depths = gradually_varied_profile(x, 0.8, 0.25)
     assert (np.diff(depths) > 0.0).all()
+
+
+def _uniform_rows(coarse: float, fine: float, dt: tuple[float, float]) -> list[dict[str, Any]]:
+    return [
+        {"depth_error_rel": coarse, "mean_dt_s": dt[0]},
+        {"depth_error_rel": fine, "mean_dt_s": dt[1]},
+    ]
+
+
+def test_the_uniform_order_of_an_error_that_halves_only_with_the_time_step() -> None:
+    from inundation.bench.open_boundary import _uniform_order
+
+    # The MUSCL figures of effort 63: dt shrinks 1.71 times when dx halves. The check
+    # that judges the order is built in test_bench_open_boundary.py.
+    rows = _uniform_rows(5.40e-3, 3.15e-3, (1.087, 0.635))
+    _uniform_order(rows)
+    assert rows[1]["order"] == pytest.approx(0.777, abs=1e-3)
+    assert rows[1]["order_dt"] == pytest.approx(1.0, abs=0.01)
+    assert rows[1]["coarse_depth_error_rel"] == 5.40e-3

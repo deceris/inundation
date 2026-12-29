@@ -23,8 +23,9 @@ unambiguous momentum signature.
 
 ### Adaptation
 
-The published inflow is an upstream *boundary* condition; this solver has
-no open boundaries, so the hydrograph is injected as a line of
+The published inflow is an upstream *boundary* condition. The solver has
+open boundaries (efforts 21 and 29), but this harness injects the hydrograph
+by choice as a line of
 near-boundary **volume sources** hugging the x = 0 wall (1 s
 piecewise-constant phases, volume-exact). Volume sources carry no momentum
 vector — the wave acquires all momentum on the slope descent, exactly as in
@@ -35,8 +36,8 @@ not discriminate momentum. See the
 [effort plan](../../../docs/implementation/16-momentum-obstruction/plan.md)
 and [decisions.md](../../../docs/planning/decisions.md).
 
-No closed form exists (model-_intercomparison_ benchmark), so gates are
-invariant/qualitative, not an error norm.
+No closed form exists (model-_intercomparison_ benchmark), so the checks are
+invariants of the setup and the envelope of the published packages, not an error norm.
 
 ## Setup
 
@@ -54,19 +55,25 @@ invariant/qualitative, not an error norm.
 | `dt_max` / `dt_init` | 2.0 s / 1e-2 s                   | timestep bounds               |
 | `cfl_interval`       | 10                               | steps per CFL recompute       |
 
-## Gates
+## Checks
 
-| Gate                        | Threshold      | Notes                                            |
-| --------------------------- | -------------- | ------------------------------------------------ |
-| `GATE_VOLUME_DRIFT_REL`     | 5e-5           | final volume vs injected hydrograph volume       |
-| positivity + finite         | min depth ≥ 0  | wetting/drying stability                         |
-| `GATE_POINT1_PONDED_M`      | 0.05 m         | first depression retains a settled pond          |
-| `GATE_PONDS_BELOW_CREST_M`  | 0.005 m        | both pond surfaces below the crest (disconnected)|
-| `GATE_POINT2_MIN_DEPTH_M`   | 0.02 m         | momentum signature: second depression ponded     |
-| `GATE_CONTROL_POINT2_MAX_M` | 0.005 m        | still-water control leaves Point 2 dry           |
-| `GATE_DETERMINISM_REL`      | 2e-3           | run-to-run reproducibility                       |
+Every comparison is a check that passes or fails, and a failed check fails the benchmark;
+a known failure carries its written explanation in the harness and still fails
+([72-checks-and-explanations](../../docs/implementation/72-checks-and-explanations/plan.md)).
+The checks are built in `run_checks`, for every backend and order that is run.
 
-Mass balance is the anchor gate (closed walls + volume-conserving
+The timed run:
+
+| Check                             | Limit          | Basis                                            |
+| --------------------------------- | -------------- | ------------------------------------------------ |
+| volume balance                    | 5e-5           | final volume vs injected hydrograph volume       |
+| depth finite, not negative        | -1e-6 m        | round-off of the wetting and drying clamp        |
+| depth at Point 1 at the end       | ≥ 0.05 m       | first depression retains a settled pond          |
+| higher pond surface minus crest   | ≤ -0.005 m     | both pond surfaces below the crest (disconnected)|
+| depth at Point 2 at the end       | ≥ 0.02 m       | momentum signature: second depression ponded     |
+| difference between repeat runs    | 2e-3           | only with `--repeats` ≥ 2; one run is "not checked" |
+
+Mass balance is the anchor (closed walls + volume-conserving
 sources). Every backend is paired with an untimed **still-water control**:
 the inflow volume placed at rest in the first depression, filled to the
 crest (the deepest lake inertia-free transport could build — the dataset
@@ -74,14 +81,40 @@ sizes the inflow to the depression's capacity by design, so Point 1's
 settled surface ends only ~9 mm below the crest and the disconnection
 margin is accordingly 5 mm). Only if the
 control leaves Point 2 dry can inflow-run ponding be attributed to
-momentum — on the current solver the control leaks over the crest from
-rest (the known deferred Audusse well-balance gap), so the case honestly
-FAILs with a `well_balance_leak` reason until that scheme change lands.
+momentum, so the control carries its own checks: Point 2 no deeper than 0.005 m, its
+volume balance against the volume it started with, depth finite and not negative.
+Since the well-balance fix of effort 17 the control leaves Point 2
+exactly dry.
 Dryness of the obstruction is asserted via **water-surface elevation**
 (both ponds below the crest), not the crest cell's raw depth: at dx = 2 m
 the crest gauge retains a thin residual film — an inherent SWE
-wetting/drying artifact. Determinism is tolerance-based, not bit-exact
-(see the `atomicAdd` note in [dambreak.md](dambreak.md)).
+wetting/drying artifact. The default `gpu_resident_batch` repeats
+bit-identically; the repeat check is a tolerance so that the atomic
+fallback can also be scored (see the determinism note in [dambreak.md](dambreak.md)).
+
+The series run: after the timed runs, one untimed run at the spec's 2 s output with
+momentum snapshots gives the level at both points and the speed at Point 1 (depth of at
+least 0.01 m), written to `test3-series-<backend>.csv`. `Test3envelope.csv` holds the
+spread of the full shallow-water packages read from Figure 4.8: arrival, peak level, level
+at 600 s at both points and peak speed at Point 1, and HEC-RAS 5.0.4 from RD-51. Each of
+its 7 values is a check: the run must lie inside the band widened by the reading
+uncertainty. The series run also carries its own volume balance and depth checks.
+
+The envelope file's header names the figure, the page, the packages in the band and any
+left out, with the report's reason. The bands were fixed on 2026-12-22, before the first
+run with them. Bands and readings:
+[57-ea-envelopes](../../docs/implementation/57-ea-envelopes/plan.md).
+
+### Known failure
+
+At first order the peak level at Point 2 is 9.797 m against 9.805 to 9.836 m ± 0.003 m:
+0.005 m under the band, so the check fails and the benchmark fails. Less water crosses the
+crest at first order (0.047 m at Point 2 against 0.058 m with the second-order scheme,
+which is inside the band at 9.808 m); why is not investigated. The explanation is written
+at the check (`LOW_POND_BEHIND_THE_OBSTRUCTION`) and the report shows it beside the
+failure, and says so when the value moves by more than 1 mm.
+
+`summary.json` holds the check list under `checks` and the overall verdict under `passed`.
 
 ## Backends
 
@@ -119,6 +152,7 @@ make playback lurch when the inflow stops.
   snapshot).
 - `--gif` — top-down 2D terrain + depth-heatmap animation.
 - `--gif-backend` / `--gif-frames` — animation controls.
+- `--scheme` — `fv1_heun` (default), `muscl_heun` or `muscl_hancock` (the last two on `gpu_resident_batch` only); `--schemes` takes a CSV of them and runs each. A MUSCL run is its own case (`<case>-muscl_heun`); its envelope rows and plots carry `-muscl_heun`.
 
 With `--gif` a longitudinal **side-view** profile animation is emitted
 alongside the top-down heatmap (same untimed run).
@@ -128,7 +162,7 @@ alongside the top-down heatmap (same untimed run).
 Written under `.tmp/momentum-obstruction-bench/`:
 
 - `obstruction-v2-<nx>x<ny>.parquet` — generated mesh.
-- `summary.json` — gates, per-point levels/WSE, correctness + perf metrics.
+- `summary.json` — the check list, per-point levels/WSE and the performance numbers.
 - `obstruction-<backend>-2d.gif` — top-down terrain + depth heatmap of the
   surge overtopping the obstruction.
 - `obstruction-<backend>-side.gif` — longitudinal side view (bed +
@@ -136,7 +170,5 @@ Written under `.tmp/momentum-obstruction-bench/`:
 
 ## Measured result (MoltenVK, `gpu_resident_batch`)
 
-PASS — mass balance = 4.3e-6, min h = 0.0, Point 1 depth = 0.148 m, Point 2
-depth = 0.142 m (momentum overtopping), both ponds ~0.45 m below the crest
-(disconnected), determinism ✓. See
+See
 [results.md](../../../docs/implementation/16-momentum-obstruction/results.md).

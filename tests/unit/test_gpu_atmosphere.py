@@ -33,7 +33,7 @@ from inundation.workflow import (
     WorkflowResult,
 )
 
-from ._fixtures import requires_vulkan
+from ._fixtures import requires_vulkan, slow_cases
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -50,7 +50,8 @@ ACROSS = 2
 # A 20 hPa fall along the channel, far steeper than a storm's: about 0.2 m of head.
 PRESSURE_DROP_PA = 2000.0
 Variant = Literal["baseline", "gpu_resident_batch", "muscl"]
-VARIANTS = pytest.mark.parametrize("variant", ["gpu_resident_batch", "muscl", "baseline"])
+VARIANT_NAMES: tuple[Variant, ...] = ("gpu_resident_batch", "muscl", "baseline")
+VARIANTS = pytest.mark.parametrize("variant", VARIANT_NAMES)
 
 
 def _flat(x: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -120,7 +121,8 @@ def _volume(workflow: SWEWorkflow, h: NDArray[np.float32]) -> float:
     return float((h.astype(np.float64) * workflow.geom.area.astype(np.float64)).sum())
 
 
-@VARIANTS
+# baseline 7.7 s, muscl 2.6 s
+@pytest.mark.parametrize("variant", slow_cases(VARIANT_NAMES, "baseline", "muscl"))
 def test_still_water_at_the_inverse_barometer_level_stays_at_rest(
     tmp_path: Path, variant: Variant
 ) -> None:
@@ -141,7 +143,7 @@ def test_still_water_at_the_inverse_barometer_level_stays_at_rest(
     assert speed < 1e-4, f"the water moved, unit discharge {speed:.2e} m^2/s"
 
 
-@VARIANTS
+@pytest.mark.parametrize("variant", slow_cases(VARIANT_NAMES, "baseline"))  # 7.5 s
 def test_still_water_under_a_low_stays_at_rest_next_to_a_stage(
     tmp_path: Path, variant: Variant
 ) -> None:
@@ -173,7 +175,7 @@ def _rising(x: NDArray[np.float64]) -> NDArray[np.float64]:
     return 2.0 * x / LENGTH_M - 1.0
 
 
-@VARIANTS
+@pytest.mark.parametrize("variant", slow_cases(VARIANT_NAMES, "baseline"))  # 2.4 s
 def test_a_held_stage_below_the_bed_stays_dry_under_a_low(tmp_path: Path, variant: Variant) -> None:
     # The bed rises from -1 m to +1 m eastwards; water stands at 0 in the west half.
     # The stage beyond the east end is 0.5 m below its bed, and a uniform 30 hPa low
@@ -247,6 +249,7 @@ WIND_MS = 20.0
 
 
 @VARIANTS
+@pytest.mark.slow  # 7.2 to 74.5 s
 def test_a_steady_wind_sets_the_surface_up(tmp_path: Path, variant: Variant) -> None:
     workflow, result = _wind_setup_run(tmp_path, variant)
     x = _x(workflow)
@@ -272,6 +275,7 @@ def test_a_steady_wind_sets_the_surface_up(tmp_path: Path, variant: Variant) -> 
     assert _volume(workflow, result.h_final) == pytest.approx(v0, rel=rel)
 
 
+@pytest.mark.slow  # 2.8 s
 def test_a_passing_storm_keeps_the_volume(tmp_path: Path) -> None:
     """A Holland vortex crossing the channel, ramped between track samples."""
 

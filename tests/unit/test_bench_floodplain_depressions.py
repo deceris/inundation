@@ -14,25 +14,38 @@ GPU-required).
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
 import numpy as np
 import pytest
 
 from inundation.bench.common import (
     AsciiGrid,
+    Check,
+    NotChecked,
     block_average_grid,
+    checks_summary,
     depression_basin,
     load_ascii_grid,
+    load_bands,
     resample_snapshots_uniform,
 )
 from inundation.bench.floodplain_depressions import (
+    BENCHMARK,
     DEFAULT_DATASET_DIR,
     DOMAIN_L_M,
+    ENVELOPE_FILENAME,
+    CaseMetrics,
     DepressionSpec,
     _bed_grid,
     _hydrograph_phases,
     _injected_volume,
     _load_gauges,
     _load_hydrograph,
+    run_checks,
 )
 from inundation.workflow import PointSource
 
@@ -259,3 +272,104 @@ class TestFrameResampling:
     def test_rejects_mismatched_lengths(self) -> None:
         with pytest.raises(ValueError, match="equal length"):
             resample_snapshots_uniform([np.zeros(1, dtype=np.float32)], [0.0, 1.0], 2)
+
+
+# ── Checks on the recorded values ────────────────────────────────────────────
+
+RECORDED = Path(__file__).parent / "assets" / "floodplain_depressions_recorded.json"
+RUN = "gpu_resident_batch"
+# The recorded run did not store the health numbers of its series run.
+HEALTHY_SERIES = {"finite": True, "min_depth_m": 0.0, "volume_drift_rel": 0.0}
+
+
+def _recorded_block(
+    *,
+    repeat_diff_rel: float | None = None,
+    series: dict[str, Any] | None = None,
+    **changes: Any,
+) -> dict[str, Any]:
+    run = json.loads(RECORDED.read_text(encoding="utf-8"))["runs"][RUN]
+    bands = load_bands(DEFAULT_DATASET_DIR / ENVELOPE_FILENAME)
+    assert [(b.point, b.quantity) for b in bands] == [(p, q) for p, q, _ in run["bands"]]
+    moved = changes.pop("bands", {})
+    values = [moved.get((p, q), float(value)) for p, q, value in run["bands"]]
+    metrics = replace(CaseMetrics(**run["metrics"]), **changes)
+    items = run_checks(
+        RUN,
+        metrics,
+        bands,
+        values,
+        series or HEALTHY_SERIES,
+        repeats=1 if repeat_diff_rel is None else 2,
+        repeat_diff_rel=repeat_diff_rel,
+    )
+    assert all(isinstance(i, (Check, NotChecked)) for i in items)  # nothing is context
+    return checks_summary(BENCHMARK, items)
+
+
+def _failed(block: dict[str, Any]) -> dict[str, str]:
+    return {row["id"]: row["state"] for row in block["checks"] if not row["passed"]}
+
+
+@requires_ea_dataset
+def test_the_recorded_run_passes_every_check() -> None:
+    block = _recorded_block()
+    assert block["passed"] is True
+    # timed run: 3 health and 4 terrain bounds; series run: 3 health and 32 bands
+    assert block["counts"]["checks"] == 42
+    assert block["counts"]["context"] == 0
+    assert [row["id"] for row in block["not_checked"]] == [
+        f"{RUN}/health/repeats",
+        f"{RUN}-series/health/repeats",
+    ]
+    by_id = {row["id"]: row for row in block["checks"]}
+    # A point that stays dry in every package: depth 0, read to 0.01 m.
+    dry = by_id[f"{RUN}/P13/depth_m@172800s"]
+    assert (dry["value"], dry["low"], dry["high"]) == (0.0, -0.01, 0.01)
+    assert "stays dry in every full shallow-water package" in dry["basis"]
+    level = by_id[f"{RUN}/P12/level_m@86400s"]
+    assert level["high"] == pytest.approx(8.9) and level["value"] == pytest.approx(8.8941, abs=1e-4)
+
+
+@requires_ea_dataset
+def test_a_level_outside_the_packages_fails_without_an_explanation() -> None:
+    # 5 mm above the packages' highest final level at point 12, beyond the reading error.
+    block = _recorded_block(bands={("P12", "level_m"): 8.906})
+    assert _failed(block) == {f"{RUN}/P12/level_m@86400s": "unexplained"}
+    assert block["passed"] is False
+
+
+@requires_ea_dataset
+@pytest.mark.parametrize(
+    ("changes", "check"),
+    [
+        ({"volume_drift_rel": 3e-4}, "health/volume_balance"),
+        ({"volume_drift_rel": float("inf")}, "health/volume_balance"),
+        ({"h_final_finite": False}, "health/finite"),
+        ({"min_depth_m": -1e-3}, "health/min_depth_m"),
+        ({"max_above_sill_m": 0.04}, "terrain/pond_above_sill_m"),
+        ({"full_basin_capacity_rel": 1.1}, "terrain/full_basin_capacity_rel"),
+        ({"ponded_storage_frac": 0.8}, "terrain/ponded_storage_frac"),
+        ({"far_column_max_depth_m": 0.06}, "terrain/far_column_depth_m"),
+    ],
+)
+def test_each_limit_of_the_timed_run_fails_the_benchmark(
+    changes: dict[str, Any], check: str
+) -> None:
+    assert _failed(_recorded_block(**changes)) == {f"{RUN}/{check}": "unexplained"}
+
+
+@requires_ea_dataset
+def test_the_series_run_has_its_own_health_checks() -> None:
+    block = _recorded_block(series=HEALTHY_SERIES | {"volume_drift_rel": 1e-3})
+    assert _failed(block) == {f"{RUN}-series/health/volume_balance": "unexplained"}
+
+
+@requires_ea_dataset
+def test_repeat_runs_are_judged_on_their_difference_when_there_are_two() -> None:
+    block = _recorded_block(repeat_diff_rel=2e-6)
+    row = next(r for r in block["checks"] if r["id"] == f"{RUN}/health/repeats")
+    assert (row["value"], row["high"], row["passed"]) == (2e-6, 1e-4, True)
+    assert _failed(_recorded_block(repeat_diff_rel=1e-3)) == {
+        f"{RUN}/health/repeats": "unexplained"
+    }

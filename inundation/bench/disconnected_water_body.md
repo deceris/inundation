@@ -37,24 +37,31 @@ drying over a crest, and a water body cut off from the boundary.
 The level table is piecewise linear with breakpoints on whole minutes. A constant stretch
 is one phase; a ramp is 60 s phases at the level of each phase's middle.
 
-## Gates
+## Checks
 
-| Gate | Threshold | Notes |
+The rule is in
+[docs/implementation/72-checks-and-explanations/](../../../docs/implementation/72-checks-and-explanations/plan.md):
+every comparison with a reference is a check that passes or fails, and the health checks
+decide the verdict in every run. `run_checks` builds the list from the run's numbers. The
+limits are those fixed in the plan of effort 38; none was changed.
+
+| Check | Limit | Basis |
 | --- | --- | --- |
-| `GATE_PEAK_LEVEL_M` | 0.01 m | peak at both points against 10.35 m |
-| `GATE_FINAL_ABOVE_SILL_M` | 0.01 m | the report's packages end up to 0.01 m above the sill |
-| `GATE_FINAL_BELOW_SILL_M` | 0.005 m | water at rest behind a sill does not fall below it |
-| `GATE_POND_LEVEL_M` | 0.002 m | the two points agree at the end |
-| `GATE_SILL_AGAINST_REPORT_M` | 0.005 m | the 10 m bed's sill against the report's 10.25 m |
-| `GATE_BALANCE_REL` | 1e-6 | initial plus in, less out, less final, over the volume in |
-| positivity and finite | min h >= 0 | |
-| repeat runs | bit-identical | with `--repeats` of 2 or more |
+| every depth finite, smallest depth | yes, >= 0 | health |
+| balance | 1e-6 | initial plus in, less out, less final, over the volume in |
+| positivity clamp | 0 m³ | the clamp may create no water |
+| repeat runs | bit-identical | only with `--repeats` of 2 or more; one run is not judged |
+| one sill | yes | both points drain over the same sill of the bed |
+| sill of the 10 m bed | 10.25 m ± 0.005 m | the report's figure; the crest is rounded over one cell |
+| peak at both points | 10.35 m ± 0.01 m | the level the boundary holds; the report's expected peak |
+| final level above the sill, both points | -0.005 to 0.01 m | the report's packages end up to 0.01 m above the sill |
+| pond level | 0.002 m | the two points agree at the end: water at rest |
 
 The sill is computed from the bed the run sees (`bench/common.depression_basin`), so the
-final-level gates do not rest on the report's rounded figure.
+final-level checks do not rest on the report's rounded figure.
 
-Each run is made at first order and with `reconstruction="muscl"`
-(`--reconstructions` to choose); tables, plots and animations carry both.
+Each run is made at first order and with `scheme="muscl_heun"`
+(`--schemes` to choose); tables, plots and animations carry both.
 
 ## Running
 
@@ -71,7 +78,8 @@ just benchmark-water-body
 
 ## Artifacts
 
-Written under `.tmp/disconnected-water-body-bench/` (`--output-dir` to change): the mesh, `summary.json`,
+Written under `.tmp/disconnected-water-body-bench/` (`--output-dir` to change): the mesh, `summary.json`
+(the check list under `checks`, the verdict under `passed`),
 `levels.png` (level at the two points over time, with the sill) and, with `--gif`,
 `test1-<order>-depth-2d.gif` (depth from above) and `test1-<order>-profile.gif` (bed and water surface
 along the floodplain). The animations use the first run's own 60 s outputs.

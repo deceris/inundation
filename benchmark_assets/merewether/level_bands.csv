@@ -1,0 +1,21 @@
+# Merewether, ARR Project 15 report P15/S2/023 (Smith and Wasko 2012, CC BY 4.0): bands on the
+# water level [m AHD] at the five flood marks, from the values in published_levels.csv.
+# "MWR_00xx" (measured): low = the physical model's steady level, high = the June 2007 flood mark
+#   (Table 4, p. 29; the model sits 0.09 m under every mark); reference = the physical model.
+# "MWR_00xx models": low and high = MIKE FLOOD and TUFLOW at 1 m with buildings excluded
+#   (Table 8, p. 41); reference = TUFLOW.
+# uncertainty 0.10 m on both: the report calls a match within 90 mm "within an acceptable range
+#   for a flood study" (p. 30) and states no measurement error for the model's levels.
+# final_level_m is the last output of the steady 19.7 m3/s run.
+# Bands fixed on 2026-12-23 in docs/implementation/68-merewether/plan.md, before the first run.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+MWR_0042,final_level_m,,,23.27,23.36,0.10,,,23.27,WRL physical model,Table 4,p. 29
+MWR_0043,final_level_m,,,23.05,23.14,0.10,,,23.05,WRL physical model,Table 4,p. 29
+MWR_0044,final_level_m,,,22.92,23.01,0.10,,,22.92,WRL physical model,Table 4,p. 29
+MWR_0031,final_level_m,,,19.89,19.98,0.10,,,19.89,WRL physical model,Table 4,p. 29
+MWR_0032,final_level_m,,,18.29,18.38,0.10,,,18.29,WRL physical model,Table 4,p. 29
+MWR_0042 models,final_level_m,,,23.56,23.57,0.10,,,23.56,TUFLOW 1 m,Table 8,p. 41
+MWR_0043 models,final_level_m,,,23.10,23.11,0.10,,,23.11,TUFLOW 1 m,Table 8,p. 41
+MWR_0044 models,final_level_m,,,22.77,22.79,0.10,,,22.77,TUFLOW 1 m,Table 8,p. 41
+MWR_0031 models,final_level_m,,,20.08,20.09,0.10,,,20.08,TUFLOW 1 m,Table 8,p. 41
+MWR_0032 models,final_level_m,,,18.34,18.36,0.10,,,18.36,TUFLOW 1 m,Table 8,p. 41

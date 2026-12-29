@@ -6,6 +6,12 @@ time (Thacker 1981, J. Fluid Mech. 107). The velocity is uniform over the wet
 region, which is what makes the case sensitive to momentum in cells at the
 shoreline: the front fixes of effort 24 can only show up on a case like this.
 
+Checks (``bowl_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md):
+finite, no negative depth, volume conserved, nothing clamped, identical repeats when
+more than one run was made; against the exact solution the mean depth error at nx 200
+and the speed in thin films. The final-time depth and speed errors and the share of
+wrongly wet cells are context: the exact solution gives them, no document gives a limit.
+
 Run::
 
     .venv/bin/python -m inundation.bench.parabolic_bowl --nx 200 --periods 3
@@ -25,7 +31,17 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from inundation.bench.common import add_flux_argument, add_scheme_argument
+from inundation.bench.common import (
+    CheckItem,
+    add_flux_argument,
+    add_scheme_argument,
+    check_limit,
+    check_range,
+    checks_summary,
+    context,
+    format_checks,
+    health_checks,
+)
 from inundation.tuning import CFL_DEFAULT, GRAVITY_G, scheme_solver_args
 
 if TYPE_CHECKING:
@@ -45,6 +61,14 @@ GATE_NX = 200
 GATE_DEPTH_L1 = 0.18
 GATE_FILM_SPEED_MS = 1.0
 GATE_VOLUME_DRIFT = 1e-7
+BENCHMARK = "parabolic_bowl"
+NO_LIMIT_REASON = (
+    "the exact solution gives this error, but no document gives a limit for it. The error "
+    "grows steadily over the three periods as the first-order scheme damps the sloshing "
+    "mode (effort 63, section 5), so the final-time value is the mean depth error the "
+    "check judges, at its largest"
+)
+OFF_GRID_REASON = f"the limit of the mean depth error is fixed at nx {GATE_NX} only"
 
 
 def omega() -> float:
@@ -103,6 +127,8 @@ class BowlMetrics:
     film_speed_max_ms: float
     volume_drift_rel: float
     clamp_rel: float
+    finite: bool = True
+    min_depth_m: float = 0.0
 
 
 def run_case(
@@ -177,21 +203,105 @@ def run_case(
         film_speed_max_ms=float(film_speed.max()),
         volume_drift_rel=abs(v1_total - v0_total) / v0_total,
         clamp_rel=clamp / v0_total,
+        finite=bool(np.isfinite(h).all()),
+        min_depth_m=float(h.min()),
     )
 
 
-def evaluate(metrics: BowlMetrics) -> list[str]:
-    """Reasons the case fails its gates; empty when it passes."""
-    reasons: list[str] = []
-    if metrics.nx == GATE_NX and metrics.depth_l1_rel_mean >= GATE_DEPTH_L1:
-        reasons.append(f"depth_l1_rel_mean {metrics.depth_l1_rel_mean:.4f} >= {GATE_DEPTH_L1}")
-    if metrics.film_speed_max_ms >= GATE_FILM_SPEED_MS:
-        reasons.append(f"film_speed_max_ms {metrics.film_speed_max_ms:.2f} >= {GATE_FILM_SPEED_MS}")
-    if metrics.clamp_rel != 0.0:
-        reasons.append(f"clamp_rel {metrics.clamp_rel:.2e} != 0")
-    if metrics.volume_drift_rel >= GATE_VOLUME_DRIFT:
-        reasons.append(f"volume_drift_rel {metrics.volume_drift_rel:.2e} >= {GATE_VOLUME_DRIFT}")
-    return reasons
+def run_label(metrics: BowlMetrics, scheme: str) -> str:
+    """The run a check belongs to: the scheme, plus the grid when it is not the judged one."""
+    label = f"thacker-{scheme}"
+    return label if metrics.nx == GATE_NX else f"{label}-nx{metrics.nx}"
+
+
+def bowl_checks(
+    metrics: BowlMetrics,
+    *,
+    scheme: str = "fv1_heun",
+    repeats: int = 1,
+    repeats_identical: bool | None = None,
+) -> list[CheckItem]:
+    """Every check and context comparison of one run, from its numbers. No solver."""
+    run = run_label(metrics, scheme)
+    items = health_checks(
+        run,
+        finite=metrics.finite,
+        min_depth_m=metrics.min_depth_m,
+        repeats=repeats,
+        repeats_identical=repeats_identical,
+        volume_error=metrics.volume_drift_rel,
+        volume_limit=GATE_VOLUME_DRIFT,
+        volume_basis="1e-7 of the initial volume, the limit of effort 24: the bowl is "
+        "closed and has no source, and the depth is carried with a compensated sum",
+    )
+    items.append(
+        check_range(
+            f"{run}/health/clamp_rel",
+            "water removed by the positivity clamp, over the initial volume",
+            metrics.clamp_rel,
+            0.0,
+            0.0,
+            basis="the update never has to clamp a negative depth on this case; any "
+            "clamped water is volume created",
+            run=run,
+            kind="health",
+        )
+    )
+    l1_text = "depth L1 error against the exact solution, mean over 24 times in 3 periods"
+    if metrics.nx == GATE_NX:
+        items.append(
+            check_limit(
+                f"{run}/depth_l1_rel_mean",
+                l1_text,
+                metrics.depth_l1_rel_mean,
+                GATE_DEPTH_L1,
+                basis=f"18 % at nx {GATE_NX}, the limit of effort 24. It was set on that "
+                "effort's own first-order runs, not taken from a published range; the "
+                "error is first order in dx (32, 17, 9 % at nx 100, 200, 400; effort 63, "
+                "section 5)",
+                run=run,
+            )
+        )
+    else:
+        items.append(
+            context(
+                f"{run}/depth_l1_rel_mean",
+                l1_text,
+                metrics.depth_l1_rel_mean,
+                reason=OFF_GRID_REASON,
+                run=run,
+            )
+        )
+    items.append(
+        check_limit(
+            f"{run}/film_speed_max_ms",
+            f"largest speed in cells shallower than {FILM_DEPTH_M * 1e3:g} mm at the end",
+            metrics.film_speed_max_ms,
+            GATE_FILM_SPEED_MS,
+            basis="1 m/s, the limit of effort 24: the exact speed is 0.70 m/s wherever the "
+            "bowl is wet, and without film damping the same runs reached 2.1 to 2.75 m/s "
+            "(26 000 m/s before the fix)",
+            run=run,
+            unit="m/s",
+        )
+    )
+    for name, text, value in (
+        ("depth_l1_rel_final", "depth L1 error at the end of the third period", metrics.depth_l1_rel_final),
+        ("speed_l1_rel_final", "depth-weighted speed error at the end of the third period", metrics.speed_l1_rel_final),
+        ("wet_cells_wrong_mean", "share of cells wet where the exact solution is dry or the reverse, mean over 24 times", metrics.wet_cells_wrong_mean),
+    ):  # fmt: skip
+        items.append(
+            context(
+                f"{run}/{name}",
+                text,
+                value,
+                reason=NO_LIMIT_REASON,
+                run=run,
+                reference=0.0,
+                reference_name="Thacker exact solution",
+            )
+        )
+    return items
 
 
 def main() -> int:
@@ -222,11 +332,18 @@ def main() -> int:
         walls.append(time.perf_counter() - t0)
 
     metrics = runs[0]
-    reasons = evaluate(metrics)
     deterministic = all(r == metrics for r in runs)
-    if not deterministic:
-        reasons.append("repeat runs differ")
+    checks = checks_summary(
+        BENCHMARK,
+        bowl_checks(
+            metrics,
+            scheme=args.scheme,
+            repeats=len(runs),
+            repeats_identical=deterministic if len(runs) > 1 else None,
+        ),
+    )
     summary = {
+        "passed": checks["passed"],
         "gates": {
             "depth_l1_rel_mean_max": GATE_DEPTH_L1,
             "film_speed_max_ms_max": GATE_FILM_SPEED_MS,
@@ -237,10 +354,8 @@ def main() -> int:
             {
                 "case": "thacker",
                 "backend": "gpu_resident_batch",
+                "scheme": args.scheme,
                 **asdict(metrics),
-                "deterministic": deterministic,
-                "fail_reasons": reasons,
-                "passed": not reasons,
             }
         ],
         "performance": [
@@ -252,12 +367,14 @@ def main() -> int:
                 "steps_total": metrics.steps,
             }
         ],
+        "checks": checks,
     }
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary["correctness"], indent=2))
-    print(f"RESULT: {'PASS' if not reasons else 'FAIL'}")
-    return 1 if reasons else 0
+    print("\n".join(format_checks(checks)))
+    print(f"RESULT: {'PASS' if checks['passed'] else 'FAIL'}")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

@@ -35,6 +35,21 @@ running south from the NW corner). Volume sources carry no momentum vector,
 which is conservative for a case whose published emphasis is the settled
 distribution rather than the peak wave.
 
+An untimed run with the spec's 300 s output gives the level at the 16 points for the
+envelope of the full shallow-water packages read from the report's Figure 4.5
+(``Test2envelope.csv``): arrival, peak and final levels, and the points that stay dry.
+
+Checks (``run_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every check passes or fails and a failed one fails the benchmark.
+
+- The timed run of every backend and order: volume balance, depth finite and not
+  negative, repeat runs within the reproducibility tolerance when more than one was
+  made, and the four bounds the terrain gives (no pond above its sill, full basins hold
+  no more than was injected, the water has drained into the depressions, the eastern
+  column is dry).
+- The series run: its own volume balance and depth, and the 32 values of the packages'
+  envelope, each inside its band widened by the reading uncertainty.
+
 Backends are configurable via ``--backends``; the retained Vulkan family runs
 on macOS/MoltenVK. The inflow is applied as a piecewise-constant per-phase
 ``source_rate`` (not a ``source_fn``), so the default ``gpu_resident_batch``
@@ -50,25 +65,41 @@ import json
 import statistics
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
 from inundation.bench.common import (
     add_flux_argument,
     add_scheme_argument,
+    add_schemes_argument,
+    band_check,
+    band_counts,
+    band_rows,
+    band_value,
     block_average_grid,
     build_channel_mesh,
+    check_limit,
+    check_range,
     check_state_health,
+    checks_summary,
     depression_basin,
+    format_band_rows,
+    format_checks,
+    health_checks,
     load_ascii_grid,
+    load_bands,
     nearest_cell_indices,
+    order_suffix,
+    parse_schemes,
     resample_snapshots_uniform,
+    run_band_comparison,
     save_depth_gif,
     save_depth_png,
     save_faceted_line_plot,
+    second_order,
     volume_drift_rel,
     water_surface_elevation,
     write_mesh_parquet,
@@ -82,7 +113,13 @@ from inundation.workflow import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
     from numpy.typing import NDArray
+
+    from inundation.bench.common import Band, CheckItem
+
+BENCHMARK = "floodplain_depressions"
 
 # ── Case geometry / physics (published dataset; see _build_parser) ──────────
 # Dataset files (May-2010 EA benchmark distribution, tracked in the repo).
@@ -92,6 +129,10 @@ DEFAULT_DATASET_DIR = (
 DEM_FILENAME = "test2DEM.asc"
 BC_FILENAME = "Test2_BC.csv"
 GAUGES_FILENAME = "Test2output.csv"
+# The packages' envelope read from the report's Figure 4.5; see the file's header.
+ENVELOPE_FILENAME = "Test2envelope.csv"
+# The spec's output interval, used by the untimed run that feeds the envelope.
+SERIES_INTERVAL_S = 300.0
 
 # Modelled area per Test2ActiveArea_region: a perfect 2000 m square with its
 # SW corner on the DEM origin (the raster carries a 200 m apron beyond it).
@@ -124,7 +165,10 @@ DT_MAX_DEFAULT = 5.0
 DT_INIT_DEFAULT = 1e-2
 CFL_INTERVAL_DEFAULT = 10
 
-# ── Correctness gates ───────────────────────────────────────────────────────
+# The clamp of the wetting and drying can leave round-off below zero.
+MIN_DEPTH_TOL_M = 1e-6
+
+# ── Limits of the checks ────────────────────────────────────────────────────
 # Closed domain (reflective walls) started dry + a volume-conserving source
 # schedule: every injected cubic metre is retained, so the final volume must
 # equal the injected volume to float32 accumulation error. This is the anchor
@@ -232,7 +276,7 @@ class DepressionSpec:
 
 @dataclass(frozen=True)
 class CaseMetrics:
-    """Metrics + gate outcomes for one (case, backend) against the terrain bounds."""
+    """The numbers of one (case, backend) against the terrain bounds. No verdicts."""
 
     case: str
     backend: str
@@ -247,8 +291,6 @@ class CaseMetrics:
     h_final_finite: bool
     point_depths_m: list[float]
     sill_depths_m: list[float]
-    passed: bool
-    fail_reasons: list[str] = field(default_factory=list[str])
 
 
 @dataclass(frozen=True)
@@ -473,7 +515,7 @@ def _evaluate_case(
         raise RuntimeError("workflow must be prepared")
 
     h_final = np.asarray(result.h_final, dtype=np.float32)
-    finite, min_depth, fail_reasons = check_state_health(h_final, min_depth_tol=-1e-6)
+    finite, min_depth, _ = check_state_health(h_final)
 
     injected = _injected_volume(spec)
     drift_rel = volume_drift_rel(result.volume_final_m3, injected)
@@ -512,26 +554,6 @@ def _evaluate_case(
         (d for d, far in zip(point_depths, far_column, strict=True) if far), default=0.0
     )
 
-    if drift_rel > GATE_VOLUME_DRIFT_REL:
-        fail_reasons.append(f"volume_drift_rel:{drift_rel:.3e}>{GATE_VOLUME_DRIFT_REL:.0e}")
-    if max_above_sill > GATE_ABOVE_SILL_M:
-        fail_reasons.append(
-            f"pond_above_sill:{max_above_sill:.3f}>{GATE_ABOVE_SILL_M} "
-            f"(water standing above the sill it would spill over)"
-        )
-    if full_basin_capacity_rel > GATE_FULL_BASIN_CAPACITY_REL:
-        fail_reasons.append(
-            f"full_basin_capacity_rel:{full_basin_capacity_rel:.3f}>"
-            f"{GATE_FULL_BASIN_CAPACITY_REL} (more storage filled than was injected)"
-        )
-    if ponded_storage_frac < GATE_PONDED_STORAGE_FRAC:
-        fail_reasons.append(
-            f"ponded_storage_frac:{ponded_storage_frac:.3f}<{GATE_PONDED_STORAGE_FRAC} "
-            f"(water still stranded on the ridges at t_end)"
-        )
-    if far_column_max > GATE_FAR_COLUMN_DRY_M:
-        fail_reasons.append(f"far_column_depth:{far_column_max:.3f}>{GATE_FAR_COLUMN_DRY_M}")
-
     return CaseMetrics(
         case=spec.name,
         backend=backend,
@@ -546,9 +568,149 @@ def _evaluate_case(
         h_final_finite=finite,
         point_depths_m=point_depths,
         sill_depths_m=sill_depths,
-        passed=not fail_reasons,
-        fail_reasons=fail_reasons,
     )
+
+
+def envelope_values(
+    times_s: NDArray[np.float64],
+    depth_m: NDArray[np.float64],
+    bed_m: NDArray[np.float64],
+    bands: Sequence[Band],
+) -> list[float]:
+    """The value of the 16 points for each band of the packages' envelope, in order.
+
+    ``depth_m`` holds one row per snapshot and one column per point; ``bed_m`` the bed
+    under each point.
+    """
+    values: list[float] = []
+    for band in bands:
+        k = int(band.point.removeprefix("P")) - 1
+        values.append(
+            band_value(band, times_s, level=bed_m[k] + depth_m[:, k], depth=depth_m[:, k])
+        )
+    return values
+
+
+VOLUME_BASIS = (
+    "2e-4 of the injected volume, the limit of effort 15: the domain is closed and starts "
+    "dry, so every injected cubic metre is still there; the allowance is for float32 "
+    "accumulation over the 48 h"
+)
+
+
+def run_checks(
+    run: str,
+    metrics: CaseMetrics,
+    bands: Sequence[Band],
+    values: Sequence[float],
+    series: Mapping[str, Any],
+    *,
+    repeats: int,
+    repeat_diff_rel: float | None,
+) -> list[CheckItem]:
+    """Every check of one backend at one order. No solver.
+
+    ``metrics`` are the numbers of the timed run, ``values`` the series run's value for
+    each band (``envelope_values``), ``series`` that run's ``finite``, ``min_depth_m``
+    and ``volume_drift_rel``. ``repeat_diff_rel`` is the largest difference between
+    repeat runs relative to the peak depth, None after a single run.
+    """
+    identical = None if repeat_diff_rel is None else repeat_diff_rel <= GATE_DETERMINISM_REL
+    items = health_checks(
+        run,
+        finite=metrics.h_final_finite,
+        min_depth_m=metrics.min_depth_m,
+        min_depth_tol=MIN_DEPTH_TOL_M,
+        repeats=repeats,
+        repeats_identical=identical,
+        volume_error=metrics.volume_drift_rel,
+        volume_limit=GATE_VOLUME_DRIFT_REL,
+        volume_basis=VOLUME_BASIS,
+    )
+    if repeat_diff_rel is not None:
+        # The tolerance with its value, in place of the yes-or-no row.
+        items[-1] = check_limit(
+            f"{run}/health/repeats",
+            f"largest difference between {repeats} repeat runs, relative to the peak depth",
+            repeat_diff_rel,
+            GATE_DETERMINISM_REL,
+            basis="1e-4, the limit of effort 15: gpu_resident_batch repeats bit for bit, the "
+            "backends that scatter fluxes with atomic adds do not, and the settled ponds "
+            "damp the difference",
+            run=run,
+            kind="health",
+        )
+    items += [
+        check_limit(
+            f"{run}/terrain/pond_above_sill_m",
+            "highest pond above the sill it would spill over",
+            metrics.max_above_sill_m,
+            GATE_ABOVE_SILL_M,
+            basis="a settled pond cannot stand above its sill, computed from the bed the "
+            "solver sees; 0.03 m allows for the pool's edge on 20 m cells (one cell spans "
+            "about 0.026 m of the local bed gradient)",
+            run=run,
+            unit="m",
+        ),
+        check_limit(
+            f"{run}/terrain/full_basin_capacity_rel",
+            "storage of the basins filled to their sill, over the injected volume",
+            metrics.full_basin_capacity_rel,
+            GATE_FULL_BASIN_CAPACITY_REL,
+            basis="conservation: the full basins cannot hold more than was injected",
+            run=run,
+        ),
+        check_range(
+            f"{run}/terrain/ponded_storage_frac",
+            "share of the injected volume inside the depressions at the end",
+            metrics.ponded_storage_frac,
+            GATE_PONDED_STORAGE_FRAC,
+            None,
+            basis="at 48 h the water has drained off the ridges into the depressions; 0.90 "
+            "is the limit of effort 15, the rest is film on the slopes",
+            run=run,
+        ),
+        check_limit(
+            f"{run}/terrain/far_column_depth_m",
+            "deepest water at points 13 to 16, the eastern column",
+            metrics.far_column_max_depth_m,
+            GATE_FAR_COLUMN_DRY_M,
+            basis="the injected volume is below the storage of the twelve depressions west "
+            "of the eastern column, so none reaches it; below 0.05 m is film, not a pond",
+            run=run,
+            unit="m",
+        ),
+    ]
+    series_run = f"{run}-series"
+    items += health_checks(
+        series_run,
+        finite=bool(series["finite"]),
+        min_depth_m=float(series["min_depth_m"]),
+        min_depth_tol=MIN_DEPTH_TOL_M,
+        repeats=1,
+        repeats_identical=None,
+        volume_error=float(series["volume_drift_rel"]),
+        volume_limit=GATE_VOLUME_DRIFT_REL,
+        volume_basis=VOLUME_BASIS,
+    )
+    for band, value in zip(bands, values, strict=True):
+        dry = band.quantity == "depth_m"
+        items.append(
+            band_check(
+                band,
+                value,
+                run=run,
+                basis=f"{band.figure} ({band.page}): "
+                + (
+                    "the point stays dry in every full shallow-water package"
+                    if dry
+                    else "the spread of the full shallow-water packages, read by eye"
+                )
+                + f", widened by the reading uncertainty of {band.uncertainty:g}; fixed on "
+                "2026-12-22 before the first run with it",
+            )
+        )
+    return items
 
 
 def _safe_gif_frames(frames: int) -> int:
@@ -564,8 +726,10 @@ def _run_group(
     mesh_path: Path,
     backend: BackendImpl,
     args: argparse.Namespace,
-) -> tuple[CaseMetrics, PerfMetrics]:
+) -> tuple[CaseMetrics, PerfMetrics, list[CheckItem]]:
     n_cells = spec.nx * spec.ny
+    # Labels the checks and the plots; the backend alone at first order.
+    run = f"{backend}{order_suffix(spec.scheme)}"
     output_interval_s = args.output_interval_s or spec.t_end_s
 
     for w in range(args.warmup):
@@ -601,8 +765,37 @@ def _run_group(
 
     case_metrics = _evaluate_case(spec, backend, workflow, result)
 
+    # Untimed run at the spec's output interval for the envelope of the packages.
+    print(f"[{spec.name}/{backend}] series run for the envelope (untimed)")
+    series_workflow, series_result = _run_once(
+        spec,
+        mesh_path,
+        backend,
+        output_interval_s=SERIES_INTERVAL_S,
+        progress=args.solver_progress,
+    )
+    if series_workflow.geom is None:
+        raise RuntimeError("workflow must be prepared")
+    cells = _gauge_cells(series_workflow, _load_gauges(spec.gauges_path))
+    bands = load_bands(spec.dataset_dir / ENVELOPE_FILENAME)
+    values = envelope_values(
+        np.asarray(series_result.snap_times, dtype=np.float64),
+        np.asarray(series_result.snapshots, dtype=np.float64)[:, cells],
+        np.asarray(series_workflow.geom.zb, dtype=np.float64)[cells],
+        bands,
+    )
+    series_finite, series_min_depth, _ = check_state_health(
+        np.asarray(series_result.h_final, dtype=np.float32)
+    )
+    series = {
+        "finite": series_finite,
+        "min_depth_m": series_min_depth,
+        "volume_drift_rel": volume_drift_rel(series_result.volume_final_m3, _injected_volume(spec)),
+    }
+
     deterministic: bool | None = None
     determinism_detail = "skipped (repeats=1)"
+    max_rel_diff: float | None = None
     if len(final_states) >= 2:
         scale = max(float(np.abs(final_states[0]).max()), 1e-12)
         max_rel_diff = max(
@@ -657,7 +850,7 @@ def _run_group(
             gif_result.snap_times,
             water_surface_elevation(gif_result.snapshots, gif_workflow.geom.zb, cells),
             [str(i) for i in range(1, len(cells) + 1)],
-            Path(args.output_dir) / f"test2-water-levels-{backend}.png",
+            Path(args.output_dir) / f"test2-water-levels-{run}.png",
             ylabel="Water-surface elevation [m]",
             title="Test 2 depression water levels",
         )
@@ -665,7 +858,7 @@ def _run_group(
             gif_workflow,
             gif_result.h_final,
             gif_result.snap_times[-1],
-            Path(args.output_dir) / f"test2-final-inundation-{backend}.png",
+            Path(args.output_dir) / f"test2-final-inundation-{run}.png",
         )
         save_depth_gif(
             gif_workflow,
@@ -676,29 +869,31 @@ def _run_group(
             title_prefix=f"{spec.name} depressions — ",
         )
 
-    return case_metrics, perf
+    items = run_checks(
+        run,
+        case_metrics,
+        bands,
+        values,
+        series,
+        repeats=len(final_states),
+        repeat_diff_rel=max_rel_diff,
+    )
+    return case_metrics, perf, items
 
 
 def _print_report(all_metrics: list[CaseMetrics], all_perf: list[PerfMetrics]) -> None:
     print()
     print(
-        f"gates: volume_drift<={GATE_VOLUME_DRIFT_REL:.0e} min_depth>=0 finite "
-        f"above_sill<={GATE_ABOVE_SILL_M} full_capacity<={GATE_FULL_BASIN_CAPACITY_REL} "
-        f"ponded_storage>={GATE_PONDED_STORAGE_FRAC} far_column_dry"
-    )
-    print(
         f"{'case':10} {'backend':24} {'vol_drift':>9} {'min_h':>10} {'ponded':>7} "
-        f"{'full':>5} {'abv_sill':>9} {'cap_rel':>8} {'storage':>8} {'far_h':>7} {'pass':>5}"
+        f"{'full':>5} {'abv_sill':>9} {'cap_rel':>8} {'storage':>8} {'far_h':>7}"
     )
     for m in all_metrics:
         print(
             f"{m.case:10} {m.backend:24} {m.volume_drift_rel:9.3e} {m.min_depth_m:10.3e} "
             f"{m.ponded_count:7d} {m.full_basin_count:5d} {m.max_above_sill_m:9.3f} "
             f"{m.full_basin_capacity_rel:8.3f} {m.ponded_storage_frac:8.3f} "
-            f"{m.far_column_max_depth_m:7.3f} {m.passed!s:>5}"
+            f"{m.far_column_max_depth_m:7.3f}"
         )
-        for reason in m.fail_reasons:
-            print(f"  !! {reason}")
         sim = " ".join(f"{d:.2f}" for d in m.point_depths_m)
         sills = " ".join(f"{d:.2f}" for d in m.sill_depths_m)
         print(f"  point depths (1..{len(m.point_depths_m)}) [m]: {sim}")
@@ -737,6 +932,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cfl-interval", type=int, default=CFL_INTERVAL_DEFAULT)
     parser.add_argument("--cfl", type=float, default=None, help="CFL number")
     add_scheme_argument(parser)
+    add_schemes_argument(parser)
     add_flux_argument(parser)
     parser.add_argument(
         "--output-interval-s",
@@ -764,6 +960,14 @@ def main() -> int:
             print(f"unknown backend {backend_name!r}; choose from {AVAILABLE_BACKENDS}")
             return 2
     backends: list[BackendImpl] = [cast("BackendImpl", b) for b in raw_backends]
+    try:
+        schemes = parse_schemes(args.schemes or args.scheme)
+    except ValueError as exc:
+        print(exc)
+        return 2
+    if schemes != ["fv1_heun"] and backends != ["gpu_resident_batch"]:
+        print("a second-order scheme runs on gpu_resident_batch only")
+        return 2
     if args.gif_backend is None:
         args.gif_backend = backends[0]
 
@@ -785,33 +989,45 @@ def main() -> int:
 
     all_metrics: list[CaseMetrics] = []
     all_perf: list[PerfMetrics] = []
-    for backend in backends:
-        metrics, perf = _run_group(spec, mesh_path, backend, args)
-        all_metrics.append(metrics)
-        all_perf.append(perf)
+    items: list[CheckItem] = []
+    for scheme in schemes:
+        # First order keeps the case name; another order is a case of its own.
+        order_spec = replace(spec, name=f"{spec.name}{order_suffix(scheme)}", scheme=scheme)
+        for backend in backends:
+            metrics, perf, own = _run_group(order_spec, mesh_path, backend, args)
+            all_metrics.append(metrics)
+            all_perf.append(perf)
+            items += own
+    envelope = band_rows(items)
+    orders = [
+        row
+        for backend in backends
+        for row in run_band_comparison(
+            envelope, backend, f"{backend}{order_suffix(second_order(schemes))}", f"{backend}: "
+        )
+    ]
 
     _print_report(all_metrics, all_perf)
+    print()
+    for run in dict.fromkeys(str(row["run"]) for row in envelope):
+        rows = [row for row in envelope if row["run"] == run]
+        print(f"envelope of the packages, {run}: {band_counts(rows)}")
+    print("\n".join(format_band_rows(envelope)))
 
+    checks = checks_summary(BENCHMARK, items)
     summary = {
-        "gates": {
-            "volume_drift_rel": GATE_VOLUME_DRIFT_REL,
-            "above_sill_m": GATE_ABOVE_SILL_M,
-            "full_basin_capacity_rel": GATE_FULL_BASIN_CAPACITY_REL,
-            "ponded_storage_frac": GATE_PONDED_STORAGE_FRAC,
-            "far_column_dry_m": GATE_FAR_COLUMN_DRY_M,
-            "determinism_rel": GATE_DETERMINISM_REL,
-        },
         "injected_volume_m3": _injected_volume(spec),
         "correctness": [asdict(m) for m in all_metrics],
         "performance": [asdict(p) for p in all_perf],
+        "comparison": orders,
+        "checks": checks,
+        "passed": checks["passed"],
     }
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print("\n".join(format_checks(checks)))
     print(f"\n[summary] {summary_path}")
-
-    correctness_ok = all(m.passed for m in all_metrics)
-    determinism_ok = all(p.deterministic is not False for p in all_perf)
-    return 0 if (correctness_ok and determinism_ok) else 1
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

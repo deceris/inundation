@@ -1,0 +1,20 @@
+# EA Test 6A, envelope of the full shallow-water packages' speeds, read from Figure 4.26
+# (speed at G2 and G4; printed p. 71, PDF p. 81) of Neelz and Pender (2013), Environment
+# Agency report SC120002. The report gives no numbers for it; the figure is a 1201 x 900
+# image, read on its pixels (0.0034 m/s per pixel at G2, 0.0027 at G4) against the plot
+# frame; uncertainty is the reading error and the line width.
+# Packages in the bands: every package plotted (MIKE FLOOD, SOBEK, ANUGA, XPSTORM,
+# InfoWorks ICM, ISIS 2D, JFLOW+, TUFLOW, Ceasg, ISIS 2D GPU, TUFLOW FV1, TUFLOW FV2,
+# TUFLOW GPU), except at the G2 peak: the blue dashed and dash-dotted lines (ANUGA,
+# XPSTORM) oscillate past the top of the axis (2.5 m/s) between 4 and 9 s; the report
+# calls XPSTORM "markedly oscillatory" there (p. 72). The lowest G2 peak is TUFLOW GPU's
+# (about 2.02 m/s), the highest the MIKE FLOOD spike (about 2.33).
+# The UCL measurements in the same figure are not in this file: they are measured data
+# without a licence (just benchmark-data ea-test6a-lab, inundation/bench/ea6a_lab_velocity.py).
+# Peaks are taken over [t_from_s, t_s]; speed_ms is the speed at t_s.
+# Bands fixed on 2026-12-22, before the first run with them.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+G2,peak_speed_ms,0,10,2.0,2.35,0.03,,,,,Fig 4.26 G2,p. 71 (PDF 81)
+G2,speed_ms,,25,0.5,1.41,0.03,,,,,Fig 4.26 G2,p. 71 (PDF 81)
+G4,peak_speed_ms,0,10,1.3,1.57,0.03,,,,,Fig 4.26 G4,p. 71 (PDF 81)
+G4,speed_ms,,25,0.72,1.55,0.03,,,,,Fig 4.26 G4,p. 71 (PDF 81)

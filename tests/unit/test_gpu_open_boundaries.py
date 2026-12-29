@@ -108,6 +108,7 @@ def _phase(up: Any, down: Any, duration_s: float = END_S) -> SimulationPhase:
 
 
 @pytest.mark.parametrize("up", [Inflow(50.0, SLOPE), Stage(10.4)], ids=["inflow", "stage"])
+@pytest.mark.slow  # 2.6 to 2.7 s
 def test_water_entering_a_dry_mesh_is_the_same_with_skipping_off(tmp_path: Path, up: Any) -> None:
     skipping = _workflow(tmp_path)
     assert skipping.solver is not None
@@ -124,6 +125,7 @@ def test_water_entering_a_dry_mesh_is_the_same_with_skipping_off(tmp_path: Path,
     assert on.steps_total == off.steps_total
 
 
+@pytest.mark.slow  # 2.7 s
 def test_repeat_runs_are_bit_identical(tmp_path: Path) -> None:
     phases = [_phase(Inflow(50.0, SLOPE), Stage(7.3))]
     assert _bits(_workflow(tmp_path).run(phases)) == _bits(_workflow(tmp_path).run(phases))
@@ -143,6 +145,7 @@ def test_volumes_line_up_with_the_snapshots(tmp_path: Path, backend: str) -> Non
     assert volumes[-1, 1] == pytest.approx(50.0 * 12.0 + 20.0 * 8.0, rel=1e-6)
 
 
+@pytest.mark.slow  # 5.7 s
 def test_a_stretch_wider_than_a_tally_workgroup_counts_every_edge(tmp_path: Path) -> None:
     # 150 edges per end: three tally workgroups a stretch, the last one part filled, and
     # the second stretch starting in the middle of a workgroup.
@@ -237,12 +240,14 @@ def test_an_outlet_that_draws_nothing_in_acts_as_a_wall(tmp_path: Path, backend:
 
 
 @BACKENDS
+@pytest.mark.slow  # 2.2 to 15.6 s
 def test_a_dry_outflow_passes_nothing(tmp_path: Path, backend: str) -> None:
     result = _workflow(tmp_path, solver_impl=backend).run([_phase(Wall(), FreeOutflow())])
     assert not result.boundary_volumes_m3["down"].any()
     assert not result.h_final.any()
 
 
+@pytest.mark.slow  # 18.9 s
 def test_the_tally_stops_when_an_outlet_runs_dry(tmp_path: Path) -> None:
     # The film damping stalls a real sheet above dry_tol, so start just over it:
     # the outlet cells go dry mid-run, with their last flux words nonzero.
@@ -309,6 +314,7 @@ def test_a_low_forces_only_the_stage_blocks_it_can_wet(tmp_path: Path) -> None:
     assert int(solver.download_block_flags()[:, 2].sum()) > 0
 
 
+@pytest.mark.slow  # 4.4 s
 def test_the_baseline_keeps_the_clock_only_while_something_ramps(tmp_path: Path) -> None:
     workflow = _workflow(tmp_path, solver_impl="baseline", atmosphere=True)
     solver = cast("Any", workflow.solver)
@@ -327,6 +333,7 @@ def test_the_baseline_keeps_the_clock_only_while_something_ramps(tmp_path: Path)
     assert solver._atmosphere_ramps and not solver._open_ramps
 
 
+@pytest.mark.slow  # 2.3 s
 def test_a_wall_stretch_behaves_like_no_stretch(tmp_path: Path) -> None:
     closed = _workflow(tmp_path, initial_depth=0.5).run([_phase(Wall(), Wall())])
     plain = _workflow(tmp_path, open_boundaries=False, initial_depth=0.5).run(

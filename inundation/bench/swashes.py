@@ -6,11 +6,21 @@ comparison is cell by cell with no interpolation. Each case reproduces the
 SWASHES setup: bed, initial state, boundaries and Manning coefficient.
 
 Steady cases (bumps, MacDonald) start from the SWASHES initial condition and
-run until the flow settles; they are gated on depth and discharge error and on
-mass balance against the open-boundary flux. Thacker's oscillations are
+run until the flow settles; they are checked on depth and discharge error and on
+mass balance against the open-boundary flux and the rain. The MacDonald
+channels with rain (SWASHES domain 4) rain on every cell at the rate that
+carries the unit discharge from its inflow to its outflow value. Thacker's oscillations are
 periodic: SWASHES reports them after a whole number of periods, so that same
-state is both the initial condition and the reference. Lake at rest is gated
+state is both the initial condition and the reference. Lake at rest is checked
 on staying at rest.
+
+Checks (``case_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every case: finite, no negative depth, the mass balance, no source volume where the case
+has no rain, identical repeats when more than one run was made on the resident backend;
+against SWASHES the depth error and, where the reference has a discharge, the discharge
+error. Context, with the reason at the declaration: the largest depth difference, and the
+discharge left in the two Thacker cases. One check fails for a recorded reason and
+carries its explanation (``EXPLAINED``).
 """
 
 from __future__ import annotations
@@ -24,18 +34,29 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
+    Explanation,
+    NotChecked,
     add_flux_argument,
     add_scheme_argument,
     build_channel_mesh,
+    check_limit,
+    check_range,
+    checks_summary,
+    context,
+    format_checks,
+    health_checks,
     l1_relative_error,
+    order_suffix,
     write_mesh_parquet,
 )
 from inundation.workflow import (
+    FreeOutflow,
     Inflow,
     OpenBoundary,
     SimulationPhase,
@@ -46,13 +67,16 @@ from inundation.workflow import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from numpy.typing import NDArray
 
     from inundation.workflow import BoundaryCondition, WorkflowResult
 
 # "inflow": discharge per unit width into the mesh [m^2/s]; "depth": water depth
-# beyond the edge over the boundary cell's bed [m].
-BcKind = Literal["inflow", "depth"]
+# beyond the edge over the boundary cell's bed [m]; "free": zero-gradient outflow
+# for a supercritical outlet (value unused).
+BcKind = Literal["inflow", "depth", "free"]
 # Inflow splits its discharge by Manning conveyance; every case's inflow section
 # is level, so any positive slope gives the same uniform split.
 INFLOW_ENERGY_SLOPE = 1e-3
@@ -78,6 +102,17 @@ class Case:
     eta0_m: float | None = None  # initial free surface at rest; None = periodic case
     periods: int = 0  # periodic cases: whole periods to run
     gates: tuple[float, float, float] = (0.0, 0.0, 0.0)  # depth L1, q max rel, mass
+    rain_m_per_s: float = 0.0  # on every cell for the whole run
+
+    @property
+    def periodic(self) -> bool:
+        """Thacker: the reported state is the initial state a whole number of periods on."""
+        return self.eta0_m is None
+
+    @property
+    def at_rest(self) -> bool:
+        """A closed basin started at rest: the lake, whose exact discharge is zero."""
+        return not self.periodic and self.west is None and self.east is None
 
     @property
     def two_d(self) -> bool:
@@ -173,6 +208,47 @@ CASES: tuple[Case, ...] = (
         eta0_m=2.87871,
         gates=(1e-2, 1e-2, 5e-4),
     ),
+    # Rain (docs/implementation/56-rain-analytical): 1e-3 m/s carries the unit
+    # discharge from 1 to 2 (subcritical) and 2.5 to 3.5 m^2/s (supercritical)
+    # over 1000 m. Gates fixed before the first run, copied from
+    # macdonald_long_subcritical, the same channel length, resolution and run.
+    Case(
+        "macdonald_rain_subcritical",
+        (1, 2, 4, 2),
+        1000.0,
+        200,
+        2,
+        0.033,
+        6000.0,
+        # SWASHES imposes 0.748324 m at both ends; with q = 1 m^2/s entering,
+        # the inlet depth follows from the channel, as in its first iteration.
+        ("inflow", 1.0),
+        ("depth", 0.748324),
+        eta0_m=-1e9,  # SWASHES starts dry
+        gates=(1.5e-2, 1.5e-2, 5e-4),
+        rain_m_per_s=1e-3,
+    ),
+    Case(
+        "macdonald_rain_supercritical",
+        (1, 2, 4, 4),
+        1000.0,
+        200,
+        2,
+        0.04,
+        6000.0,
+        # SWASHES imposes both q = 2.5 m^2/s and h = 0.741514 m at a supercritical
+        # inlet; Inflow imposes the discharge only (its depth comes from the
+        # interior characteristic), so the inlet stands at 0.96 m and the
+        # supercritical profile keeps that offset downstream: depth L1 6.7e-2
+        # against its 1.5e-2 gate, and 4.7e-2 for the same channel without rain
+        # (SWASHES 1 2 1 4). The depth check fails with that explanation
+        # (EXPLAINED) until an inflow can impose a depth.
+        ("inflow", 2.5),
+        ("free", 0.0),
+        eta0_m=-1e9,
+        gates=(1.5e-2, 1.5e-2, 5e-4),
+        rain_m_per_s=1e-3,
+    ),
     Case("thacker_1d", (1, 4, 1, 1), 4.0, 400, 2, 1e-4, 0.0, periods=1, gates=(7e-2, 0.0, 1e-5)),
     Case(
         "thacker_2d_planar",
@@ -196,6 +272,48 @@ SWASHES_PERIODS = {1: 5, 2: 3}
 
 SOLVER_IMPLS = ("baseline", "gpu_resident_batch")
 DEFAULT_SOLVER_IMPLS = ("gpu_resident_batch",)
+
+BENCHMARK = "swashes"
+EFFORT_31 = (
+    "the limit of effort 31, set at about 2 to 3 times the value measured then; it is "
+    "not taken from a reference"
+)
+EFFORT_56 = (
+    "the limit of macdonald_long_subcritical (the same channel length, resolution and "
+    "run), copied before the first run of this case (effort 56)"
+)
+DEPTH_MAX_REASON = (
+    "the largest single depth difference from SWASHES; no limit was set for it. It is set "
+    "by the one smeared cell at a shock or at the shoreline (effort 31, findings), and the "
+    "L1 error of the same profile is the check"
+)
+THACKER_Q_REASON = (
+    "SWASHES reports Thacker's solution after a whole number of periods, where the flow "
+    "turns and the exact discharge is zero everywhere: a relative error has no scale, and "
+    "no document gives a limit for the discharge left. Until effort 72 this error was set "
+    "to 0 and compared with a limit of 0, which could not fail"
+)
+BASELINE_REPEATS_REASON = (
+    "the baseline backend sums fluxes with float atomics in no fixed order; only "
+    "gpu_resident_batch promises identical repeats"
+)
+
+# The checks that fail for a recorded reason, by (case, check, scheme).
+EXPLAINED: dict[tuple[str, str, str], Explanation] = {
+    ("macdonald_rain_supercritical", "depth_l1_rel", "fv1_heun"): Explanation(
+        what="The depth of the supercritical channel with rain is 6.7 % off SWASHES, "
+        "against a limit of 1.5 %; the discharge and the mass balance are inside theirs.",
+        why="SWASHES imposes both the discharge (2.5 m2/s) and the depth (0.7415 m) at the "
+        "supercritical inlet. The solver's inflow imposes the discharge only and takes "
+        "the depth from the interior, so the inlet cell stands at 0.958 m and the "
+        "supercritical profile carries that offset downstream. The same channel without "
+        "rain misses the same way (4.7 %).",
+        documented_in="docs/implementation/56-rain-analytical/results.md",
+        value_when_written=0.06727,
+        written_on="2026-12-28",
+        tolerance=0.001,
+    ),
+}
 
 
 def swashes_executable() -> Path:
@@ -275,7 +393,7 @@ def run_case(
     cfl: float | None = None,
     scheme: str = "fv1_heun",
     flux: str = "hllc",
-) -> dict[str, float | bool | str]:
+) -> dict[str, float | bool | str | None]:
     """Run one case on one backend and score it against SWASHES."""
     ref = reference(case)
     if case.eta0_m is not None:  # steady: start at rest at the SWASHES free surface
@@ -310,6 +428,8 @@ def run_case(
         kind, value = spec
         if kind == "inflow":
             return Inflow(value * case.width_m, INFLOW_ENERGY_SLOPE)
+        if kind == "free":
+            return FreeOutflow()
         return Stage(beds[side] + value)
 
     wf = SWEWorkflow(
@@ -339,7 +459,13 @@ def run_case(
     if wf.perm is None:
         raise RuntimeError("prepare() did not set perm")
     t0 = time.perf_counter()
-    result = wf.run([SimulationPhase(t_end, [], {side: condition(side) for side in open_sides})])
+    phase = SimulationPhase(
+        t_end,
+        [],
+        {side: condition(side) for side in open_sides},
+        rain_m_per_s=case.rain_m_per_s,
+    )
+    result = wf.run([phase])
     wall = time.perf_counter() - t0
     return score(case, ref, result, wf.perm, wall, solver_impl)
 
@@ -351,7 +477,7 @@ def score(
     perm: NDArray[np.int32],
     wall_s: float,
     solver_impl: str,
-) -> dict[str, float | bool | str]:
+) -> dict[str, float | bool | str | None]:
     """Depth, discharge, steadiness and mass metrics in mesh order; gate them."""
 
     def original(a: NDArray[np.float32]) -> NDArray[np.float64]:
@@ -361,37 +487,34 @@ def score(
 
     h = original(result.h_final)
     hu = original(np.asarray(result.hu_final))
+    hv = np.zeros_like(hu) if result.hv_final is None else original(result.hv_final)
     area = (case.length_m / case.nx) * (case.width_m / case.ny)
     v0 = float((ref.h if case.eta0_m is None else np.maximum(case.eta0_m - ref.z, 0.0)).sum())
     v0 *= area
     # (out, in) through each stretch since the start of the run.
     net_out = sum(float(v[-1, 0] - v[-1, 1]) for v in result.boundary_volumes_m3.values())
-    balance = result.volume_final_m3 - v0 + net_out
+    rain = result.volume_injected_m3
+    balance = result.volume_final_m3 - v0 - rain + net_out
     # Relative to all the water the run held or moved: a steady case passes its
     # stored volume through many times, and the boundary volume is what is
     # being balanced (float32 state rounding scales with it).
-    inflow = sum(float(v[-1, 1]) for v in result.boundary_volumes_m3.values())
+    inflow = sum(float(v[-1, 1]) for v in result.boundary_volumes_m3.values()) + rain
     mass_err = abs(balance) / max(v0, result.volume_final_m3, inflow)
     depth_l1 = l1_relative_error(h, ref.h)
-    q_scale = float(np.abs(ref.hu).max())
-    if case.eta0_m is None:
-        # Thacker: reported where the flow turns (u = 0), no discharge scale.
-        q_err = 0.0
-    elif q_scale == 0.0:  # lake at rest: absolute momentum
+    q_err: float | None
+    q_left: float | None = None
+    if case.periodic:
+        # Thacker: reported where the flow turns (u = 0), so there is no discharge
+        # scale and no relative error; the discharge left is shown as context.
+        q_err = None
+        q_left = float(np.hypot(hu, hv).max())
+    elif case.at_rest:  # lake at rest: absolute momentum
         q_err = float(np.abs(hu).max())
     else:  # L1, like depth: a max is set by the one smeared shock cell
         q_err = l1_relative_error(hu, ref.hu)
     # Change over the last output interval: how far from steady the run ended.
     snaps = result.snapshots
     settle = float(np.abs(snaps[-1] - snaps[-2]).max()) if len(snaps) > 1 else float("nan")
-    g_depth, g_q, g_mass = case.gates
-    passed = (
-        bool(np.isfinite(h).all())
-        and depth_l1 <= g_depth
-        and q_err <= g_q
-        and mass_err <= g_mass
-        and result.volume_injected_m3 == 0.0
-    )
     return {
         "case": case.name,
         "solver_impl": solver_impl,
@@ -402,12 +525,155 @@ def score(
         "q_l1_rel": q_err,
         "mass_err_rel": mass_err,
         "settle_m": settle,
-        "passed": passed,
+        "q_left_max_m2s": q_left,
+        "volume_injected_m3": float(rain),
+        "finite": bool(np.isfinite(h).all()),
+        "min_depth_m": float(h.min()),
     }
 
 
+def run_label(case: Case, solver_impl: str, scheme: str) -> str:
+    """The run a check belongs to: the case, then the scheme and backend when not the defaults."""
+    label = case.name + order_suffix(scheme)
+    return label if solver_impl == DEFAULT_SOLVER_IMPLS[0] else f"{label}-{solver_impl}"
+
+
+def case_checks(
+    case: Case,
+    row: Mapping[str, Any],
+    *,
+    scheme: str = "fv1_heun",
+    repeats: int = 1,
+    repeats_identical: bool | None = None,
+) -> list[CheckItem]:
+    """Every check and context comparison of one case, from ``score``'s row. No solver."""
+    impl = str(row["solver_impl"])
+    run = run_label(case, impl, scheme)
+    g_depth, g_q, g_mass = case.gates
+    resident = impl == "gpu_resident_batch"
+    if case.periodic or case.at_rest:
+        mass_basis = f"{g_mass:g} of the volume held: the basin is closed; " + EFFORT_31
+    else:
+        mass_basis = (
+            f"{g_mass:g} of the volume passed through: about 1e5 float32 steps leave 0.4 to "
+            "2e-4 of it on the baseline backend, and the resident backend 5e-8 (effort 31)"
+        )
+    items: list[CheckItem] = [
+        item
+        for item in health_checks(
+            run,
+            finite=bool(row["finite"]),
+            min_depth_m=float(row["min_depth_m"]),
+            repeats=repeats if resident else 1,
+            repeats_identical=repeats_identical if resident else None,
+            volume_error=float(row["mass_err_rel"]),
+            volume_limit=g_mass,
+            volume_basis=mass_basis,
+        )
+        if resident or repeats < 2 or not item.id.endswith("/health/repeats")
+    ]
+    if not resident and repeats >= 2:
+        items.append(
+            NotChecked(
+                f"{run}/health/repeats", "repeat runs identical", BASELINE_REPEATS_REASON, run
+            )
+        )
+    if case.rain_m_per_s == 0.0:
+        items.append(
+            check_range(
+                f"{run}/health/volume_injected_m3",
+                "volume added by sources",
+                float(row["volume_injected_m3"]),
+                0.0,
+                0.0,
+                basis="the case has no rain and no source, so nothing may be injected",
+                run=run,
+                unit="m3",
+                kind="health",
+            )
+        )
+
+    def explained(check: str) -> Explanation | None:
+        return EXPLAINED.get((case.name, check, scheme))
+
+    if case.at_rest:
+        depth_basis = f"{g_depth:g}: still water stays at rest, to rounding"
+    elif case.rain_m_per_s > 0.0:
+        depth_basis = f"{g_depth:g}, " + EFFORT_56
+    elif case.two_d:
+        depth_basis = (
+            f"{g_depth:g} at 100 by 100 cells, " + EFFORT_31 + ". The error is the "
+            "first-order smearing of the moving shoreline: 0.43, 0.24 and 0.13 at 50, 100 "
+            "and 200 cells a side"
+        )
+    else:
+        depth_basis = f"{g_depth:g}, " + EFFORT_31
+    items.append(
+        check_limit(
+            f"{run}/depth_l1_rel",
+            "depth L1 error against SWASHES at the cell centres, relative",
+            float(row["depth_l1_rel"]),
+            g_depth,
+            basis=depth_basis,
+            run=run,
+            explained=explained("depth_l1_rel"),
+        )
+    )
+    items.append(
+        context(
+            f"{run}/depth_max_abs_m",
+            "largest depth difference from SWASHES",
+            float(row["depth_max_abs_m"]),
+            reason=DEPTH_MAX_REASON,
+            run=run,
+            unit="m",
+        )
+    )
+    if case.periodic:
+        left = row["q_left_max_m2s"]
+        items.append(
+            context(
+                f"{run}/q_left_max_m2s",
+                "largest discharge per unit width left where the exact one is zero",
+                float("nan") if left is None else float(left),
+                reason=THACKER_Q_REASON,
+                run=run,
+                unit="m2/s",
+                reference=0.0,
+                reference_name="SWASHES",
+            )
+        )
+    elif case.at_rest:
+        items.append(
+            check_limit(
+                f"{run}/q_max_abs_m2s",
+                "largest discharge per unit width",
+                float(row["q_l1_rel"]),
+                g_q,
+                basis=f"{g_q:g} m2/s: still water stays at rest, to rounding",
+                run=run,
+                unit="m2/s",
+                explained=explained("q_max_abs_m2s"),
+            )
+        )
+    else:
+        q_basis = f"{g_q:g}, " + (EFFORT_56 if case.rain_m_per_s > 0.0 else EFFORT_31)
+        items.append(
+            check_limit(
+                f"{run}/q_l1_rel",
+                "discharge L1 error against SWASHES at the cell centres, relative",
+                float(row["q_l1_rel"]),
+                g_q,
+                basis=q_basis,
+                run=run,
+                explained=explained("q_l1_rel"),
+            )
+        )
+    return items
+
+
 def main() -> None:
-    """CLI entry point; exits non-zero when any gate fails."""
+    """CLI entry point; exits non-zero when any check fails."""
     parser = argparse.ArgumentParser(description="SWASHES analytic benchmarks")
     parser.add_argument("--cases", default=",".join(CASE_NAMES), help=f"CSV of {CASE_NAMES}")
     parser.add_argument("--backends", default=",".join(DEFAULT_SOLVER_IMPLS))
@@ -428,7 +694,8 @@ def main() -> None:
     bad = sorted(set(impls) - set(SOLVER_IMPLS))
     if bad:
         parser.error(f"unsupported backends: {bad}")
-    rows: list[dict[str, float | bool | str]] = []
+    rows: list[dict[str, float | bool | str | None]] = []
+    items: list[CheckItem] = []
     cases = [c for c in CASES if c.name in names]
     with tempfile.TemporaryDirectory() as tmp:
         for _ in range(args.warmup):
@@ -442,10 +709,14 @@ def main() -> None:
                 row = runs[0]
                 # Baseline sums fluxes with float atomics, so only the resident
                 # backend promises bit-identical repeats.
+                identical: bool | None = None
                 if impl == "gpu_resident_batch" and len(runs) > 1:
                     metrics = [{k: v for k, v in r.items() if k != "wall_s"} for r in runs]
-                    row["deterministic"] = all(m == metrics[0] for m in metrics)
-                    row["passed"] = bool(row["passed"]) and bool(row["deterministic"])
+                    identical = all(m == metrics[0] for m in metrics)
+                    row["deterministic"] = identical
+                items += case_checks(
+                    case, row, scheme=args.scheme, repeats=len(runs), repeats_identical=identical
+                )
                 print(
                     " ".join(
                         f"{k}={v:.3e}" if isinstance(v, float) else f"{k}={v}"
@@ -454,6 +725,8 @@ def main() -> None:
                     flush=True,
                 )
                 rows.append(row)
+    checks = checks_summary(BENCHMARK, items)
+    print("\n".join(format_checks(checks)))
     if args.output_dir:
         out = Path(args.output_dir)
         out.mkdir(parents=True, exist_ok=True)
@@ -464,10 +737,17 @@ def main() -> None:
             for metric, limit in zip(
                 ("depth_l1_rel", "q_l1_rel", "mass_err_rel"), c.gates, strict=True
             )
+            if not (metric == "q_l1_rel" and c.periodic)
         }
-        summary = {"gates": gates, "correctness": rows}
+        summary = {
+            "passed": checks["passed"],
+            "gates": gates,
+            "correctness": rows,
+            "checks": checks,
+        }
         (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    sys.exit(0 if all(r["passed"] for r in rows) else 1)
+    print(f"RESULT: {'PASS' if checks['passed'] else 'FAIL'}")
+    sys.exit(0 if checks["passed"] else 1)
 
 
 if __name__ == "__main__":

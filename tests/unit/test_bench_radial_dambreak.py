@@ -1,9 +1,9 @@
 """Tests for the radial (circular) dam-break reference in bench/common.py.
 
 Pure-NumPy validation of the fine-grid axisymmetric finite-volume solver
-that serves as the quasi-exact reference for the 2D circular dam-break — no
-GPU, no solver run. The solver-facing gates live in bench/radial_dambreak.py
-(manual, GPU-required).
+that serves as the quasi-exact reference for the 2D circular dam-break, of
+the harness's sector-front reading and of its check list built from recorded
+values — no GPU, no solver run. The run itself is bench/radial_dambreak.py.
 """
 
 # pyright: reportUnknownMemberType=false
@@ -13,14 +13,29 @@ GPU, no solver run. The solver-facing gates live in bench/radial_dambreak.py
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
 from inundation.bench.common import (
+    Check,
+    checks_summary,
     radial_dambreak_reference,
     solve_radial_dambreak,
+)
+from inundation.bench.radial_dambreak import (
+    BENCHMARK,
+    CENTER_M,
+    DOMAIN_L_M,
+    GATE_ISOTROPY,
+    N_SECTORS,
+    NX_DEFAULT,
+    CaseMetrics,
+    RadialSpec,
+    case_checks,
+    isotropy_spread,
+    sector_front_radii,
 )
 
 if TYPE_CHECKING:
@@ -134,3 +149,113 @@ class TestRadialReferenceWrapper:
         assert np.all(h >= 0.0)
         # Outer sampled radii are still at the undisturbed layer.
         assert h[-1] == pytest.approx(H_OUT, abs=1e-3)
+
+
+SPEC = RadialSpec("circular", NX_DEFAULT, NX_DEFAULT, DOMAIN_L_M, CENTER_M, R_DAM, H_IN, H_OUT, T)
+
+
+def _field(ahead_m: float = 0.0) -> tuple[NDArray[np.float64], ...]:
+    """Cell centres of the default grid and a bore of depth 1 m with its front at 8.555 m.
+
+    Between 0 and 30 degrees (sector 6) the front is ``ahead_m`` further out. The depth
+    falls from 1 m to the outer 0.5 m over 0.4 m, so the 0.6 m threshold is crossed
+    0.32 m past the start of the ramp.
+    """
+    centres = (np.arange(NX_DEFAULT, dtype=np.float64) + 0.5) * SPEC.dx_m - CENTER_M
+    cx, cy = (a.ravel() for a in np.meshgrid(centres, centres))
+    r = np.hypot(cx, cy)
+    theta = np.arctan2(cy, cx)
+    front = np.where((theta > 0.0) & (theta < np.pi / 6.0), 8.555 + ahead_m, 8.555)
+    h = np.clip(1.0 - (r - (front - 0.32)) / 0.4 * 0.5, H_OUT, 1.0)
+    return cx, cy, h
+
+
+class TestSectorFronts:
+    def test_a_round_front_has_almost_no_spread(self) -> None:
+        cx, cy, h = _field()
+        fronts = sector_front_radii(cx, cy, h, SPEC)
+        assert fronts.shape == (N_SECTORS,)
+        assert np.allclose(fronts, 8.555, atol=0.03)
+        assert isotropy_spread(fronts) < 0.005
+
+    def test_one_sector_less_than_an_old_bin_off_is_seen(self) -> None:
+        # The reading before effort 72 took the centre of the last wet 0.4 m bin, so a
+        # sector 0.3 m ahead could read exactly 0.
+        cx, cy, h = _field(0.3)
+        fronts = sector_front_radii(cx, cy, h, SPEC)
+        assert int(np.argmax(fronts)) == 6
+        assert isotropy_spread(fronts) == pytest.approx(0.3 / 8.58, abs=0.005)
+
+    def test_the_spread_grows_continuously_with_the_offset(self) -> None:
+        spreads: list[float] = []
+        for offset in (0.05, 0.1, 0.2, 0.4, 0.8):
+            cx, cy, h = _field(offset)
+            spreads.append(isotropy_spread(sector_front_radii(cx, cy, h, SPEC)))
+        assert np.all(np.diff(spreads) > 0.0)
+        # 0.8 m of 8.6 m is past the limit: the check can fail.
+        assert spreads[-1] > GATE_ISOTROPY > spreads[-2]
+
+    def test_a_sector_without_a_bore_has_its_front_at_the_dam(self) -> None:
+        cx, cy, _ = _field()
+        fronts = sector_front_radii(cx, cy, np.full(cx.shape, H_OUT), SPEC)
+        assert np.array_equal(fronts, np.full(N_SECTORS, R_DAM))
+
+
+def _metrics(**changes: Any) -> CaseMetrics:
+    """The run recorded on 2026-12-28 (first order, one run).
+
+    Its isotropy_spread of 0.0 is the binned reading's; the interpolated reading has
+    not been run on a GPU yet.
+    """
+    values: dict[str, Any] = {
+        "case": "circular",
+        "backend": "gpu_resident_batch",
+        "scheme": "fv1_heun",
+        "l1_rel": 0.0511300583900137,
+        "l2_rel": 0.08914028140778861,
+        "front_rel_err": 0.01694915254237304,
+        "isotropy_spread": 0.0,
+        "volume_drift_rel": 1.9895738791325783e-11,
+        "min_depth_m": 0.242864727973938,
+        "h_final_finite": True,
+    }
+    return CaseMetrics(**(values | changes))
+
+
+class TestChecks:
+    def test_the_recorded_run_passes_every_check(self) -> None:
+        block = checks_summary(BENCHMARK, case_checks(_metrics()))
+        counts = block["counts"]
+        # finite, depth, volume; L1, front radius, isotropy.
+        assert (counts["checks"], counts["failed"], counts["stale"]) == (6, 0, 0)
+        assert (counts["context"], counts["not_checked"]) == (1, 1)
+        assert block["context"][0]["id"] == "circular-fv1_heun/l2_rel"
+        assert block["not_checked"][0]["id"] == "circular-fv1_heun/health/repeats"
+        assert block["passed"] is True
+
+    @pytest.mark.parametrize(
+        ("changes", "failed"),
+        [
+            ({"l1_rel": 0.11}, "l1_rel"),
+            ({"front_rel_err": 0.06}, "front_rel_err"),
+            ({"isotropy_spread": 0.09}, "isotropy_spread"),
+            ({"isotropy_spread": float("nan")}, "isotropy_spread"),
+            ({"volume_drift_rel": 2e-5}, "health/volume_balance"),
+            ({"min_depth_m": -1e-6}, "health/min_depth_m"),
+            ({"h_final_finite": False}, "health/finite"),
+        ],
+    )
+    def test_each_limit_fails_the_benchmark(self, changes: dict[str, Any], failed: str) -> None:
+        block = checks_summary(BENCHMARK, case_checks(_metrics(**changes)))
+        assert block["passed"] is False
+        assert [row["id"] for row in block["checks"] if not row["passed"]] == [
+            f"circular-fv1_heun/{failed}"
+        ]
+        assert block["counts"]["unexplained"] == 1
+
+    def test_repeats_are_judged_within_the_tolerance_when_made(self) -> None:
+        for diff, passed in ((0.0, True), (1e-6, True), (2e-5, False)):
+            items = case_checks(_metrics(), repeats=2, repeat_max_rel_diff=diff)
+            (row,) = [i for i in items if i.id.endswith("/health/repeats")]
+            assert isinstance(row, Check)
+            assert (row.kind, row.passed) == ("health", passed)

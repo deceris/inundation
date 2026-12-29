@@ -47,6 +47,14 @@ typecheck:
 test:
     {{docker_prefix}} uv run pytest
 
+# The tests that need no GPU (marker `gpu`, set in tests/unit/conftest.py).
+test-smoke:
+    {{docker_prefix}} uv run pytest -m "not gpu"
+
+# Every test except the slow ones (marker `slow`, set at the tests).
+test-quick:
+    {{docker_prefix}} uv run pytest -m "not slow"
+
 # Lint markdown docs under docs/ + root README.md + AGENTS.md. Config at
 # repo root: .pymarkdown (passed via --config; pymarkdown does not auto-
 # discover). Archive under docs/archive/** is excluded via --exclude glob
@@ -71,6 +79,14 @@ check: lint format-check typecheck mdlint test
 
 benchmark-lake *args:
     {{docker_prefix}} uv run python -m inundation.bench.lake_at_rest {{args}}
+
+# Tier 1 Stoker/Ritter 1-D dam-break benchmark.
+benchmark-dambreak *args:
+    {{docker_prefix}} uv run python -m inundation.bench.dambreak {{args}}
+
+# Mesh-refinement sweep over the dam-break, radial and EA Test 4 harnesses (effort 19).
+benchmark-grid-convergence *args:
+    {{docker_prefix}} uv run python -m inundation.bench.grid_convergence {{args}}
 
 
 # Tier 1 radial dam-break benchmark.
@@ -105,6 +121,10 @@ benchmark-propagation *args:
 benchmark-bowl *args:
     {{docker_prefix}} uv run python -m inundation.bench.parabolic_bowl {{args}}
 
+# Exact solutions: Toro's Riemann tests, Dressler, Thacker's radial paraboloid (effort 67).
+benchmark-exact *args:
+    {{docker_prefix}} uv run python -m inundation.bench.exact_solutions {{args}}
+
 # Open boundaries: analytical cases and water passed between basins.
 benchmark-open-boundary *args:
     {{docker_prefix}} uv run python -m inundation.bench.open_boundary {{args}}
@@ -113,14 +133,59 @@ benchmark-open-boundary *args:
 benchmark-swashes *args:
     {{docker_prefix}} uv run python -m inundation.bench.swashes {{args}}
 
+# A Coruña street with its sewer: the drainage network against measured inlets (effort 61).
+benchmark-coruna-network *args:
+    {{docker_prefix}} uv run python -m inundation.bench.coruna_network {{args}}
+
+# Drainage network stress cases: SWMM QA networks, Kerger, Trajkovic (effort 64; QA data:
+# `just benchmark-data swmm-qa`; SWMM itself with `--swmm-python <python with epaswmm>`).
+benchmark-network-stress *args:
+    {{docker_prefix}} uv run python -m inundation.bench.network_stress {{args}}
+
+# Rain against the kinematic wave: tilted plane and V-catchment (effort 56).
+benchmark-rain *args:
+    {{docker_prefix}} uv run python -m inundation.bench.rain_runoff {{args}}
+
+# Download, check and unpack a benchmark dataset kept out of git
+# (benchmark_assets/_external/manifest.json), e.g. `just benchmark-data ea-test8`.
+benchmark-data *args:
+    {{docker_prefix}} uv run python -m inundation.bench.external_data {{args}}
+
+# EA Test 8A urban rain and point-source benchmark (data: `just benchmark-data ea-test8`).
+benchmark-urban-rain *args:
+    {{docker_prefix}} uv run python -m inundation.bench.urban_rain_source {{args}}
+
+# EA Test 8B surcharging-pipe benchmark (data: `just benchmark-data ea-test8`).
+benchmark-urban-surcharge *args:
+    {{docker_prefix}} uv run python -m inundation.bench.urban_surcharge {{args}}
+
+# Merewether urban flood, ARR Project 15: 19.7 m³/s through 59 buildings (effort 68;
+# data: `just benchmark-data merewether`).
+benchmark-merewether *args:
+    {{docker_prefix}} uv run python -m inundation.bench.merewether {{args}}
+
+# Malpasset dam break (effort 69; terrain: `just benchmark-data malpasset`).
+benchmark-malpasset *args:
+    {{docker_prefix}} uv run python -m inundation.bench.malpasset {{args}}
+
+# EA Test 7, Severn at Upton, fully 2D (effort 70; data: `just benchmark-data ea-test7`).
+benchmark-river-floodplain *args:
+    {{docker_prefix}} uv run python -m inundation.bench.river_floodplain {{args}}
+
 # Cost of the drainage network kernels per step (effort 49); needs a GPU and a mesh.
 benchmark-network-cost *args:
     {{docker_prefix}} uv run python -m inundation.bench.network_cost {{args}}
 
-# Run the benchmark harnesses and fold logs, metrics, and animations into
-# one self-contained HTML report at .tmp/bench-report/report.html.
-benchmark-report *args:
+# `just validate --list` shows the tiers, each suite's command and what its last run
+# cost; `--tiers smoke,analytical`, `--suites liege` and `--depth full` choose what runs;
+# `--render-only` rebuilds .tmp/bench-report/report.html from that directory.
+# Validation: run suites and unit tests by level and render one HTML report.
+validate *args:
     {{docker_prefix}} uv run python -m inundation.bench.report {{args}}
+
+# The older name of `validate`.
+benchmark-report *args: (validate args)
+
 shell:
     {{docker_prefix}} bash
 

@@ -1,19 +1,26 @@
 # pyright: reportUnknownMemberType=false
-"""The parabolic-bowl reference must solve the shallow-water equations."""
+"""The parabolic-bowl reference must solve the shallow-water equations.
+
+Also the harness's check list, built from recorded values. No GPU, no solver run.
+"""
 
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pytest
 
+from inundation.bench.common import Check, Context, NotChecked, checks_summary
 from inundation.bench.parabolic_bowl import (
+    BENCHMARK,
     BOWL_RADIUS_M,
     CENTRE_DEPTH_M,
     SWING_M,
+    BowlMetrics,
     bed,
+    bowl_checks,
     exact,
     omega,
     period_s,
@@ -76,3 +83,84 @@ def test_the_shoreline_moves_across_cells_that_wet_and_dry() -> None:
 
 def test_frequency_matches_the_bowl() -> None:
     assert omega() == pytest.approx(math.sqrt(2.0 * GRAVITY_G * CENTRE_DEPTH_M) / BOWL_RADIUS_M)
+
+
+def _metrics(**changes: Any) -> BowlMetrics:
+    """The run recorded on 2026-12-28: first order, nx 200, three periods, one run."""
+    values: dict[str, Any] = {
+        "nx": 200,
+        "cfl": 0.8,
+        "periods": 3,
+        "steps": 4648,
+        "depth_l1_rel_mean": 0.17270090790042839,
+        "depth_l1_rel_final": 0.3090159452403147,
+        "wet_cells_wrong_mean": 0.03463333333333333,
+        "speed_l1_rel_final": 0.37401872909120604,
+        "film_speed_max_ms": 0.6738795070021925,
+        "volume_drift_rel": 3.101261157861208e-09,
+        "clamp_rel": 0.0,
+        "finite": True,
+        "min_depth_m": 0.0,
+    }
+    return BowlMetrics(**(values | changes))
+
+
+def test_the_recorded_run_passes_every_check() -> None:
+    block = checks_summary(BENCHMARK, bowl_checks(_metrics()))
+    counts = block["counts"]
+    # finite, depth, volume, clamp; mean depth error, film speed.
+    assert (counts["checks"], counts["failed"], counts["stale"]) == (6, 0, 0)
+    assert {row["id"].split("/", 1)[1] for row in block["context"]} == {
+        "depth_l1_rel_final",
+        "speed_l1_rel_final",
+        "wet_cells_wrong_mean",
+    }
+    assert all("no document gives a limit" in row["reason"] for row in block["context"])
+    assert [row["id"] for row in block["not_checked"]] == ["thacker-fv1_heun/health/repeats"]
+    assert block["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("changes", "failed"),
+    [
+        ({"depth_l1_rel_mean": 0.181}, "depth_l1_rel_mean"),
+        ({"film_speed_max_ms": 2.09}, "film_speed_max_ms"),
+        ({"clamp_rel": 1e-12}, "health/clamp_rel"),
+        ({"volume_drift_rel": 2e-7}, "health/volume_balance"),
+        ({"min_depth_m": -1e-7}, "health/min_depth_m"),
+        ({"finite": False}, "health/finite"),
+        ({"depth_l1_rel_mean": float("nan")}, "depth_l1_rel_mean"),
+    ],
+)
+def test_each_limit_fails_the_benchmark(changes: dict[str, Any], failed: str) -> None:
+    block = checks_summary(BENCHMARK, bowl_checks(_metrics(**changes)))
+    assert block["passed"] is False
+    assert [row["id"] for row in block["checks"] if not row["passed"]] == [
+        f"thacker-fv1_heun/{failed}"
+    ]
+
+
+def test_the_final_errors_do_not_fail_the_benchmark() -> None:
+    worse = _metrics(depth_l1_rel_final=0.9, speed_l1_rel_final=0.9, wet_cells_wrong_mean=0.5)
+    assert checks_summary(BENCHMARK, bowl_checks(worse))["passed"] is True
+
+
+def test_off_the_judged_grid_the_mean_error_is_context_and_health_still_decides() -> None:
+    items = bowl_checks(_metrics(nx=100, depth_l1_rel_mean=0.324), scheme="muscl_heun")
+    by_id = {item.id: item for item in items}
+    mean = by_id["thacker-muscl_heun-nx100/depth_l1_rel_mean"]
+    assert isinstance(mean, Context)
+    assert "nx 200 only" in mean.reason
+    assert checks_summary(BENCHMARK, items)["passed"] is True
+    broken = bowl_checks(_metrics(nx=100, finite=False))
+    assert checks_summary(BENCHMARK, broken)["passed"] is False
+
+
+def test_repeats_are_checked_only_when_more_than_one_run_was_made() -> None:
+    one = {i.id: i for i in bowl_checks(_metrics())}
+    assert isinstance(one["thacker-fv1_heun/health/repeats"], NotChecked)
+    for identical in (True, False):
+        two = {i.id: i for i in bowl_checks(_metrics(), repeats=2, repeats_identical=identical)}
+        row = two["thacker-fv1_heun/health/repeats"]
+        assert isinstance(row, Check)
+        assert row.passed is identical

@@ -50,9 +50,10 @@ case carries no well-balancedness exposure.
 | Probe time           | 7 200 s (2 h)          | `--probe-time`, profile comparison       |
 | `dt_max` / `dt_init` | 2.0 s / 1e-2 s         | timestep bounds                          |
 
-The published inflow is a boundary condition; this solver has no open
-boundaries, so it enters as four equal-split volume sources on the first cell
-column along the published line. The hydrograph is applied as 60 s
+The published inflow is a boundary condition. The solver has open boundaries
+(efforts 21 and 29), but this harness injects the inflow by choice as four
+equal-split volume sources on the first cell column along the published line,
+which keeps every wall closed and the volume budget exact. The hydrograph is applied as 60 s
 piecewise-constant phases sampled at midpoints, which integrates the
 published piecewise-linear curve exactly (every breakpoint is a whole minute)
 and keeps the default backend on its GPU-resident path. It ends exactly at
@@ -64,7 +65,9 @@ and keeps the default backend on its GPU-resident path. It ends exactly at
   times at the six gauges, determinism.
 - **Untimed probe run** to `--probe-time` → its final state carries `h`, `hu`
   and `hv`, giving depth *and velocity* against the reference. The scored run
-  keeps depth snapshots only, so velocity needs its own run.
+  keeps depth snapshots only, so velocity needs its own run. It also counts the
+  mass the positivity clamp adds (`probe_clamp_mass_m3`, report-only; 0 so far)
+  beside its final-minus-injected volume (`probe_volume_drift_m3`).
 
 ### Validity window
 
@@ -73,23 +76,42 @@ the source and the front reaches them at ~189 min, so profile comparisons
 must stay earlier than that; the harness refuses a `--probe-time` past
 180 min. The 5 h run is still scored, on invariants and arrivals.
 
-## Gates
+## Checks
 
-| Gate                      | Threshold | Notes                                          |
-| ------------------------- | --------- | ---------------------------------------------- |
-| `GATE_VOLUME_DRIFT_REL`   | 5e-5      | final volume vs injected (closed, dry start)   |
-| positivity + finite       | min h ≥ 0 | wetting/drying stability over dry bed          |
-| `GATE_ARRIVAL_ERR_REL`    | 0.15      | front celerity at the six gauges — the headline |
-| `GATE_DEPTH_L1_REL`       | 0.10      | depth profile at the probe time (points 2–6)   |
-| `GATE_SPEED_L1_REL`       | 0.25      | speed profile at the probe time (points 2–6)   |
-| `GATE_ISOTROPY_M`         | 0.02 m    | 45° gauge vs the on-axis gauges                |
-| `GATE_DETERMINISM_REL`    | 1e-4      | run-to-run reproducibility                     |
+The rule is in
+[docs/implementation/72-checks-and-explanations/](../../../docs/implementation/72-checks-and-explanations/plan.md):
+every comparison with a reference is a check that passes or fails, and the health checks
+decide the verdict in every run. `case_checks` builds the list from the run's numbers.
+
+| Check                        | Limit     | Basis                                            |
+| ---------------------------- | --------- | ------------------------------------------------ |
+| every depth finite           | yes       | health                                           |
+| smallest depth               | ≥ 0       | health                                           |
+| volume balance, 5 h run      | 1e-6      | closed, dry start; see below                     |
+| volume balance, probe run    | 1e-6      | the same limit on the run the profiles come from |
+| positivity clamp, probe run  | 0 m³      | the clamp may create no water (effort 19)        |
+| repeats reproduce            | 1e-4      | plan of effort 18; only with `--repeats` ≥ 2     |
+| every point wetted           | yes       | the reference wets all six within 65 min         |
+| arrival time, worst point    | 0.10      | front celerity at the six points: the headline   |
+| depth profile L1             | 0.05      | at the probe time, points 2–6                    |
+| speed profile L1             | 0.05      | at the probe time, points 2–6                    |
+| diagonal point beyond axis   | 0.02 m    | plan of effort 18                                |
+
+The arrival, depth and speed limits are the harness's own since effort 18 (its plan
+allowed 0.15, 0.10 and 0.25); they come from no outside reference. The reference is the
+axisymmetric solve described above.
 
 Point 1 (r = 50 m) is excluded from the profile norms — it sits only five
 source-radii out, where the line-vs-disc idealisation of the inflow still
-shows — but is still gated on arrival time. The reference's own arrival times
+shows — but is still checked on arrival time. The reference's own arrival times
 carry ~1.5 % discretisation error at dr = 1 m, and snapshots resolve 60 s;
-the arrival gate leaves room for both.
+the arrival limit leaves room for both.
+
+The volume limit was 1e-3 until effort 72, a value set for the drift before the
+compensated update of effort 24 (2.6e-4 then, 2.1e-8 to 2.3e-8 since). It is now the
+1e-6 that EA Test 1 holds its balance to. How the residual behaved under refinement and
+stopping time before that update is in
+[19-grid-convergence/results.md](../../../docs/implementation/19-grid-convergence/results.md).
 
 ## Backends
 
@@ -124,13 +146,14 @@ would otherwise dominate the frame list).
 - `--probe-time` — when depth/speed profiles are compared with the reference.
 - `--gif` — top-down 2D depth-heatmap animation.
 - `--gif-backend` / `--gif-frames` — animation controls.
+- `--scheme` — `fv1_heun` (default), `muscl_heun` or `muscl_hancock` (the last two on `gpu_resident_batch` only); `--schemes` takes a CSV of them and runs each. A MUSCL run is its own case (`<case>-muscl_heun`); its plots carry `-muscl_heun`.
 
 ## Artifacts
 
 Written under `.tmp/flood-propagation-bench/`:
 
 - `plain-<nx>x<ny>.parquet` — flat-bed mesh.
-- `summary.json` — gates, per-gauge arrivals/depths/speeds against the
+- `summary.json` — the check list and verdict (`checks`, `passed`), the limits, per-gauge arrivals/depths/speeds against the
   reference, correctness + perf metrics.
 - `propagation-<backend>-2d.gif` — top-down depth heatmap of the advance.
 

@@ -109,6 +109,7 @@ def _volume(workflow: SWEWorkflow, depth: NDArray[np.float64]) -> float:
 # ── Exactly the rate, and never below zero ───────────────────────────────────
 
 
+@pytest.mark.slow  # 2.1 s
 def test_a_flat_wet_basin_loses_its_rate_times_the_time(tmp_path: Path) -> None:
     # 3600 mm/h is 1 mm/s; every second cell has no rate.
     rates = np.where(np.arange(16) % 2 == 0, 3600.0, 0.0)
@@ -344,6 +345,7 @@ def _moving(mesh: Mesh, **fields: Any) -> SWEWorkflow:
     return _workflow(mesh, depth, hu=hu, **fields)
 
 
+@pytest.mark.slow  # 4.7 s
 def test_a_mesh_without_a_rate_runs_bit_identical(tmp_path: Path) -> None:
     for name in ("plain", "zeros", "rates"):
         (tmp_path / name).mkdir()
@@ -445,6 +447,7 @@ def test_a_basin_kept_wet_follows_the_closed_form(tmp_path: Path) -> None:
     assert _volume(workflow, after.h) + _volume(workflow, taken) == pytest.approx(64.0, rel=1e-6)
 
 
+@pytest.mark.slow  # 2.1 s
 def test_a_cell_wetted_again_resumes_where_its_soil_stands(tmp_path: Path) -> None:
     # Rain that all infiltrates, a dry spell, then rain above the rate: the second
     # rain meets a soil that has already taken the first.
@@ -521,6 +524,7 @@ def test_decaying_steps_match_the_reference(tmp_path: Path) -> None:
     assert (got.h >= 0.0).all()
 
 
+@pytest.mark.slow  # 2.9 s
 def test_a_final_rate_equal_to_the_rate_runs_bit_identical(tmp_path: Path) -> None:
     rates = np.linspace(3.6e5, 3.6e6, 32)
     constant = _mesh(tmp_path, [HIGH, LOW], rates)

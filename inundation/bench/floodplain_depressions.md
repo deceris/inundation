@@ -23,8 +23,8 @@ _does_ fix is a set of **bounds**: `bench/common.depression_basin` walks
 downhill from each output point to its basin floor and raises a level until
 the pool finds a lower outlet, yielding that depression's **sill elevation**
 and **storage capacity**. Water at rest cannot stand above its sill, and the
-depressions that fill cannot together hold more than was injected. The gates
-are those bounds plus conservation.
+depressions that fill cannot together hold more than was injected. The checks
+are those bounds, conservation and the envelope of the published packages.
 
 ## Dataset
 
@@ -60,8 +60,9 @@ georeference, so the published output points are used as-is.
 Output-point numbering is the EA convention `p = col·4 + row + 1` (columns
 west→east, rows south→north): `p1` is the SW depression, `p16` the NE one.
 
-The published inflow is a boundary condition; this solver has no open
-boundaries, so it is injected as five equal-split volume sources on the first
+The published inflow is a boundary condition. The solver has open boundaries
+(efforts 21 and 29), but this harness injects it by choice as five equal-split
+volume sources on the first
 cell column along the published inflow line. Volume sources carry no momentum
 vector — conservative for a case judged on the settled distribution. The
 hydrograph is applied as 60 s piecewise-constant phases sampled at midpoints,
@@ -69,26 +70,46 @@ which integrates the published piecewise-linear curve exactly (every
 breakpoint is a whole minute) and keeps the default backend on its
 GPU-resident path.
 
-## Gates
+## Checks
 
-| Gate                           | Threshold | Notes                                               |
-| ------------------------------ | --------- | --------------------------------------------------- |
-| `GATE_VOLUME_DRIFT_REL`        | 2e-4      | final volume vs injected (closed, dry start)        |
-| positivity + finite            | min h ≥ 0 | wetting/drying stability                            |
-| `GATE_ABOVE_SILL_M`            | 0.03 m    | no pond stands above the sill it would spill over   |
-| `GATE_FULL_BASIN_CAPACITY_REL` | 1.0       | filled basins hold no more than was injected        |
-| `GATE_PONDED_STORAGE_FRAC`     | 0.90      | volume has drained off the ridges into storage      |
-| `GATE_FAR_COLUMN_DRY_M`        | 0.05 m    | east column (p13–p16) is out of reach of the volume |
-| `GATE_DETERMINISM_REL`         | 1e-4      | run-to-run reproducibility                          |
+Every comparison is a check that passes or fails, and a failed check fails the benchmark
+([72-checks-and-explanations](../../docs/implementation/72-checks-and-explanations/plan.md)).
+The checks are built in `run_checks`, for every backend and order that is run.
+
+The timed run:
+
+| Check                           | Limit     | Basis                                               |
+| ------------------------------- | --------- | --------------------------------------------------- |
+| volume balance                  | 2e-4      | final volume vs injected (closed, dry start)        |
+| depth finite, not negative      | -1e-6 m   | round-off of the wetting and drying clamp           |
+| pond above its sill             | 0.03 m    | no pond stands above the sill it would spill over   |
+| full basins' storage / injected | 1.0       | filled basins hold no more than was injected        |
+| share of the volume in storage  | ≥ 0.90    | volume has drained off the ridges into storage      |
+| depth at p13–p16                | 0.05 m    | east column is out of reach of the volume           |
+| difference between repeat runs  | 1e-4      | only with `--repeats` ≥ 2; one run is "not checked" |
 
 `POND_LEVEL_M` (0.05 m) is the wet threshold — below it is residual film, not
-inundation. Mass balance is the anchor gate: a closed domain started dry
+inundation. Mass balance is the anchor: a closed domain started dry
 retains every injected cubic metre. The sill allowance covers the sub-cell
 discretisation of the pool boundary (one 20 m cell spans ~0.026 m of the local
-bed gradient). Determinism is tolerance-based, not bit-exact (see the
-`atomicAdd` note in [dambreak.md](dambreak.md)); despite being the longest run
-in the suite it holds ~1.8e-6, because the settled ponds damp the drift out
-rather than accumulating it.
+bed gradient). The default `gpu_resident_batch` repeats bit-identically; the
+repeat check is a tolerance so that the atomic fallback can also be
+scored (see the determinism note in [dambreak.md](dambreak.md)).
+
+The series run: after the timed runs, one untimed run at the spec's 300 s output gives the
+level at the 16 points. `Test2envelope.csv` holds the spread of the full shallow-water
+packages read from Figure 4.5: arrival, peak level and level at the end of each plot (24 h
+or 48 h) per point, the points that stay dry (9 and 13 to 16), and HEC-RAS 5.0.4 from
+RD-51. Each of its 32 values is a check: the run must lie inside the band widened by the
+reading uncertainty. The series run also carries its own volume balance and depth checks.
+
+The envelope file's header names the figure, the page, the packages in the band and any
+left out, with the report's reason. The bands were fixed on 2026-12-22, before the first
+run with them; seven final levels lie within 5 % of a band's edge, a margin of about
+5 mm. Bands and readings:
+[57-ea-envelopes](../../docs/implementation/57-ea-envelopes/plan.md).
+
+`summary.json` holds the check list under `checks` and the overall verdict under `passed`.
 
 ## Backends
 
@@ -128,14 +149,15 @@ into most of the animation and make playback lurch when the inflow stops.
   snapshot).
 - `--gif` — top-down 2D depth-heatmap animation.
 - `--gif-backend` / `--gif-frames` — animation controls.
+- `--scheme` — `fv1_heun` (default), `muscl_heun` or `muscl_hancock` (the last two on `gpu_resident_batch` only); `--schemes` takes a CSV of them and runs each. A MUSCL run is its own case (`<case>-muscl_heun`); its envelope rows and plots carry `-muscl_heun`.
 
 ## Artifacts
 
 Written under `.tmp/floodplain-depressions-bench/`:
 
 - `eggbox-dem2010-<nx>x<ny>.parquet` — DEM-sampled mesh.
-- `summary.json` — gates, per-point depths and basin sill depths, correctness
-  - perf metrics.
+- `summary.json` — the check list, per-point depths and basin sill depths, and
+  the performance numbers.
 - `eggbox-<backend>-2d.gif` — top-down depth heatmap of the flooding.
 
 ## Measured result

@@ -1,0 +1,464 @@
+{
+  "ea-test8": {
+    "description": "Environment Agency SC120002 Tests 8A and 8B (Cockenzie Street, Glasgow), May-2010 datasets",
+    "source": "https://zenodo.org/records/15256842",
+    "licence": "none stated; kept out of git",
+    "files": [
+      {
+        "name": "Test8A_dataset_2010.zip",
+        "url": "https://zenodo.org/api/records/15256842/files/Test8A_dataset_2010.zip/content",
+        "size": 2342624,
+        "sha256": "7f3555b354f174d361034d2dd5986ca0de24d95b76ab0c95384c4ed5377c1380"
+      },
+      {
+        "name": "Test8B_dataset_2010.zip",
+        "url": "https://zenodo.org/api/records/15256842/files/Test8B_dataset_2010.zip/content",
+        "size": 2490890,
+        "sha256": "83f521d681ed59335459b2bf8c60067ac434675322fdf8bc5ba52e2afaaadb09"
+      }
+    ]
+  },
+  "swmm-qa": {
+    "description": "EPA SWMM 5 quality-assurance report and its test inputs (Rossman 2006, EPA/600/R-06/097): data.zip holds TEST1 to TEST5 with SWMM 4.4h results",
+    "source": "https://www.epa.gov/water-research/storm-water-management-model-swmm",
+    "licence": "none stated; kept out of git",
+    "files": [
+      {
+        "name": "epaswmm5_qa.zip",
+        "url": "https://www.epa.gov/sites/default/files/2014-05/epaswmm5_qa.zip",
+        "size": 2758982,
+        "sha256": "a18a5303a0faa44fe30527b7256d4bde83a36c17f3bcf460fc20a9f46bbb7253"
+      }
+    ]
+  },
+  "ea-test6a-lab": {
+    "description": "EA SC120002 Test 6A laboratory velocities: the IMPACT isolated-building benchmark paper (Figs 8, 14, 17: measured u and v at G3, G4, G5) and the SC120002 report (Fig 4.26: measured speed at G2 and G4); inundation/bench/ea6a_lab_velocity.py reads them into ucl_velocity.csv",
+    "source": "https://web.archive.org/web/20190727195612/http://www.impact-project.net/AnnexII_DetailedTechnicalReports/AnnexII_PartB_WP3/Isolated_building_benchmark.pdf and https://www.gov.uk/government/publications/benchmarking-the-latest-generation-of-2d-hydraulic-flood-modelling-packages",
+    "licence": "none stated for the IMPACT paper; SC120002 is (c) Environment Agency, all rights reserved; kept out of git",
+    "files": [
+      {
+        "name": "Isolated_building_benchmark.pdf",
+        "url": "https://web.archive.org/web/20190727195612id_/http://www.impact-project.net/AnnexII_DetailedTechnicalReports/AnnexII_PartB_WP3/Isolated_building_benchmark.pdf",
+        "size": 579646,
+        "sha256": "33602aa6e6cb9c3ba24333c15d0d0f7cf5bd103b447bcc2ea26577e47296bbe0"
+      },
+      {
+        "name": "LIT_8570_a3d694.zip",
+        "url": "https://assets.publishing.service.gov.uk/media/5a7c5d4d40f0b62aff6c1276/LIT_8570_a3d694.zip",
+        "size": 7972945,
+        "sha256": "ae2c32acdd86e161657f3f3c2a9e8a803470e68db36dad85892cdcfeec1bea68"
+      }
+    ]
+  },
+  "merewether": {
+    "description": "Merewether (Newcastle, NSW) urban flood case of ARR Project 15 report P15/S2/023, as set up in ANUGA's validation tests: WRL's 1 m topography (topography1.asc in topography1.zip), the 57 building outlines the ANUGA case cuts out (59 buildings; house032_033 joins two), the road polygon (n 0.02) and the five flood-mark coordinates",
+    "source": "https://github.com/anuga-community/anuga_core/tree/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether",
+    "licence": "data provided by UNSW Water Research Laboratory to ANUGA (topography1.lic: publishable, IP owner WRL); no licence stated for the data (ANUGA's code is Apache-2.0); kept out of git",
+    "files": [
+      {
+        "name": "topography1.zip",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/topography1.zip",
+        "size": 353754,
+        "sha256": "08ed7aa3ab1b33324ce631ff4c5e6238241c283284ad64014ef6447e57255c67"
+      },
+      {
+        "name": "topography1.prj",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/topography1.prj",
+        "size": 177,
+        "sha256": "d98749601c1ca3234f4e9d58fc57810859c4d5cba7389004adac88f86083d8cf"
+      },
+      {
+        "name": "topography1.lic",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/topography1.lic",
+        "size": 1327,
+        "sha256": "203cea5740875f97edad5c3c64ea787979692d0c20ea8249d98c3c2645f79a8c"
+      },
+      {
+        "name": "extent.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/extent.csv",
+        "size": 64,
+        "sha256": "df7cbc2abf94c5e3c8f801b47e03e0746495a8ebaecdcfb4b94f06a9ee758e8a"
+      },
+      {
+        "name": "ObservationPoints.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/Observations/ObservationPoints.csv",
+        "size": 439,
+        "sha256": "7badcf7676dc287964a8d47a084f52c03df5373dc2640bfd7717bb9dfda49bb6"
+      },
+      {
+        "name": "RoadPolygon.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/Road/RoadPolygon.csv",
+        "size": 3244,
+        "sha256": "91948013c57f78224eb87a6c3cd372a3915274d1320ae840b638750a0963b30b"
+      },
+      {
+        "name": "house000.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house000.csv",
+        "size": 240,
+        "sha256": "891d120b1a543bce550cecada6cd57fe05a3cf570da95e1493a5a4f9c0ceb5fa"
+      },
+      {
+        "name": "house001.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house001.csv",
+        "size": 132,
+        "sha256": "66c456b96ec51bcd65d3be2fd5ea88e9dadc6344089761827036eb8ba1cd00ee"
+      },
+      {
+        "name": "house002.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house002.csv",
+        "size": 80,
+        "sha256": "7f996d5980a98060d246d3096195f3d3c7251f79531d47378c2ebb10316f6eb7"
+      },
+      {
+        "name": "house003.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house003.csv",
+        "size": 199,
+        "sha256": "ccc2edffc00229ce8376ae5b035433356000257d8fe19a56b70ceede1f237135"
+      },
+      {
+        "name": "house004.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house004.csv",
+        "size": 249,
+        "sha256": "21aafa8268a1a3f2063420d3f7b7d42d4372cefde4d32bf08c8ebfbf1f206bca"
+      },
+      {
+        "name": "house005.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house005.csv",
+        "size": 80,
+        "sha256": "5a2c89377c3fc801306c991f5421452422d1083af415372209872d3ff765c627"
+      },
+      {
+        "name": "house006.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house006.csv",
+        "size": 100,
+        "sha256": "6f3ec8e37d5b4026225ba93338128259657618991f772c4d293730309523f866"
+      },
+      {
+        "name": "house007.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house007.csv",
+        "size": 148,
+        "sha256": "0f6325cb73d7fda95cbc2b6a96a3c93f0dfa99b59eabc7c5506626905348c457"
+      },
+      {
+        "name": "house008.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house008.csv",
+        "size": 174,
+        "sha256": "12d74f042a559fa2900d532d129eaa7d8e1144e362582dcfab28e65789ddba02"
+      },
+      {
+        "name": "house009.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house009.csv",
+        "size": 200,
+        "sha256": "feb65a15641965dd2c0c8d2d0a58b3b2218ab09ebb48de8ce8224a91fab3320f"
+      },
+      {
+        "name": "house010.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house010.csv",
+        "size": 150,
+        "sha256": "8554a2178be7af1cab2f01e2453d8d6e3c31776194634ec1b98c67d1b43cfac5"
+      },
+      {
+        "name": "house011.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house011.csv",
+        "size": 98,
+        "sha256": "6f93d945fdf6ad92b1efe4bd35e4e2a7199c77c5c645b4ac2270f23ef18f059e"
+      },
+      {
+        "name": "house012.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house012.csv",
+        "size": 100,
+        "sha256": "be60f0f01d3a6323a9f91be19e3ff544bc42d4ff52e6bb2d185763fbef1dd43e"
+      },
+      {
+        "name": "house013.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house013.csv",
+        "size": 98,
+        "sha256": "7e0df0ea89b9d49ecec33fecacc1875518e0a2cfd61ed8c6c776ad2345f74f73"
+      },
+      {
+        "name": "house014.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house014.csv",
+        "size": 99,
+        "sha256": "9a03b6d70ac9887da851f1c991b6950c4110501287c2de5ec2e141d9a77e3320"
+      },
+      {
+        "name": "house015.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house015.csv",
+        "size": 99,
+        "sha256": "d03078d35e4653d6ca2879af1e3f67da9931da7114f9890426a2a17b501a2755"
+      },
+      {
+        "name": "house016.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house016.csv",
+        "size": 98,
+        "sha256": "f33f6f914b5cadab8bbb011d5cfe36543ca90052165a1bff21bc88f1a1699569"
+      },
+      {
+        "name": "house017.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house017.csv",
+        "size": 244,
+        "sha256": "59a8b06ae4df8ece22f6b369b4d5e820617782167012871cfa7ef172fd0c6a55"
+      },
+      {
+        "name": "house018.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house018.csv",
+        "size": 98,
+        "sha256": "9db5198e78ad485742b8fb53afbeb07a77e96102bfca72ac6cfadeaf0c1119a2"
+      },
+      {
+        "name": "house019.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house019.csv",
+        "size": 98,
+        "sha256": "bc4a2c3c4e4c42bcad91fac4ae90515fa76a352ef565ddda26250c1bf4ccb1e3"
+      },
+      {
+        "name": "house020.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house020.csv",
+        "size": 99,
+        "sha256": "0e0bbec186042e51cc072c855a2c95a39d92443711ec743e66a16fd69da98700"
+      },
+      {
+        "name": "house021.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house021.csv",
+        "size": 99,
+        "sha256": "40e8dd58796fc5890d7cc4d6dc9744c929220ad7affd4e16ac689f9e029cfd9b"
+      },
+      {
+        "name": "house022.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house022.csv",
+        "size": 246,
+        "sha256": "974ae3a5053efdcaf55c83979b877564ee5d19c600efdb202e5e38b085bf6896"
+      },
+      {
+        "name": "house023.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house023.csv",
+        "size": 97,
+        "sha256": "817790cf96dde2a1213fc5fea8f10cc8859d77ac58807b210b42d646f7a3534d"
+      },
+      {
+        "name": "house024.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house024.csv",
+        "size": 98,
+        "sha256": "3c81f10dde36959468763968219f1a7f98fd7bd460460e050dbc83f47cebff73"
+      },
+      {
+        "name": "house025.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house025.csv",
+        "size": 243,
+        "sha256": "bec0d4e5a9c4770fe7901f5d3d7ecc5d25d65029b5bdcf1cc0ec881942c73dbf"
+      },
+      {
+        "name": "house026.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house026.csv",
+        "size": 100,
+        "sha256": "83c3d76e9c879590094820cb7bce19e7ee754068d7701af63d968f657d7ba6a3"
+      },
+      {
+        "name": "house027.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house027.csv",
+        "size": 99,
+        "sha256": "484f4e2a6271f05f4066747bb1adf7e43703bd0984a3f45bb664ad1f3ba3640c"
+      },
+      {
+        "name": "house028.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house028.csv",
+        "size": 100,
+        "sha256": "831825bc4428afc1a47cd622e9913bee05d83be93292672c854a38f79173ef5c"
+      },
+      {
+        "name": "house029.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house029.csv",
+        "size": 99,
+        "sha256": "122d4862440b17805ea5acfa59abb1d90bb63ee76091b20cfdaa3c70ce597309"
+      },
+      {
+        "name": "house031.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house031.csv",
+        "size": 100,
+        "sha256": "f009a965189ec8420f546f79e04297fe87c9ba33e1c5b6c1bdfd190ef82b6110"
+      },
+      {
+        "name": "house034.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house034.csv",
+        "size": 100,
+        "sha256": "93a1a7fad83254da0a74ff742ae001056ec29d515f32fd4e478f7d9e2e8cb209"
+      },
+      {
+        "name": "house035.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house035.csv",
+        "size": 100,
+        "sha256": "a31377cb41ea53c7eb6e77b76d29a6e88c76ebddcf11263edcf586ebc6447cdf"
+      },
+      {
+        "name": "house036.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house036.csv",
+        "size": 98,
+        "sha256": "40a5914561e0fc7cdb4ae807ac13e2045b03335ffdec62d0724987b4ab016cbb"
+      },
+      {
+        "name": "house037.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house037.csv",
+        "size": 198,
+        "sha256": "2301559cfe7a3006affac2cdbe7c9b706eb43afcb1087d53a5c887ec2bcebd74"
+      },
+      {
+        "name": "house038.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house038.csv",
+        "size": 97,
+        "sha256": "cd6512a923161c5857e4f9503508bea4cee3806580725e7db761b84e61b8d82a"
+      },
+      {
+        "name": "house039.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house039.csv",
+        "size": 100,
+        "sha256": "f5658d24422985488ef7dfa121907cbc1df5110a2421f68d0987d66e27c4a005"
+      },
+      {
+        "name": "house040.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house040.csv",
+        "size": 150,
+        "sha256": "16d9a09dca6e28fd01fa38e0ea03e616d762bb4fddae0504776f5f266b1581e0"
+      },
+      {
+        "name": "house041.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house041.csv",
+        "size": 100,
+        "sha256": "06beb662061311e2fdbfc7f9ee91eb0ea5f2d3c9fa9f4e42c321957c75c73d9f"
+      },
+      {
+        "name": "house042.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house042.csv",
+        "size": 197,
+        "sha256": "8c7ca2102efe127fbe18bb329d5353d9ff1d110b8b779e2d667f062a0fc7fa31"
+      },
+      {
+        "name": "house043.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house043.csv",
+        "size": 148,
+        "sha256": "f2848d2cf1f31ae1e636a6756f28b103254bf33020b63fcce5298f19d7d9a4dd"
+      },
+      {
+        "name": "house044.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house044.csv",
+        "size": 98,
+        "sha256": "7b2a2c056979bf86467b7240ecfbf03719446d341beff736fe7cf57c4246ab81"
+      },
+      {
+        "name": "house045.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house045.csv",
+        "size": 98,
+        "sha256": "70b2f54fe4eaa41509659d1e21f0f7d949d9886aa7424342e6d39ef1bea46357"
+      },
+      {
+        "name": "house046.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house046.csv",
+        "size": 222,
+        "sha256": "7dea754630cc6c610ba5c46302cc31f71dc595168be6c65bbd0c33ba667359d4"
+      },
+      {
+        "name": "house047.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house047.csv",
+        "size": 100,
+        "sha256": "d3991bc08e00a424928dec6a3b04999a822e33d2bd6806366aaf4e2b60734dac"
+      },
+      {
+        "name": "house048.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house048.csv",
+        "size": 148,
+        "sha256": "c973fdb59fa730d5b369c8cb1412b3eeeb04ae88e24a02299687ed1e2fcc8d50"
+      },
+      {
+        "name": "house049.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house049.csv",
+        "size": 99,
+        "sha256": "666284b5db18db72a83d19f37598c404caa779059b2d6497d6b2627dd0b308ca"
+      },
+      {
+        "name": "house050.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house050.csv",
+        "size": 99,
+        "sha256": "03a64f0b0c9834b5f4959714fb7c63999d252ae92849ed4804bd7bf44c9b00c6"
+      },
+      {
+        "name": "house051.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house051.csv",
+        "size": 100,
+        "sha256": "6da66e1ad9677b498dd160dc89c2d9eb224e142853b3730c631d47c73274f79e"
+      },
+      {
+        "name": "house052.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house052.csv",
+        "size": 100,
+        "sha256": "7be32a90498a6c2727f376d70097215846fc12ee15bd24d33b5ed4f55cdce9dc"
+      },
+      {
+        "name": "house053.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house053.csv",
+        "size": 149,
+        "sha256": "2464f2bf54e5f9474d3af3170a677d9334d222350d77dc583bce5baeae0fcd40"
+      },
+      {
+        "name": "house054.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house054.csv",
+        "size": 100,
+        "sha256": "c19a8c99f7e77b5762991bb68fcfb91d094a8365b756e6c6496025b340a76897"
+      },
+      {
+        "name": "house055.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house055.csv",
+        "size": 150,
+        "sha256": "ed7d5f41f0944a3175a1d2f2d6842a18a6c111661280f452623aa6b8d06eecae"
+      },
+      {
+        "name": "house056.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house056.csv",
+        "size": 99,
+        "sha256": "13a6318baff458ac1e40a1de26a05420f94aed0cf1b72fbd9bf33a46d60e25d6"
+      },
+      {
+        "name": "house057.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house057.csv",
+        "size": 97,
+        "sha256": "c97bd413160a0273bb46efc97ef8e0b06922d31a23acf56769f3604233cfaa2c"
+      },
+      {
+        "name": "house058.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house058.csv",
+        "size": 100,
+        "sha256": "470d7e90888fa577cf72505db4474671692f6a6beadf9b4d9823aca44ee13fc7"
+      },
+      {
+        "name": "house032_033.csv",
+        "url": "https://raw.githubusercontent.com/anuga-community/anuga_core/0b20481051765cdea82b8e1de425f8e7a0fbfe65/validation_tests/case_studies/merewether/houses/house032_033.csv",
+        "size": 143,
+        "sha256": "ff0c1f7c754c2c0587523aadd2e6640f59b031172c1b03b54aeb972e43f750b6"
+      }
+    ]
+  },
+  "malpasset": {
+    "description": "Malpasset dam break (1959): the openTELEMAC example mesh geo_malpasset-small.slf (Selafin, 13 541 nodes, 26 000 triangles), whose bottom is the LNH digitisation of the 1931 IGN 1:20 000 map; inundation/bench/malpasset.py interpolates it to a regular grid",
+    "source": "https://gitlab.pam-retd.fr/otm/telemac-mascaret/-/tree/c4ddcbeb3d389fee6dbf8ed09e1d89a1c066b8a0/examples/telemac2d/malpasset",
+    "licence": "GPL-3.0 (openTELEMAC LICENSE.txt); kept out of git",
+    "files": [
+      {
+        "name": "geo_malpasset-small.slf",
+        "url": "https://gitlab.pam-retd.fr/otm/telemac-mascaret/-/raw/c4ddcbeb3d389fee6dbf8ed09e1d89a1c066b8a0/examples/telemac2d/malpasset/geo_malpasset-small.slf",
+        "size": 962621,
+        "sha256": "43871767039e3f7389b6c915a33c96ca3e093f765166334b7095928eff97977f"
+      }
+    ]
+  },
+  "ea-test7": {
+    "description": "Environment Agency SC120002 Test 7 (River Severn at Upton-upon-Severn, river and floodplain linking): GOV.UK Benchmarking_Model_Data.zip, whose Test7_dataset_2010.zip holds the May 2010 specification, the 1 m and 10 m DEMs, cross-sections M013 to M054, bank and floodplain breaklines, floodplain outlines, culvert and bridge sheets, inflow hydrograph and rating curve; inundation/bench/river_floodplain.py unpacks the inner zip",
+    "source": "https://www.gov.uk/government/publications/benchmarking-the-latest-generation-of-2d-hydraulic-flood-modelling-packages",
+    "licence": "none stated for the data (EA Geomatics LiDAR, EA benchmark package); kept out of git",
+    "files": [
+      {
+        "name": "Benchmarking_Model_Data.zip",
+        "url": "https://assets.publishing.service.gov.uk/media/6033a9bbd3bf7f72182e99ca/Benchmarking_Model_Data.zip",
+        "size": 52456734,
+        "sha256": "388c2789570e5975fe909033e34bedbe5d7bde5e6d7f9b7d7c1eaf04e58bc732"
+      }
+    ]
+  }
+}

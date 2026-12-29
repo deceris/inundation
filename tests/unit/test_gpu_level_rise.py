@@ -122,6 +122,7 @@ def _file_bed(mesh: Path) -> NDArray[np.float64]:
     return pq.read_table(mesh).column("z_mean").to_numpy()
 
 
+@pytest.mark.slow  # 19.7 s
 def test_a_frame_per_step_of_level_until_every_cell_is_wet(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     out = tmp_path / "run"
@@ -165,6 +166,7 @@ def test_a_frame_per_step_of_level_until_every_cell_is_wet(tmp_path: Path) -> No
     assert (bed[~wet] > late["level_m"] - 0.08).all()
 
 
+@pytest.mark.slow  # 12.1 s
 def test_the_volume_in_the_frames_is_the_volume_put_in(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     out = tmp_path / "run"
@@ -187,6 +189,7 @@ def test_the_volume_in_the_frames_is_the_volume_put_in(tmp_path: Path) -> None:
     assert frames[-1]["discharge_m3s"] > 2.0 * frames[1]["discharge_m3s"]
 
 
+@pytest.mark.slow  # 33.0 s
 def test_ground_behind_a_sill_gets_its_own_frames_when_asked(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _sill)
 
@@ -211,6 +214,7 @@ def test_ground_behind_a_sill_gets_its_own_frames_when_asked(tmp_path: Path) -> 
     )
 
 
+@pytest.mark.slow  # 13.7 s
 def test_a_run_restarts_from_its_last_frame(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     out = tmp_path / "run"
@@ -233,6 +237,7 @@ def test_a_run_restarts_from_its_last_frame(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.slow  # 17.4 s
 def test_frames_in_centimetres_and_a_stop_at_a_size(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     _run(_workflow(mesh), tmp_path / "metres", top_level_m=0.4)
@@ -262,6 +267,8 @@ def test_frames_in_centimetres_and_a_stop_at_a_size(tmp_path: Path) -> None:
     assert 6000 <= stored < 9500
 
 
+# 3.4 s, and so over the 2 s of `slow`; left unmarked as the cheapest test of this file,
+# so that `pytest -m "not slow"` still runs one test of it.
 def test_a_solver_failure_leaves_its_state_behind(tmp_path: Path) -> None:
     workflow = _workflow(_write_mesh(tmp_path / "mesh.parquet", _slope))
     solver: Any = workflow.solver
@@ -283,6 +290,7 @@ def test_a_solver_failure_leaves_its_state_behind(tmp_path: Path) -> None:
         assert float(failed["h"].max()) > 0.1
 
 
+@pytest.mark.slow  # 13.3 s
 def test_flagged_cells_of_the_mesh_file_are_the_source(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     # The same three columns of water as SOURCE, as flags in the file's row order.
@@ -372,6 +380,7 @@ def _levels_by_flags(out: Path, flags: NDArray[np.bool_], frame: dict[str, Any])
     return float(surface[flags].mean())
 
 
+@pytest.mark.slow  # 14.9 s
 def test_groups_apart_rise_together(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins)
     column = _file_columns(mesh)
@@ -412,6 +421,7 @@ def test_groups_apart_rise_together(tmp_path: Path) -> None:
     assert run["source_cells"] == 6 * NY
 
 
+@pytest.mark.slow  # 9.4 s
 def test_groups_apart_rise_together_across_a_restart(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins)
     column = _file_columns(mesh)
@@ -435,6 +445,7 @@ def test_groups_apart_rise_together_across_a_restart(tmp_path: Path) -> None:
     assert second.volume_injected_m3 == pytest.approx(second.volume_final_m3 - start, rel=1e-3)
 
 
+@pytest.mark.slow  # 16.9 s
 def test_groups_joined_by_a_narrow_channel_still_rise_together(tmp_path: Path) -> None:
     # A channel one cell wide joins the basins through the wall, wet from the start.
     mesh = _write_mesh(tmp_path / "mesh.parquet", _two_basins, channel_row=0)
@@ -459,6 +470,7 @@ def test_groups_joined_by_a_narrow_channel_still_rise_together(tmp_path: Path) -
         assert abs(levels["1"] - levels["2"]) < 0.03
 
 
+@pytest.mark.slow  # 13.8 s
 def test_one_group_is_the_same_as_flagged_cells(tmp_path: Path) -> None:
     mesh = _write_mesh(tmp_path / "mesh.parquet", _slope)
     flags = _file_bed(mesh) == 0.0

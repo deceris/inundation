@@ -1,0 +1,55 @@
+# Merewether peak and steady water levels [m AHD] as tabulated in Smith, G. and Wasko, C.
+# (2012) "Australian Rainfall and Runoff Project 15: Two Dimensional Modelling in Urban and Rural
+# Floodplains. Stage 2 report P15/S2/023, Representation of Buildings in 2D Numerical Flood
+# Models", Water Research Laboratory, UNSW; (c) Commonwealth of Australia (Geoscience Australia)
+# 2012, licensed CC BY 4.0 (copyright notice, PDF page 3). Typed from the
+# report's text layer, not read from figures. Printed page numbers; PDF page = printed + 11.
+# field: June 2007 surveyed flood marks (Table 1 gives three decimals, Table 4 two; Table 4 is used).
+# physical_model: WRL 30:1 / 9:1 distorted model, steady 19.7 m3/s, prototype scale (Table 4).
+# mike_flood_1m, tuflow_1m: 1 m grid, buildings excluded from the grid, n 0.02 roads and
+#   0.04 elsewhere, run with the WBNM hydrograph (peak 19.7 m3/s) and a 17.8 m AHD tailwater (Table 8).
+# grid_*: Table 9, the influence of grid resolution, buildings excluded; the package is not named
+#   in the table; its 1 m column equals MIKE FLOOD's Table 8 values.
+# method_*: Table 10, building representation methods at 1 m; the package is not named either.
+# MWR_0033 has no coordinates in the ANUGA observation file and is not in Table 4.
+point,source,level_m,table,page
+MWR_0042,field,23.36,Table 4,p. 29
+MWR_0043,field,23.14,Table 4,p. 29
+MWR_0044,field,23.01,Table 4,p. 29
+MWR_0031,field,19.98,Table 4,p. 29
+MWR_0032,field,18.38,Table 4,p. 29
+MWR_0042,physical_model,23.27,Table 4,p. 29
+MWR_0043,physical_model,23.05,Table 4,p. 29
+MWR_0044,physical_model,22.92,Table 4,p. 29
+MWR_0031,physical_model,19.89,Table 4,p. 29
+MWR_0032,physical_model,18.29,Table 4,p. 29
+MWR_0042,mike_flood_1m,23.57,Table 8,p. 41
+MWR_0043,mike_flood_1m,23.10,Table 8,p. 41
+MWR_0044,mike_flood_1m,22.79,Table 8,p. 41
+MWR_0031,mike_flood_1m,20.09,Table 8,p. 41
+MWR_0032,mike_flood_1m,18.34,Table 8,p. 41
+MWR_0042,tuflow_1m,23.56,Table 8,p. 41
+MWR_0043,tuflow_1m,23.11,Table 8,p. 41
+MWR_0044,tuflow_1m,22.77,Table 8,p. 41
+MWR_0031,tuflow_1m,20.08,Table 8,p. 41
+MWR_0032,tuflow_1m,18.36,Table 8,p. 41
+MWR_0042,grid_0.5m,23.43,Table 9,p. 46
+MWR_0043,grid_0.5m,22.91,Table 9,p. 46
+MWR_0044,grid_0.5m,22.69,Table 9,p. 46
+MWR_0031,grid_0.5m,19.85,Table 9,p. 46
+MWR_0032,grid_0.5m,18.12,Table 9,p. 46
+MWR_0042,grid_2m,23.58,Table 9,p. 46
+MWR_0043,grid_2m,23.11,Table 9,p. 46
+MWR_0044,grid_2m,22.77,Table 9,p. 46
+MWR_0031,grid_2m,20.09,Table 9,p. 46
+MWR_0032,grid_2m,18.20,Table 9,p. 46
+MWR_0042,method_high_roughness,23.57,Table 10,p. 57
+MWR_0043,method_high_roughness,23.10,Table 10,p. 57
+MWR_0044,method_high_roughness,22.77,Table 10,p. 57
+MWR_0031,method_high_roughness,19.91,Table 10,p. 57
+MWR_0032,method_high_roughness,18.28,Table 10,p. 57
+MWR_0042,method_porous,23.56,Table 10,p. 57
+MWR_0043,method_porous,23.09,Table 10,p. 57
+MWR_0044,method_porous,22.77,Table 10,p. 57
+MWR_0031,method_porous,19.96,Table 10,p. 57
+MWR_0032,method_porous,18.38,Table 10,p. 57

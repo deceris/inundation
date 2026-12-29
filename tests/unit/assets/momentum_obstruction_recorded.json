@@ -1,0 +1,58 @@
+{
+ "source": "validation run of 2026-12-28 (commit 8853aab, M1 Max, standard depth, first order, one run): the numbers of the timed run and the value of every envelope band. The health numbers of the series run (and of the still-water control of Test 3) were not stored.",
+ "runs": {
+  "gpu_resident_batch": {
+   "metrics": {
+    "case": "obstruction",
+    "backend": "gpu_resident_batch",
+    "volume_drift_rel": 2.5913973227485423e-08,
+    "min_depth_m": 0.0,
+    "crest_z_m": 9.9998,
+    "point1_depth_m": 0.24135686457157135,
+    "point1_wse_m": 9.991557121276855,
+    "crest_depth_m": 6.518440204672515e-05,
+    "point2_depth_m": 0.04735254868865013,
+    "point2_wse_m": 9.797852516174316,
+    "control_point2_depth_m": 0.0,
+    "h_final_finite": true
+   },
+   "bands": [
+    [
+     "P1",
+     "arrival_s",
+     69.0
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     9.991182416677475
+    ],
+    [
+     "P1",
+     "level_m",
+     9.990596190094948
+    ],
+    [
+     "P1",
+     "peak_speed_ms",
+     2.0107572831788514
+    ],
+    [
+     "P2",
+     "arrival_s",
+     183.0
+    ],
+    [
+     "P2",
+     "peak_level_m",
+     9.797466706484556
+    ],
+    [
+     "P2",
+     "level_m",
+     9.797468421980739
+    ]
+   ]
+  }
+ }
+}

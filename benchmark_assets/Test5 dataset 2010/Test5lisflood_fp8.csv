@@ -1,0 +1,40 @@
+# EA Test 5: numbers derived from the LISFLOOD-FP 8.0 gauge series, Shaw et al. (2021),
+# Geosci. Model Dev. 14, 3577-3602, doi:10.5194/gmd-14-3577-2021; results archive
+# "LISFLOOD-FP 8.0 simulation results", Zenodo record 4661888 (doi:10.5281/zenodo.4066823),
+# file ea5.zip, licence CC-BY-4.0. Only these derived numbers are kept here, not the series.
+# Runs: the DG2 (second-order discontinuous Galerkin) and FV1 (first-order finite volume)
+# full shallow-water solvers, GPU builds, on 10 m and 50 m grids: ea5-<res>m/<solver>-gpu/
+# ea5.stage and ea5.velocity, depth and speed at the seven published points about every
+# 100 s. bed_m is the bed LISFLOOD-FP reports at each point.
+# arrival_s: first output time the depth reaches 0.05 m. peak_level_m: bed plus the
+# largest depth over the 30 h run. level_m: bed plus depth interpolated at end_s, the end
+# of the SC120002 Figure 4.16 plot at points 1, 3, 5 and 7. peak_speed_ms: largest speed.
+solver,resolution_m,point,bed_m,arrival_s,peak_level_m,end_s,level_m,peak_speed_ms
+DG2,10,P1,171.345,1600,174.797,43200,172.323,2.232
+DG2,10,P2,162.705,2600,166.184,,,1.916
+DG2,10,P3,150.530,3300,155.888,72000,152.627,2.069
+DG2,10,P4,146.586,5400,152.207,,,1.916
+DG2,10,P5,144.500,11600,148.603,108000,148.603,0.899
+DG2,10,P6,172.353,1900,173.848,,,2.475
+DG2,10,P7,152.807,3600,155.718,57600,152.798,1.357
+FV1,10,P1,171.345,1600,174.790,43200,172.308,2.221
+FV1,10,P2,162.705,2600,166.196,,,1.848
+FV1,10,P3,150.530,3400,155.913,72000,152.615,2.056
+FV1,10,P4,146.586,5400,152.201,,,1.883
+FV1,10,P5,144.500,11800,148.571,108000,148.570,0.810
+FV1,10,P6,172.353,1900,173.841,,,2.455
+FV1,10,P7,152.807,3600,155.736,57600,152.807,1.402
+DG2,50,P1,171.343,1600,174.930,43200,172.306,2.308
+DG2,50,P2,162.658,2500,166.230,,,2.299
+DG2,50,P3,150.378,3201,156.028,72000,152.670,2.266
+DG2,50,P4,146.450,5100,152.625,,,2.076
+DG2,50,P5,144.518,10901,149.210,108000,149.209,0.904
+DG2,50,P6,172.324,1800,173.755,,,2.778
+DG2,50,P7,152.648,3400,155.847,57600,152.702,1.527
+FV1,50,P1,171.343,1601,174.879,43200,172.265,2.069
+FV1,50,P2,162.658,2601,166.303,,,1.921
+FV1,50,P3,150.378,3301,156.111,72000,152.649,1.905
+FV1,50,P4,146.450,5301,152.580,,,1.942
+FV1,50,P5,144.518,11502,148.945,108000,148.945,0.591
+FV1,50,P6,172.324,1802,173.780,,,2.453
+FV1,50,P7,152.648,3600,155.870,57600,152.677,1.495

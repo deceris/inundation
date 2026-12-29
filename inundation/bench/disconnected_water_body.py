@@ -12,8 +12,13 @@ level at 10.35 m, and stays behind at the level of the sill when the boundary fa
 report's expected outcome is a peak of about 10.35 m and a final level of about 10.25 m
 at both output points, with packages up to 0.01 m above it.
 
-The gates use the sill of the bed the run sees (``depression_basin`` on the 10 m bed),
-not the report's rounded figure, plus the balance through the open side.
+The checks (``run_checks``; the rule is
+docs/implementation/72-checks-and-explanations/plan.md) use the sill of the bed the run
+sees (``depression_basin`` on the 10 m bed), not the report's rounded figure. Every run:
+finite, no negative depth, the balance through the open side, no water from the
+positivity clamp, identical repeats when more than one run was made. Against the
+report: the peak and the final level at both points, the pond level, and the bed's sill
+against the report's figure. The limits are those of the plan of effort 38.
 
 Run::
 
@@ -33,16 +38,25 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
     add_flux_argument,
     block_average_grid,
     build_channel_mesh,
+    check_limit,
+    check_near,
+    check_range,
+    check_true,
+    checks_summary,
     closer_to_target,
     comparison_row,
     comparison_verdict,
     depression_basin,
+    format_checks,
     hash_array,
+    health_checks,
     load_ascii_grid,
     nearest_cell_indices,
+    order_suffix,
     parse_schemes,
     resample_snapshots_uniform,
     save_depth_gif,
@@ -60,7 +74,7 @@ from inundation.workflow import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
 
@@ -97,6 +111,8 @@ GATE_SILL_AGAINST_REPORT_M = 0.005
 GATE_BALANCE_REL = 1e-6
 # A point counts as wet above this depth; below it the level is the bed's, not water's.
 WET_DEPTH_M = 1e-3
+BENCHMARK = "disconnected_water_body"
+PLAN_38 = "the plan of effort 38 (docs/implementation/38-disconnected-water-body)"
 GIF_FRAMES = 160
 # Deepest water in the run: the pond's floor at 9.75 m under a level of 10.35 m.
 GIF_VMAX_M = 0.6
@@ -241,7 +257,7 @@ def run_case(
 
 
 def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> dict[str, Any]:
-    """The gates on one run, with the reason for each failure."""
+    """The numbers of one run against the sill of its bed; ``run_checks`` judges them."""
     level = run["level_m"]
     peak = np.nanmax(level, axis=0)
     final = level[-1]
@@ -255,24 +271,6 @@ def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> di
     sill = sills[0]
     h_final = np.asarray(run["h_final"], dtype=np.float64)
 
-    reasons: list[str] = []
-    if max(sills) - min(sills) > 1e-12:
-        reasons.append(f"the two points drain to different sills: {sills}")
-    if abs(sill - REPORT_FINAL_LEVEL_M) > GATE_SILL_AGAINST_REPORT_M:
-        reasons.append(f"sill {sill:.4f} m against the report's {REPORT_FINAL_LEVEL_M} m")
-    for k in range(points.shape[0]):
-        if not abs(peak[k] - PEAK_LEVEL_M) <= GATE_PEAK_LEVEL_M:
-            reasons.append(f"point {k + 1} peak {peak[k]:.4f} m")
-        above = final[k] - sill
-        if not -GATE_FINAL_BELOW_SILL_M <= above <= GATE_FINAL_ABOVE_SILL_M:
-            reasons.append(f"point {k + 1} final {final[k]:.4f} m, sill {sill:.4f} m")
-    if not abs(final[0] - final[-1]) <= GATE_POND_LEVEL_M:
-        reasons.append(f"pond not level: {final[0]:.4f} and {final[-1]:.4f} m")
-    if run["balance_rel"] >= GATE_BALANCE_REL:
-        reasons.append(f"balance_rel {run['balance_rel']:.2e}")
-    if not bool(np.isfinite(h_final).all()) or float(h_final.min()) < 0.0:
-        reasons.append("depth not finite or negative")
-
     correctness: list[dict[str, Any]] = [
         {
             "case": f"point {k + 1}",
@@ -280,7 +278,6 @@ def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> di
             "peak_minus_boundary_m": float(peak[k] - PEAK_LEVEL_M),
             "final_level_m": float(final[k]),
             "final_above_sill_m": float(final[k] - sill),
-            "passed": not any(f"point {k + 1} " in reason for reason in reasons),
         }
         for k in range(points.shape[0])
     ]
@@ -288,13 +285,15 @@ def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> di
         {
             "case": "run",
             "sill_m": sill,
+            "sill_spread_m": float(max(sills) - min(sills)),
             "pond_capacity_m3": capacities[0],
             "volume_in_m3": run["volume_in_m3"],
             "volume_out_m3": run["volume_out_m3"],
             "volume_final_m3": run["volume_final_m3"],
             "balance_rel": run["balance_rel"],
             "clamp_m3": run["clamp_m3"],
-            "passed": not any("point " not in reason for reason in reasons),
+            "finite": bool(np.isfinite(h_final).all()),
+            "min_depth_m": float(h_final.min()),
         }
     )
     return {
@@ -319,8 +318,116 @@ def evaluate(case: Case, run: dict[str, Any], points: NDArray[np.float64]) -> di
             }
         ],
         "sill_m": sill,
-        "fail_reasons": reasons,
     }
+
+
+def run_checks(
+    scheme: str,
+    correctness: Sequence[Mapping[str, Any]],
+    *,
+    repeats: int = 1,
+    repeats_identical: bool | None = None,
+) -> list[CheckItem]:
+    """Every check of one run, from ``evaluate``'s rows (before the scheme prefix). No solver."""
+    run = "test1" + order_suffix(scheme)
+    by_case = {str(row["case"]): row for row in correctness}
+    whole = by_case["run"]
+    sill = float(whole["sill_m"])
+    items: list[CheckItem] = health_checks(
+        run,
+        finite=bool(whole["finite"]),
+        min_depth_m=float(whole["min_depth_m"]),
+        repeats=repeats,
+        repeats_identical=repeats_identical,
+        volume_error=float(whole["balance_rel"]),
+        volume_limit=GATE_BALANCE_REL,
+        volume_basis="1e-6 of the volume that came in: the stored change equals what "
+        f"crossed the open side ({PLAN_38})",
+    )
+    items.append(
+        check_range(
+            f"{run}/health/clamp_m3",
+            "water added by the positivity clamp",
+            float(whole["clamp_m3"]),
+            0.0,
+            0.0,
+            basis="the clamp may create no water",
+            run=run,
+            unit="m3",
+            kind="health",
+        )
+    )
+    items.append(
+        check_true(
+            f"{run}/one_sill",
+            "both output points drain over the same sill of the bed",
+            float(whole["sill_spread_m"]) <= 1e-12,
+            basis="the two points lie in the one depression of the test",
+            run=run,
+        )
+    )
+    items.append(
+        check_near(
+            f"{run}/sill_m",
+            "sill of the 10 m bed",
+            sill,
+            REPORT_FINAL_LEVEL_M,
+            GATE_SILL_AGAINST_REPORT_M,
+            basis=f"0.005 m around the report's 10.25 m: the crest is rounded over one "
+            f"cell of the 10 m bed ({PLAN_38})",
+            run=run,
+            unit="m",
+            reference_name="Néelz and Pender (2013)",
+        )
+    )
+    points = sorted(name for name in by_case if name.startswith("point "))
+    for name in points:
+        row = by_case[name]
+        label = name.replace(" ", "_")
+        items.append(
+            check_near(
+                f"{run}/{label}/peak_level_m",
+                f"{name}: peak level",
+                float(row["peak_level_m"]),
+                PEAK_LEVEL_M,
+                GATE_PEAK_LEVEL_M,
+                basis="0.01 m around 10.35 m, the level the boundary holds and the peak "
+                f"the report expects at both points ({PLAN_38})",
+                run=run,
+                unit="m",
+                reference_name="Néelz and Pender (2013)",
+            )
+        )
+        items.append(
+            check_range(
+                f"{run}/{label}/final_above_sill_m",
+                f"{name}: final level above the sill",
+                float(row["final_above_sill_m"]),
+                -GATE_FINAL_BELOW_SILL_M,
+                GATE_FINAL_ABOVE_SILL_M,
+                basis="0.01 m above: the report's packages end up to 0.01 m above the sill "
+                "level; 0.005 m below: water at rest behind a sill does not fall below it "
+                f"({PLAN_38})",
+                run=run,
+                unit="m",
+                reference=0.0,
+                reference_name="the sill of the bed the run sees",
+            )
+        )
+    if len(points) >= 2:
+        finals = [float(by_case[name]["final_level_m"]) for name in points]
+        items.append(
+            check_limit(
+                f"{run}/pond_level_spread_m",
+                "difference of the final level between the output points",
+                max(finals) - min(finals),
+                GATE_POND_LEVEL_M,
+                basis=f"0.002 m: water at rest stands level ({PLAN_38})",
+                run=run,
+                unit="m",
+            )
+        )
+    return items
 
 
 def compare_orders(
@@ -373,7 +480,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     schemes = parse_schemes(args.schemes)
     case = build_case(args.dataset_dir, args.dx)
     points = load_points(args.dataset_dir / GAUGES_FILENAME)
-    summary: dict[str, Any] = {"correctness": [], "performance": [], "fail_reasons": []}
+    summary: dict[str, Any] = {"correctness": [], "performance": []}
+    items: list[CheckItem] = []
     series: list[NDArray[np.float64]] = []
     labels: list[str] = []
     times: list[float] = []
@@ -391,16 +499,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             for _ in range(max(0, args.warmup) + max(1, args.repeats))
         ][max(0, args.warmup) :]
         one = evaluate(case, runs[0], points)
-        identical = len({hash_array(run["h_final"]) for run in runs}) == 1
-        if len(runs) > 1 and not identical:
-            one["fail_reasons"].append("repeat runs differ")
+        # One run says nothing about repeats: None, and the check list says so.
+        identical = (
+            len({hash_array(run["h_final"]) for run in runs}) == 1 if len(runs) > 1 else None
+        )
+        items += run_checks(
+            scheme, one["correctness"], repeats=len(runs), repeats_identical=identical
+        )
         one["correctness"].append(
-            {
-                "case": "repeat runs",
-                "runs": len(runs),
-                "bit_identical": identical,
-                "passed": identical,
-            }
+            {"case": "repeat runs", "runs": len(runs), "bit_identical": identical}
         )
         for row in one["correctness"]:
             row["case"] = f"{scheme}: {row['case']}"
@@ -408,7 +515,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             row["case"] = scheme
         summary["correctness"] += one["correctness"]
         summary["performance"] += one["performance"]
-        summary["fail_reasons"] += [f"{scheme}: {reason}" for reason in one["fail_reasons"]]
         for key in ("nx", "ny", "dx_m", "gates", "sill_m"):
             summary[key] = one[key]
         times = list(runs[0]["times_s"])
@@ -435,7 +541,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 vmax=GIF_VMAX_M,
                 title_prefix=f"EA Test 1, {scheme} — ",
             )
-    summary["passed"] = not summary["fail_reasons"]
+    checks = checks_summary(BENCHMARK, items)
+    summary["passed"] = checks["passed"]
+    summary["checks"] = checks
     summary["comparison"] = compare_orders(summary["correctness"], second_order(schemes))
     save_line_plot(
         times,
@@ -447,8 +555,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         annotation=str(summary["sill_m"]),
     )
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(summary, indent=2))
-    return 0 if summary["passed"] else 1
+    print("\n".join(format_checks(checks)))
+    print(f"RESULT: {'PASS' if checks['passed'] else 'FAIL'}")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

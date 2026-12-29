@@ -6,8 +6,15 @@ Two closed-form 1D test cases run on a synthetic rectangular channel mesh
 - ``stoker``: wet-bed dam-break — exact Stoker (1957) solution. Validates
   shock (bore) speed, rarefaction fan, and the constant middle state.
 - ``ritter``: dry-bed dam-break — exact Ritter (1892) solution. The moving
-  wet front makes this the wet-dry-boundary correctness test: front
-  position, no negative depths, and depth error across the fan are gated.
+  wet front makes this the wet-dry-boundary correctness test: the water in
+  the tip, no negative depths, and depth error across the fan are checked; the
+  front positions are context (docs/implementation/59-ritter-front/).
+
+Checks (``case_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every run: finite, no negative depth, volume conserved, repeat runs within the
+reproducibility tolerance when more than one was made. Against the exact solution: the L1
+depth error of both cases and the Ritter tip volume. Context, with the reason at the
+declaration: the L2 norm of the same profiles and the two Ritter front positions.
 
 Backends are configurable via ``--backends``; the retained Vulkan family runs
 on macOS/MoltenVK. Error tolerances are printed in the report and recorded in
@@ -27,19 +34,33 @@ import json
 import statistics
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
+    NotChecked,
     add_flux_argument,
     add_scheme_argument,
+    band_context,
+    band_rows,
     build_channel_mesh,
+    check_limit,
+    check_range,
     check_state_health,
+    checks_summary,
+    context,
+    format_band_rows,
+    format_checks,
+    health_checks,
     l1_relative_error,
+    regression_band,
+    ritter_contour_lag_rel,
     ritter_solution,
+    ritter_tip_volume_rel,
     stoker_solution,
     volume_drift_rel,
     write_mesh_parquet,
@@ -74,25 +95,69 @@ DT_MAX_DEFAULT = 0.02
 DT_INIT_DEFAULT = 1e-3
 CFL_INTERVAL_DEFAULT = 5
 
-# Wet threshold for locating the Ritter front in the numerical solution.
-# The analytical fan reaches h=1e-3 m only ~3 cells behind the true tip at
-# the default resolution — well inside the front tolerance below.
+# Wet threshold for locating the Ritter front in the numerical solution (nearest
+# cell centre, compared with the analytical tip x0 + 2 c0 t). The analytical fan
+# reaches h=1e-3 m 5.9 m (~3 cells at dx 2 m) behind the tip.
 FRONT_WET_THRESHOLD_M = 1e-3
+# Ritter tip metrics, as fractions of h_up (docs/implementation/59-ritter-front/):
+# the checked tip volume is the water beyond the exact 0.1 h_up (1 m) contour; the
+# matched contour (context) compares the numerical 0.01 h_up (0.1 m) contour with
+# the exact one.
+TIP_VOLUME_FRACTION = 0.1
+MATCHED_CONTOUR_FRACTION = 0.01
 
-# ── Correctness gates (validation-plan.md §1: documented, not implicit) ─────
+# ── Limits of the checks (validation-plan.md §1: documented, not implicit) ──
 # L1 tolerance: first-order finite-volume schemes on 1D dam-break at
 # dx/L = 1/500 typically land at 1-3% relative L1 depth error (e.g. Toro,
 # "Shock-Capturing Methods for Free-Surface Shallow Flows", ch. 10 test
 # cases); 5% gives regression headroom without masking real defects.
 GATE_L1_REL = 0.05
-# Ritter front tolerance: the numerical wet front classically lags the
-# analytical tip because the leading film thins below the dry tolerance
-# (DRY_TOL_DEFAULT=1e-4) and first-order upwinding diffuses it. A frictionless
-# first-order Godunov scheme on this grid lands at ~12-13% of the analytical
-# travel distance (measured, this harness); 15% is the standard wetting/drying
-# acceptance band (e.g. Liang & Marche 2009; Brufau et al. 2002) and leaves
-# ~2-3% regression headroom over the observed lag.
-GATE_FRONT_REL = 0.15
+# Ritter tip volume: |water beyond the exact 1 m contour, numerical against exact|.
+# Effort 59 measured -4.9% first order and -2.2% MUSCL at nx 500, converging at order
+# 0.96 and 1.07, unchanged by dry_tol (1e-8 to 1e-4), the film damping and the CFL.
+# The 1 mm front it replaces as the gate did not converge (fitted order -0.01): an
+# independent textbook first-order HLL code without any tolerance scores 11.9% on it
+# at this grid, and SWASHES (Delestre et al. 2013, sec. 6.2.3) reports 11 to 13.5% of
+# travel for a second-order code at the same dx / (c0 t). No published front-position
+# acceptance band was found. grid_convergence.py gates the order of this metric.
+GATE_TIP_VOLUME_REL = 0.08
+# The two Ritter front positions at the documented grid (nx 500, t 20 s, effort 59):
+# scheme -> (documented value, independent textbook code at the same grid). They are
+# context, shown beside the documented value ± 0.005 (FRONT_1MM_REASON and
+# CONTOUR_REASON say why neither is a check). The 1 mm front moves about 1 point with
+# dry_tol or the film damping, so a row outside that range shows a change in the
+# dry-front treatment; float32 and float64 agree to 4 decimals. The matched contour
+# does not see either.
+REGRESSION_HALF_WIDTH = 0.005
+REGRESSION_SOURCE = "docs/implementation/59-ritter-front/results.md"
+FRONT_1MM_DOCUMENTED: dict[str, tuple[float, float]] = {
+    "fv1_heun": (0.1393, 0.1191),
+    "muscl_heun": (0.1342, 0.1090),
+}
+MATCHED_CONTOUR_DOCUMENTED: dict[str, tuple[float, float]] = {
+    "fv1_heun": (0.0604, 0.0599),
+    "muscl_heun": (0.0266, 0.0141),
+}
+FRONT_1MM_REASON = (
+    "the position of the 1 mm front cannot be judged against the exact tip: it does not "
+    "converge with grid refinement in this solver (fitted order -0.01) or in an independent "
+    "textbook code (-0.05), it is set by the dry tolerance and the film damping, and no "
+    "published acceptance band for a front position was found (effort 59, sections 4 to 6; "
+    "decision 'The Ritter dam break is gated on its tip volume'). The range shown is the "
+    "value documented in effort 59 ± 0.005, the reference the textbook code at the same grid"
+)
+CONTOUR_REASON = (
+    "the exact solution gives the position of the 0.1 m contour, but no document gives a "
+    "limit for the lag: at this grid the error is pre-asymptotic (effort 59, section 4), "
+    "and the only other number is an independent textbook code at the same grid, shown as "
+    "the reference. The range shown is the solver's own value documented in effort 59 "
+    "± 0.005, which is a regression limit and not a comparison with a reference"
+)
+L2_REASON = (
+    "a second norm of the profile the L1 check judges against the same exact solution; no "
+    "document gives a limit for it"
+)
+OFF_GRID_REASON = " (off the documented grid, flux or scheme: no documented value to show)"
 # Zero-source runs must conserve volume to float32 accumulation error.
 GATE_VOLUME_DRIFT_REL = 1e-5
 # Repeat-to-repeat reproducibility tolerance (relative to peak depth). The
@@ -103,6 +168,7 @@ GATE_VOLUME_DRIFT_REL = 1e-5
 # (e.g. a real race) while tolerating benign atomic-ordering noise.
 GATE_DETERMINISM_REL = 1e-5
 
+BENCHMARK = "dambreak"
 DEFAULT_OUTPUT_ROOT = ".tmp/dambreak-bench"
 # Default to the fully GPU-resident Vulkan backend. The host-CFL-readback
 # fixed_dt_batch_barrier does not develop the dam-break wave under MoltenVK,
@@ -152,18 +218,21 @@ class CaseSpec:
 
 @dataclass(frozen=True)
 class CaseMetrics:
-    """Correctness metrics + gate outcomes for one (case, backend) run."""
+    """The numbers of one (case, backend) run; ``case_checks`` judges them."""
 
     case: str
     backend: str
+    scheme: str
     l1_rel: float
     l2_rel: float
-    front_rel_err: float | None  # ritter only
+    # Ritter only: the checked tip volume (signed and absolute), the two fronts (context).
+    tip_volume_rel: float | None
+    tip_volume_err: float | None
+    contour_lag_rel: float | None  # 0.1 m contour against the exact 0.1 m contour
+    front_rel_err: float | None  # 1 mm front against the exact tip
     volume_drift_rel: float
     min_depth_m: float
     h_final_finite: bool
-    passed: bool
-    fail_reasons: list[str] = field(default_factory=list[str])
 
 
 @dataclass(frozen=True)
@@ -179,6 +248,8 @@ class PerfMetrics:
     cell_steps_per_s: float
     deterministic: bool | None  # None when repeats < 2
     determinism_detail: str
+    # Largest difference between repeat runs over the peak depth; None with one run.
+    repeat_max_rel_diff: float | None = None
 
 
 def _build_case_spec(args: argparse.Namespace, case: str) -> CaseSpec:
@@ -305,7 +376,7 @@ def _evaluate_case(
         raise RuntimeError("workflow must be prepared")
 
     h_final = np.asarray(result.h_final, dtype=np.float32)
-    finite, min_depth, fail_reasons = check_state_health(h_final)
+    finite, min_depth, _ = check_state_health(h_final)
 
     x_centers, h_num = _column_mean_depth(workflow, h_final, spec)
     h_exact, _u_exact = spec.analytical(x_centers, spec.t_end_s)
@@ -315,12 +386,26 @@ def _evaluate_case(
     l2_rel = float(np.sqrt((abs_err**2).sum() / (h_exact**2).sum()))
 
     front_rel_err: float | None = None
+    tip_volume_rel: float | None = None
+    contour_lag_rel: float | None = None
     if spec.name == "ritter":
         wet_cols = x_centers[h_num > FRONT_WET_THRESHOLD_M]
         x_front_num = float(wet_cols.max()) if wet_cols.size else spec.dam_x_m
         travel = 2.0 * float(np.sqrt(GRAVITY_G * spec.h_up_m)) * spec.t_end_s
         x_front_exact = spec.dam_x_m + travel
         front_rel_err = abs(x_front_num - x_front_exact) / travel
+        ritter = {"h_up": spec.h_up_m, "dam_x": spec.dam_x_m, "g": GRAVITY_G}
+        tip_volume_rel = ritter_tip_volume_rel(
+            x_centers, h_num, spec.t_end_s, fraction=TIP_VOLUME_FRACTION, **ritter
+        )
+        contour_lag_rel = ritter_contour_lag_rel(
+            x_centers,
+            h_num,
+            spec.t_end_s,
+            depth=MATCHED_CONTOUR_FRACTION * spec.h_up_m,
+            **ritter,
+        )
+    tip_volume_err = None if tip_volume_rel is None else abs(tip_volume_rel)
 
     area = workflow.geom.area.astype(np.float64)
     h0_solver = np.asarray(
@@ -330,25 +415,172 @@ def _evaluate_case(
     volume_initial = float((h0_solver * area).sum())
     drift_rel = volume_drift_rel(result.volume_final_m3, volume_initial)
 
-    if l1_rel > GATE_L1_REL:
-        fail_reasons.append(f"l1_rel:{l1_rel:.4f}>{GATE_L1_REL}")
-    if front_rel_err is not None and front_rel_err > GATE_FRONT_REL:
-        fail_reasons.append(f"front_rel_err:{front_rel_err:.4f}>{GATE_FRONT_REL}")
-    if drift_rel > GATE_VOLUME_DRIFT_REL:
-        fail_reasons.append(f"volume_drift_rel:{drift_rel:.3e}>{GATE_VOLUME_DRIFT_REL}")
-
     return CaseMetrics(
         case=spec.name,
         backend=backend,
+        scheme=workflow.config.scheme,
         l1_rel=l1_rel,
         l2_rel=l2_rel,
+        tip_volume_rel=tip_volume_rel,
+        tip_volume_err=tip_volume_err,
+        contour_lag_rel=contour_lag_rel,
         front_rel_err=front_rel_err,
         volume_drift_rel=drift_rel,
         min_depth_m=min_depth,
         h_final_finite=finite,
-        passed=not fail_reasons,
-        fail_reasons=fail_reasons,
     )
+
+
+def _at_documented_grid(spec: CaseSpec) -> bool:
+    """The grid and time the regression bands were measured at (nx 500, 1000 m, t 20 s).
+
+    The solution depends on dx / (c0 t) only, so ny does not matter.
+    """
+    return (
+        spec.nx == NX_DEFAULT
+        and spec.length_m == CHANNEL_LENGTH_M
+        and spec.h_up_m == H_UP_M
+        and spec.t_end_s == T_END_S
+    )
+
+
+def run_label(metrics: CaseMetrics) -> str:
+    """The run a check belongs to: case and scheme, plus the backend when not the default."""
+    label = f"{metrics.case}-{metrics.scheme}"
+    return label if metrics.backend == DEFAULT_BACKENDS[0] else f"{label}-{metrics.backend}"
+
+
+def front_contexts(spec: CaseSpec, metrics: CaseMetrics, *, flux: str = "hllc") -> list[CheckItem]:
+    """The two Ritter front positions as context; empty for Stoker.
+
+    At the documented grid, with the HLLC flux and a scheme that has a documented value,
+    each is placed in that value ± 0.005 with the textbook code's value as the reference.
+    """
+    if spec.name != "ritter":
+        return []
+    run = run_label(metrics)
+    documented_run = _at_documented_grid(spec) and flux == "hllc"
+    items: list[CheckItem] = []
+    for quantity, text, documented, value, reason in (
+        (
+            "front_1mm_rel",
+            "1 mm front behind the exact tip, over the travel",
+            FRONT_1MM_DOCUMENTED,
+            metrics.front_rel_err,
+            FRONT_1MM_REASON,
+        ),
+        (
+            "contour_0.1m_lag_rel",
+            "0.1 m contour behind the exact one, over the travel",
+            MATCHED_CONTOUR_DOCUMENTED,
+            metrics.contour_lag_rel,
+            CONTOUR_REASON,
+        ),
+    ):
+        number = float("nan") if value is None else value
+        if documented_run and metrics.scheme in documented:
+            own, textbook = documented[metrics.scheme]
+            band = regression_band(
+                spec.name,
+                quantity,
+                own,
+                REGRESSION_HALF_WIDTH,
+                REGRESSION_SOURCE,
+                reference=textbook,
+                reference_name="textbook HLL",
+            )
+            items.append(band_context(band, number, reason=reason, run=run))
+        else:
+            items.append(
+                context(f"{run}/{quantity}", text, number, reason=reason + OFF_GRID_REASON, run=run)
+            )
+    return items
+
+
+def case_checks(
+    spec: CaseSpec,
+    metrics: CaseMetrics,
+    *,
+    flux: str = "hllc",
+    repeats: int = 1,
+    repeat_max_rel_diff: float | None = None,
+) -> list[CheckItem]:
+    """Every check and context comparison of one run, from its numbers. No solver."""
+    run = run_label(metrics)
+    items: list[CheckItem] = [
+        # The repeats row is replaced below: this harness compares repeats within a
+        # tolerance, not bit for bit.
+        item
+        for item in health_checks(
+            run,
+            finite=metrics.h_final_finite,
+            min_depth_m=metrics.min_depth_m,
+            repeats=1,
+            repeats_identical=None,
+            volume_error=metrics.volume_drift_rel,
+            volume_limit=GATE_VOLUME_DRIFT_REL,
+            volume_basis="1e-5 of the initial volume: the channel is closed and has no "
+            "source, so the volume changes by float32 accumulation error only",
+        )
+        if not item.id.endswith("/health/repeats")
+    ]
+    repeats_id = f"{run}/health/repeats"
+    if repeats < 2 or repeat_max_rel_diff is None:
+        items.append(
+            NotChecked(
+                repeats_id,
+                "repeat runs reproduce",
+                f"{repeats} run was made; comparing repeats needs two or more",
+                run,
+            )
+        )
+    else:
+        items.append(
+            check_limit(
+                repeats_id,
+                f"largest depth difference between {repeats} repeat runs, over the peak depth",
+                repeat_max_rel_diff,
+                GATE_DETERMINISM_REL,
+                basis="1e-5 of the peak depth: the default backend is bit-identical, the "
+                "fallback paths scatter with atomicAdd in no fixed order and reproduce to "
+                "about 4e-7 (measured); 1e-5 flags a real divergence",
+                run=run,
+                kind="health",
+            )
+        )
+    items.append(
+        check_limit(
+            f"{run}/l1_rel",
+            f"{spec.name}: L1 depth error against the exact solution, relative",
+            metrics.l1_rel,
+            GATE_L1_REL,
+            basis="5 %: first-order finite-volume schemes at dx/L = 1/500 land at 1 to 3 % "
+            "on a 1D dam break (Toro, Shock-Capturing Methods for Free-Surface Shallow "
+            "Flows, ch. 10); the limit of effort 13, fixed with headroom above that range",
+            run=run,
+        )
+    )
+    items.append(context(f"{run}/l2_rel", f"{spec.name}: L2 depth error against the exact "
+                         "solution, relative", metrics.l2_rel, reason=L2_REASON, run=run))  # fmt: skip
+    if metrics.tip_volume_rel is not None:
+        items.append(
+            check_range(
+                f"{run}/tip_volume_rel",
+                "ritter: water beyond the exact 1 m contour, numerical against exact",
+                metrics.tip_volume_rel,
+                -GATE_TIP_VOLUME_REL,
+                GATE_TIP_VOLUME_REL,
+                basis="±8 %, the limit of effort 59 (decision 'The Ritter dam break is gated "
+                "on its tip volume'), written into the harness before its first run with "
+                "this check; chosen after the effort's measurements of -4.9 % (first "
+                "order) and -2.2 % (second order), not from a published band",
+                run=run,
+                reference=0.0,
+                reference_name="Ritter exact solution",
+            )
+        )
+    items.extend(front_contexts(spec, metrics, flux=flux))
+    return items
 
 
 def _safe_gif_frames(frames: int) -> int:
@@ -473,6 +705,7 @@ def _run_group(
 
     deterministic: bool | None = None
     determinism_detail = "skipped (repeats=1)"
+    max_rel_diff: float | None = None
     if len(final_states) >= 2:
         scale = max(float(np.abs(final_states[0]).max()), 1e-12)
         max_rel_diff = max(
@@ -497,6 +730,7 @@ def _run_group(
         cell_steps_per_s=(steps_total * n_cells) / median_wall_s if median_wall_s > 0 else 0.0,
         deterministic=deterministic,
         determinism_detail=determinism_detail,
+        repeat_max_rel_diff=max_rel_diff,
     )
 
     if args.gif and backend == args.gif_backend:
@@ -532,24 +766,45 @@ def _run_group(
     return case_metrics, perf
 
 
-def _print_report(all_metrics: list[CaseMetrics], all_perf: list[PerfMetrics]) -> None:
+def _fmt(value: float | None, spec: str = ".4f") -> str:
+    return "-" if value is None else format(value, spec)
+
+
+def _print_report(
+    all_metrics: list[CaseMetrics],
+    all_perf: list[PerfMetrics],
+    report_rows: list[dict[str, Any]],
+) -> None:
     print()
     print(
-        f"gates: l1_rel<={GATE_L1_REL} front_rel<={GATE_FRONT_REL} "
+        f"limits: l1_rel<={GATE_L1_REL} |tip_volume_rel|<={GATE_TIP_VOLUME_REL} "
         f"volume_drift<={GATE_VOLUME_DRIFT_REL:.0e} min_depth>=0 finite"
     )
     print(
-        f"{'case':8} {'backend':24} {'l1_rel':>8} {'l2_rel':>8} {'front_rel':>10} "
-        f"{'vol_drift':>10} {'min_h':>10} {'pass':>5}"
+        f"{'case':8} {'backend':24} {'recon':12} {'l1_rel':>8} {'l2_rel':>8} {'tip_vol':>8} "
+        f"{'vol_drift':>10} {'min_h':>10}"
     )
     for m in all_metrics:
-        front = f"{m.front_rel_err:.4f}" if m.front_rel_err is not None else "-"
         print(
-            f"{m.case:8} {m.backend:24} {m.l1_rel:8.4f} {m.l2_rel:8.4f} {front:>10} "
-            f"{m.volume_drift_rel:10.3e} {m.min_depth_m:10.3e} {m.passed!s:>5}"
+            f"{m.case:8} {m.backend:24} {m.scheme:12} {m.l1_rel:8.4f} {m.l2_rel:8.4f} "
+            f"{_fmt(m.tip_volume_rel):>8} {m.volume_drift_rel:10.3e} {m.min_depth_m:10.3e}"
         )
-        for reason in m.fail_reasons:
-            print(f"  !! {reason}")
+    ritter = [m for m in all_metrics if m.case == "ritter"]
+    if ritter:
+        print()
+        print("context: Ritter fronts (lag over the travel 2 c0 t)")
+        print(f"{'backend':24} {'recon':12} {'front_1mm':>10} {'contour_0.1m':>13}")
+        for m in ritter:
+            print(
+                f"{m.backend:24} {m.scheme:12} {_fmt(m.front_rel_err):>10} "
+                f"{_fmt(m.contour_lag_rel):>13}"
+            )
+        if report_rows:
+            print("  beside the documented values (effort 59), no verdict:")
+            for line in format_band_rows(report_rows):
+                print(line)
+        else:
+            print("  no documented values for this grid or scheme")
     print()
     print(
         f"{'case':8} {'backend':24} {'wall_s':>8} {'steps':>8} {'steps/s':>10} "
@@ -622,6 +877,7 @@ def main() -> int:
 
     all_metrics: list[CaseMetrics] = []
     all_perf: list[PerfMetrics] = []
+    items: list[CheckItem] = []
     for case in cases:
         spec = _build_case_spec(args, case)
         mesh_path = _ensure_mesh(spec, output_dir)
@@ -629,30 +885,36 @@ def main() -> int:
             metrics, perf = _run_group(spec, mesh_path, backend, args)
             all_metrics.append(metrics)
             all_perf.append(perf)
+            items += case_checks(
+                spec,
+                metrics,
+                flux=args.flux,
+                repeats=perf.repeats,
+                repeat_max_rel_diff=perf.repeat_max_rel_diff,
+            )
 
-    _print_report(all_metrics, all_perf)
+    _print_report(all_metrics, all_perf, band_rows(items))
 
+    checks = checks_summary(BENCHMARK, items)
     summary = {
+        "passed": checks["passed"],
         "gates": {
             "l1_rel": GATE_L1_REL,
-            "front_rel": GATE_FRONT_REL,
+            "tip_volume_rel": GATE_TIP_VOLUME_REL,
             "volume_drift_rel": GATE_VOLUME_DRIFT_REL,
             "determinism_rel": GATE_DETERMINISM_REL,
         },
         "correctness": [asdict(m) for m in all_metrics],
         "performance": [asdict(p) for p in all_perf],
+        "checks": checks,
     }
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\n[summary] {summary_path}")
 
-    correctness_ok = all(m.passed for m in all_metrics)
-    determinism_ok = all(p.deterministic is not False for p in all_perf)
-    if correctness_ok and determinism_ok:
-        print("RESULT: PASS")
-        return 0
-    print("RESULT: FAIL")
-    return 1
+    print("\n".join(format_checks(checks)))
+    print("RESULT: PASS" if checks["passed"] else "RESULT: FAIL")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

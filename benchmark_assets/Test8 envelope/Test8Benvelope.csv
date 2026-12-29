@@ -1,0 +1,22 @@
+# EA Test 8B, envelope of the packages that ran it, from the text of Neelz and Pender (2013),
+# Environment Agency report SC120002, section 4.10, pp. 110-113 (Figures 4.46 to 4.48) and
+# Table 4.11 (p. 110), as read in docs/implementation/55-benchmark-survey/ea-sc120002.md.
+# Packages: TUFLOW, InfoWorks ICM, ISIS Fast, ISIS Fast Dynamic, UIM, ISIS 2D, MIKE FLOOD,
+# SOBEK, XPSTORM (HEC-RAS did not run 8B).
+# Point "manhole" is the discharge through the manhole onto the street, times from the end
+# of the spin-up. Where the report gives a time only as "about", low = high = that time and
+# only minus_reference is meant. outflow_start_s and outflow_end_s are computed by the
+# harness: the first and last output with at least 0.01 m3/s.
+# uncertainty 0: the survey's readings, used as they stand.
+# Bands fixed on 2026-12-22 in docs/implementation/58-ea-test8/plan.md (commit 34a25e2),
+# before the first run.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+manhole,volume_m3,,,4954,5840,0,,,,,Table 4.11,p. 110
+manhole,peak_discharge_m3s,,,2.0,2.2,0,,,,,Fig 4.46,p. 110
+manhole,outflow_start_s,,,4800,5280,0,,,,,Fig 4.46,p. 110
+manhole,peak_discharge_time_s,,,7200,7200,0,,,7200,packages (about 120 min),Fig 4.46,p. 110
+manhole,outflow_end_s,,,9300,9300,0,,,9300,packages (about 155 min),Fig 4.46,p. 110
+P1,peak_level_m,,,27.61,27.645,0,,0.01,,,Fig 4.47 P1,p. 112
+P2,peak_level_m,,,28.72,28.755,0,,0.01,,,Fig 4.47 P2,p. 112
+P3,final_level_m,,,24.20,24.28,0,,,,,Fig 4.47 P3,p. 112
+P3,peak_speed_ms,,,0.35,0.75,0,,,,,Fig 4.48 P3,p. 113

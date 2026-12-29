@@ -1,0 +1,613 @@
+{
+ "source": "validation run of 2026-12-28 (merged code, M1 Max, standard depth, one run per order): the run row, the value of every envelope band and the rows beside LISFLOOD-FP 8.0. The run passed its gate on finite and non-negative depth; the smallest depth itself was not stored and is written as 0.",
+ "runs": {
+  "fv1_heun": {
+   "run": {
+    "volume_injected_m3": 9450000.0,
+    "volume_final_m3": 9449999.749876639,
+    "volume_balance_rel": -2.646808054239031e-08,
+    "pond_speed_ms": 0.0004971029613941143,
+    "min_depth_m": 0.0,
+    "finite": true
+   },
+   "bands": [
+    [
+     "P1",
+     "arrival_s",
+     1620.0
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     174.7772285938263
+    ],
+    [
+     "P1",
+     "level_m",
+     172.27664786577225
+    ],
+    [
+     "P1",
+     "peak_speed_ms",
+     2.0354904665777944
+    ],
+    [
+     "P3",
+     "arrival_s",
+     3420.0
+    ],
+    [
+     "P3",
+     "peak_level_m",
+     156.01890325546265
+    ],
+    [
+     "P3",
+     "level_m",
+     152.59214794635773
+    ],
+    [
+     "P3",
+     "peak_speed_ms",
+     1.8404894946446542
+    ],
+    [
+     "P4",
+     "arrival_s",
+     5520.0
+    ],
+    [
+     "P4",
+     "peak_speed_ms",
+     1.7132505122392263
+    ],
+    [
+     "P5",
+     "arrival_s",
+     12000.0
+    ],
+    [
+     "P5",
+     "level_m",
+     148.68307733535767
+    ],
+    [
+     "P7",
+     "arrival_s",
+     3720.0
+    ],
+    [
+     "P7",
+     "peak_level_m",
+     155.7845425605774
+    ],
+    [
+     "P7",
+     "level_m",
+     152.84463725287242
+    ],
+    [
+     "P7",
+     "peak_speed_ms",
+     1.5274360898117398
+    ]
+   ],
+   "lisflood_fp8": [
+    {
+     "point": "P1",
+     "quantity": "arrival_s",
+     "value": 1620.0,
+     "DG2 10 m": 1600.0,
+     "FV1 10 m": 1600.0,
+     "DG2 50 m": 1600.0,
+     "FV1 50 m": 1601.0,
+     "minus_dg2_10m": 20.0
+    },
+    {
+     "point": "P1",
+     "quantity": "peak_level_m",
+     "value": 174.7772285938263,
+     "DG2 10 m": 174.797,
+     "FV1 10 m": 174.79,
+     "DG2 50 m": 174.93,
+     "FV1 50 m": 174.879,
+     "minus_dg2_10m": -0.0197714061737031
+    },
+    {
+     "point": "P1",
+     "quantity": "peak_speed_ms",
+     "value": 2.0354904665777944,
+     "DG2 10 m": 2.232,
+     "FV1 10 m": 2.221,
+     "DG2 50 m": 2.308,
+     "FV1 50 m": 2.069,
+     "minus_dg2_10m": -0.19650953342220578
+    },
+    {
+     "point": "P2",
+     "quantity": "arrival_s",
+     "value": 2580.0,
+     "DG2 10 m": 2600.0,
+     "FV1 10 m": 2600.0,
+     "DG2 50 m": 2500.0,
+     "FV1 50 m": 2601.0,
+     "minus_dg2_10m": -20.0
+    },
+    {
+     "point": "P2",
+     "quantity": "peak_level_m",
+     "value": 166.2530484199524,
+     "DG2 10 m": 166.184,
+     "FV1 10 m": 166.196,
+     "DG2 50 m": 166.23,
+     "FV1 50 m": 166.303,
+     "minus_dg2_10m": 0.06904841995239508
+    },
+    {
+     "point": "P2",
+     "quantity": "peak_speed_ms",
+     "value": 1.7351209899440376,
+     "DG2 10 m": 1.916,
+     "FV1 10 m": 1.848,
+     "DG2 50 m": 2.299,
+     "FV1 50 m": 1.921,
+     "minus_dg2_10m": -0.1808790100559623
+    },
+    {
+     "point": "P3",
+     "quantity": "arrival_s",
+     "value": 3420.0,
+     "DG2 10 m": 3300.0,
+     "FV1 10 m": 3400.0,
+     "DG2 50 m": 3201.0,
+     "FV1 50 m": 3301.0,
+     "minus_dg2_10m": 120.0
+    },
+    {
+     "point": "P3",
+     "quantity": "peak_level_m",
+     "value": 156.01890325546265,
+     "DG2 10 m": 155.888,
+     "FV1 10 m": 155.913,
+     "DG2 50 m": 156.028,
+     "FV1 50 m": 156.111,
+     "minus_dg2_10m": 0.13090325546264125
+    },
+    {
+     "point": "P3",
+     "quantity": "peak_speed_ms",
+     "value": 1.8404894946446542,
+     "DG2 10 m": 2.069,
+     "FV1 10 m": 2.056,
+     "DG2 50 m": 2.266,
+     "FV1 50 m": 1.905,
+     "minus_dg2_10m": -0.22851050535534578
+    },
+    {
+     "point": "P4",
+     "quantity": "arrival_s",
+     "value": 5520.0,
+     "DG2 10 m": 5400.0,
+     "FV1 10 m": 5400.0,
+     "DG2 50 m": 5100.0,
+     "FV1 50 m": 5301.0,
+     "minus_dg2_10m": 120.0
+    },
+    {
+     "point": "P4",
+     "quantity": "peak_level_m",
+     "value": 152.30470085144043,
+     "DG2 10 m": 152.207,
+     "FV1 10 m": 152.201,
+     "DG2 50 m": 152.625,
+     "FV1 50 m": 152.58,
+     "minus_dg2_10m": 0.09770085144043605
+    },
+    {
+     "point": "P4",
+     "quantity": "peak_speed_ms",
+     "value": 1.7132505122392263,
+     "DG2 10 m": 1.916,
+     "FV1 10 m": 1.883,
+     "DG2 50 m": 2.076,
+     "FV1 50 m": 1.942,
+     "minus_dg2_10m": -0.20274948776077362
+    },
+    {
+     "point": "P5",
+     "quantity": "arrival_s",
+     "value": 12000.0,
+     "DG2 10 m": 11600.0,
+     "FV1 10 m": 11800.0,
+     "DG2 50 m": 10901.0,
+     "FV1 50 m": 11502.0,
+     "minus_dg2_10m": 400.0
+    },
+    {
+     "point": "P5",
+     "quantity": "peak_level_m",
+     "value": 148.68307733535767,
+     "DG2 10 m": 148.603,
+     "FV1 10 m": 148.571,
+     "DG2 50 m": 149.21,
+     "FV1 50 m": 148.945,
+     "minus_dg2_10m": 0.08007733535765738
+    },
+    {
+     "point": "P5",
+     "quantity": "peak_speed_ms",
+     "value": 0.535096620464636,
+     "DG2 10 m": 0.899,
+     "FV1 10 m": 0.81,
+     "DG2 50 m": 0.904,
+     "FV1 50 m": 0.591,
+     "minus_dg2_10m": -0.363903379535364
+    },
+    {
+     "point": "P6",
+     "quantity": "arrival_s",
+     "value": 1860.0000000000002,
+     "DG2 10 m": 1900.0,
+     "FV1 10 m": 1900.0,
+     "DG2 50 m": 1800.0,
+     "FV1 50 m": 1802.0,
+     "minus_dg2_10m": -39.99999999999977
+    },
+    {
+     "point": "P6",
+     "quantity": "peak_level_m",
+     "value": 173.76839661598206,
+     "DG2 10 m": 173.848,
+     "FV1 10 m": 173.841,
+     "DG2 50 m": 173.755,
+     "FV1 50 m": 173.78,
+     "minus_dg2_10m": -0.07960338401795752
+    },
+    {
+     "point": "P6",
+     "quantity": "peak_speed_ms",
+     "value": 2.3570574885002684,
+     "DG2 10 m": 2.475,
+     "FV1 10 m": 2.455,
+     "DG2 50 m": 2.778,
+     "FV1 50 m": 2.453,
+     "minus_dg2_10m": -0.11794251149973167
+    },
+    {
+     "point": "P7",
+     "quantity": "arrival_s",
+     "value": 3720.0000000000005,
+     "DG2 10 m": 3600.0,
+     "FV1 10 m": 3600.0,
+     "DG2 50 m": 3400.0,
+     "FV1 50 m": 3600.0,
+     "minus_dg2_10m": 120.00000000000045
+    },
+    {
+     "point": "P7",
+     "quantity": "peak_level_m",
+     "value": 155.7845425605774,
+     "DG2 10 m": 155.718,
+     "FV1 10 m": 155.736,
+     "DG2 50 m": 155.847,
+     "FV1 50 m": 155.87,
+     "minus_dg2_10m": 0.06654256057740326
+    },
+    {
+     "point": "P7",
+     "quantity": "peak_speed_ms",
+     "value": 1.5274360898117398,
+     "DG2 10 m": 1.357,
+     "FV1 10 m": 1.402,
+     "DG2 50 m": 1.527,
+     "FV1 50 m": 1.495,
+     "minus_dg2_10m": 0.17043608981173985
+    }
+   ]
+  },
+  "muscl_heun": {
+   "run": {
+    "volume_injected_m3": 9450000.0,
+    "volume_final_m3": 9449999.773200503,
+    "volume_balance_rel": -2.3999946812788645e-08,
+    "pond_speed_ms": 0.0004270246324806393,
+    "min_depth_m": 0.0,
+    "finite": true
+   },
+   "bands": [
+    [
+     "P1",
+     "arrival_s",
+     1620.0
+    ],
+    [
+     "P1",
+     "peak_level_m",
+     174.86062240600586
+    ],
+    [
+     "P1",
+     "level_m",
+     172.2803744673729
+    ],
+    [
+     "P1",
+     "peak_speed_ms",
+     2.3000581159208484
+    ],
+    [
+     "P3",
+     "arrival_s",
+     3360.0
+    ],
+    [
+     "P3",
+     "peak_level_m",
+     155.9379963874817
+    ],
+    [
+     "P3",
+     "level_m",
+     152.59519457817078
+    ],
+    [
+     "P3",
+     "peak_speed_ms",
+     2.0635962245010946
+    ],
+    [
+     "P4",
+     "arrival_s",
+     5460.0
+    ],
+    [
+     "P4",
+     "peak_speed_ms",
+     1.8384415881087395
+    ],
+    [
+     "P5",
+     "arrival_s",
+     11940.0
+    ],
+    [
+     "P5",
+     "level_m",
+     148.67983293533325
+    ],
+    [
+     "P7",
+     "arrival_s",
+     3660.0
+    ],
+    [
+     "P7",
+     "peak_level_m",
+     155.74175882339478
+    ],
+    [
+     "P7",
+     "level_m",
+     152.8446374431021
+    ],
+    [
+     "P7",
+     "peak_speed_ms",
+     1.4250547764367854
+    ]
+   ],
+   "lisflood_fp8": [
+    {
+     "point": "P1",
+     "quantity": "arrival_s",
+     "value": 1620.0,
+     "DG2 10 m": 1600.0,
+     "FV1 10 m": 1600.0,
+     "DG2 50 m": 1600.0,
+     "FV1 50 m": 1601.0,
+     "minus_dg2_10m": 20.0
+    },
+    {
+     "point": "P1",
+     "quantity": "peak_level_m",
+     "value": 174.86062240600586,
+     "DG2 10 m": 174.797,
+     "FV1 10 m": 174.79,
+     "DG2 50 m": 174.93,
+     "FV1 50 m": 174.879,
+     "minus_dg2_10m": 0.06362240600586233
+    },
+    {
+     "point": "P1",
+     "quantity": "peak_speed_ms",
+     "value": 2.3000581159208484,
+     "DG2 10 m": 2.232,
+     "FV1 10 m": 2.221,
+     "DG2 50 m": 2.308,
+     "FV1 50 m": 2.069,
+     "minus_dg2_10m": 0.0680581159208482
+    },
+    {
+     "point": "P2",
+     "quantity": "arrival_s",
+     "value": 2640.0,
+     "DG2 10 m": 2600.0,
+     "FV1 10 m": 2600.0,
+     "DG2 50 m": 2500.0,
+     "FV1 50 m": 2601.0,
+     "minus_dg2_10m": 40.0
+    },
+    {
+     "point": "P2",
+     "quantity": "peak_level_m",
+     "value": 166.19225358963013,
+     "DG2 10 m": 166.184,
+     "FV1 10 m": 166.196,
+     "DG2 50 m": 166.23,
+     "FV1 50 m": 166.303,
+     "minus_dg2_10m": 0.008253589630129454
+    },
+    {
+     "point": "P2",
+     "quantity": "peak_speed_ms",
+     "value": 1.9076092513708252,
+     "DG2 10 m": 1.916,
+     "FV1 10 m": 1.848,
+     "DG2 50 m": 2.299,
+     "FV1 50 m": 1.921,
+     "minus_dg2_10m": -0.008390748629174771
+    },
+    {
+     "point": "P3",
+     "quantity": "arrival_s",
+     "value": 3360.0,
+     "DG2 10 m": 3300.0,
+     "FV1 10 m": 3400.0,
+     "DG2 50 m": 3201.0,
+     "FV1 50 m": 3301.0,
+     "minus_dg2_10m": 60.0
+    },
+    {
+     "point": "P3",
+     "quantity": "peak_level_m",
+     "value": 155.9379963874817,
+     "DG2 10 m": 155.888,
+     "FV1 10 m": 155.913,
+     "DG2 50 m": 156.028,
+     "FV1 50 m": 156.111,
+     "minus_dg2_10m": 0.049996387481684224
+    },
+    {
+     "point": "P3",
+     "quantity": "peak_speed_ms",
+     "value": 2.0635962245010946,
+     "DG2 10 m": 2.069,
+     "FV1 10 m": 2.056,
+     "DG2 50 m": 2.266,
+     "FV1 50 m": 1.905,
+     "minus_dg2_10m": -0.005403775498905361
+    },
+    {
+     "point": "P4",
+     "quantity": "arrival_s",
+     "value": 5460.0,
+     "DG2 10 m": 5400.0,
+     "FV1 10 m": 5400.0,
+     "DG2 50 m": 5100.0,
+     "FV1 50 m": 5301.0,
+     "minus_dg2_10m": 60.0
+    },
+    {
+     "point": "P4",
+     "quantity": "peak_level_m",
+     "value": 152.30450439453125,
+     "DG2 10 m": 152.207,
+     "FV1 10 m": 152.201,
+     "DG2 50 m": 152.625,
+     "FV1 50 m": 152.58,
+     "minus_dg2_10m": 0.09750439453125637
+    },
+    {
+     "point": "P4",
+     "quantity": "peak_speed_ms",
+     "value": 1.8384415881087395,
+     "DG2 10 m": 1.916,
+     "FV1 10 m": 1.883,
+     "DG2 50 m": 2.076,
+     "FV1 50 m": 1.942,
+     "minus_dg2_10m": -0.07755841189126045
+    },
+    {
+     "point": "P5",
+     "quantity": "arrival_s",
+     "value": 11940.0,
+     "DG2 10 m": 11600.0,
+     "FV1 10 m": 11800.0,
+     "DG2 50 m": 10901.0,
+     "FV1 50 m": 11502.0,
+     "minus_dg2_10m": 340.0
+    },
+    {
+     "point": "P5",
+     "quantity": "peak_level_m",
+     "value": 148.67983293533325,
+     "DG2 10 m": 148.603,
+     "FV1 10 m": 148.571,
+     "DG2 50 m": 149.21,
+     "FV1 50 m": 148.945,
+     "minus_dg2_10m": 0.07683293533324331
+    },
+    {
+     "point": "P5",
+     "quantity": "peak_speed_ms",
+     "value": 0.69664113453978,
+     "DG2 10 m": 0.899,
+     "FV1 10 m": 0.81,
+     "DG2 50 m": 0.904,
+     "FV1 50 m": 0.591,
+     "minus_dg2_10m": -0.20235886546021997
+    },
+    {
+     "point": "P6",
+     "quantity": "arrival_s",
+     "value": 1860.0000000000002,
+     "DG2 10 m": 1900.0,
+     "FV1 10 m": 1900.0,
+     "DG2 50 m": 1800.0,
+     "FV1 50 m": 1802.0,
+     "minus_dg2_10m": -39.99999999999977
+    },
+    {
+     "point": "P6",
+     "quantity": "peak_level_m",
+     "value": 173.74040758609772,
+     "DG2 10 m": 173.848,
+     "FV1 10 m": 173.841,
+     "DG2 50 m": 173.755,
+     "FV1 50 m": 173.78,
+     "minus_dg2_10m": -0.1075924139022959
+    },
+    {
+     "point": "P6",
+     "quantity": "peak_speed_ms",
+     "value": 2.71966196514981,
+     "DG2 10 m": 2.475,
+     "FV1 10 m": 2.455,
+     "DG2 50 m": 2.778,
+     "FV1 50 m": 2.453,
+     "minus_dg2_10m": 0.2446619651498101
+    },
+    {
+     "point": "P7",
+     "quantity": "arrival_s",
+     "value": 3660.0,
+     "DG2 10 m": 3600.0,
+     "FV1 10 m": 3600.0,
+     "DG2 50 m": 3400.0,
+     "FV1 50 m": 3600.0,
+     "minus_dg2_10m": 60.0
+    },
+    {
+     "point": "P7",
+     "quantity": "peak_level_m",
+     "value": 155.74175882339478,
+     "DG2 10 m": 155.718,
+     "FV1 10 m": 155.736,
+     "DG2 50 m": 155.847,
+     "FV1 50 m": 155.87,
+     "minus_dg2_10m": 0.023758823394786077
+    },
+    {
+     "point": "P7",
+     "quantity": "peak_speed_ms",
+     "value": 1.4250547764367854,
+     "DG2 10 m": 1.357,
+     "FV1 10 m": 1.402,
+     "DG2 50 m": 1.527,
+     "FV1 50 m": 1.495,
+     "minus_dg2_10m": 0.06805477643678537
+    }
+   ]
+  }
+ }
+}

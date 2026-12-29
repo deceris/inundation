@@ -1,0 +1,47 @@
+# EA Test 2, envelope of the full shallow-water packages, read by eye from Figure 4.5 of
+# Neelz and Pender (2013), Environment Agency report SC120002 (printed pp. 24-30, PDF pp. 33-39).
+# Packages in the band: MIKE FLOOD, SOBEK, ANUGA, XPSTORM, Flowroute-i, InfoWorks ICM,
+# ISIS 2D, JFLOW+, TUFLOW, Ceasg, ISIS 2D GPU, TUFLOW FV1, TUFLOW FV2, TUFLOW GPU.
+# Left out: the models that are not full shallow-water (UIM, RFSM Direct, RFSM EDA,
+# LISFLOOD-FP, ISIS Fast Dynamic; Table 3.2, p. 11).
+# Points 3, 4, 7, 8, 11 and 12 are plotted to 24 h, the others to 48 h; levels are read at
+# the end of each plot. Points 9 and 13-16 stay dry in every full model (p. 30): depth 0.
+# Times in seconds. A peak is taken over [0, t_s], the plotted window. Arrival: the level
+# first stands rise_m above its starting value (the dry bed).
+# uncertainty is the reading error; the check widens the band by it on both sides.
+# reference: HEC-RAS 5.0.4, read from RD-51 Figs 7-18 (printed pp. 7-14); its levels are at
+# 48 h, so it is given only where the band is at 48 h or is a peak.
+# Bands fixed on 2026-12-22 in commit afc070d, before the first run with them.
+point,quantity,t_from_s,t_s,low,high,uncertainty,rise_m,wet_only,reference,reference_name,figure,page
+P1,arrival_s,,,9000,14400,1800,0.01,,,,Fig 4.5 P1,p. 25 (PDF 34)
+P1,level_m,,172800,8.565,8.595,0.005,,,8.595,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P1,p. 25 (PDF 34)
+P2,arrival_s,,,3240,4680,1800,0.01,,,,Fig 4.5 P2,p. 25 (PDF 34)
+P2,peak_level_m,,172800,8.91,8.925,0.005,,,8.92,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P2,p. 25 (PDF 34)
+P2,level_m,,172800,8.87,8.885,0.005,,,8.877,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P2,p. 25 (PDF 34)
+P3,arrival_s,,,2160,3060,900,0.01,,,,Fig 4.5 P3,p. 24 (PDF 33)
+P3,peak_level_m,,86400,9.325,9.345,0.005,,,9.345,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P3,p. 24 (PDF 33)
+P3,level_m,,86400,9.205,9.22,0.005,,,,,Fig 4.5 P3,p. 24 (PDF 33)
+P4,peak_level_m,,86400,9.725,9.755,0.005,,,9.74,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P4,p. 24 (PDF 33)
+P4,level_m,,86400,9.535,9.55,0.005,,,,,Fig 4.5 P4,p. 24 (PDF 33)
+P5,arrival_s,,,10800,43200,1800,0.01,,,,Fig 4.5 P5,p. 27 (PDF 36)
+P5,level_m,,172800,8.13,8.25,0.01,,,8.185,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P5,p. 27 (PDF 36)
+P6,arrival_s,,,6480,9360,1800,0.01,,,,Fig 4.5 P6,p. 27 (PDF 36)
+P6,peak_level_m,,172800,8.635,8.645,0.005,,,,,Fig 4.5 P6,p. 27 (PDF 36)
+P6,level_m,,172800,8.62,8.63,0.005,,,8.628,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P6,p. 27 (PDF 36)
+P7,arrival_s,,,3240,5400,900,0.01,,,,Fig 4.5 P7,p. 26 (PDF 35)
+P7,peak_level_m,,86400,9.01,9.025,0.005,,,9.013,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P7,p. 26 (PDF 35)
+P7,level_m,,86400,8.955,8.97,0.005,,,,,Fig 4.5 P7,p. 26 (PDF 35)
+P8,arrival_s,,,1800,2880,900,0.01,,,,Fig 4.5 P8,p. 26 (PDF 35)
+P8,peak_level_m,,86400,9.37,9.385,0.005,,,9.38,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P8,p. 26 (PDF 35)
+P8,level_m,,86400,9.285,9.3,0.005,,,,,Fig 4.5 P8,p. 26 (PDF 35)
+P9,depth_m,,172800,0,0,0.01,,,,,Fig 4.5 P9,p. 29 (PDF 38)
+P10,arrival_s,,,9000,25200,1800,0.01,,,,Fig 4.5 P10,p. 29 (PDF 38)
+P10,level_m,,172800,8.05,8.1,0.005,,,8.095,HEC-RAS 5.0.4 (RD-51),Fig 4.5 P10,p. 29 (PDF 38)
+P11,arrival_s,,,7200,12600,900,0.01,,,,Fig 4.5 P11,p. 28 (PDF 37)
+P11,level_m,,86400,8.51,8.57,0.005,,,,,Fig 4.5 P11,p. 28 (PDF 37)
+P12,arrival_s,,,5400,7920,900,0.01,,,,Fig 4.5 P12,p. 28 (PDF 37)
+P12,level_m,,86400,8.855,8.895,0.005,,,,,Fig 4.5 P12,p. 28 (PDF 37)
+P13,depth_m,,172800,0,0,0.01,,,,,Fig 4.5 text,p. 30 (PDF 39)
+P14,depth_m,,172800,0,0,0.01,,,,,Fig 4.5 text,p. 30 (PDF 39)
+P15,depth_m,,172800,0,0,0.01,,,,,Fig 4.5 text,p. 30 (PDF 39)
+P16,depth_m,,172800,0,0,0.01,,,,,Fig 4.5 text,p. 30 (PDF 39)

@@ -8,11 +8,12 @@ import subprocess
 import sys
 import types
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
     from typing import NoReturn
 
     import numpy as np
@@ -59,6 +60,47 @@ requires_vulkan = pytest.mark.skipif(
     not vulkan_available(),
     reason="no Vulkan device (kp.Manager() failed) or no glslang compiler",
 )
+
+
+def mark_gpu_tests(items: Iterable[pytest.Item]) -> None:
+    """Add the ``gpu`` marker to each test that carries ``requires_vulkan``.
+
+    ``pytest -m "not gpu"`` then leaves those tests out instead of skipping them one by
+    one, and ``-m gpu`` picks exactly them, whatever file they are in.
+    """
+    for item in items:
+        if any(mark == requires_vulkan.mark for mark in item.iter_markers(name="skipif")):
+            item.add_marker(pytest.mark.gpu)
+
+
+# Every test of the collected files, before -m or -k drops any, and those of them that
+# carry `slow`; conftest.py fills both and test_bench_report.py checks that each file
+# keeps a test for the quick level.
+COLLECTED_IDS: set[str] = set()
+SLOW_IDS: set[str] = set()
+
+
+def slow_cases(values: Iterable[object], *slow: object) -> list[object]:
+    """``values`` for ``parametrize``, with the ``slow`` marker on the cases named after them.
+
+    For a parameter list that several tests share while only some of its cases are slow
+    in the test at hand; a list of one test takes ``pytest.param(..., marks=pytest.mark.slow)``
+    directly. A tuple is one case of several arguments. Naming a case that is not in
+    ``values`` is an error, so a renamed case cannot lose its marker unnoticed.
+    """
+    cases = list(values)
+    unknown = [case for case in slow if case not in cases]
+    if unknown:
+        raise ValueError(f"slow cases that are not in the parameter list: {unknown}")
+
+    def marked(case: object) -> object:
+        if case not in slow:
+            return case
+        args = cast("tuple[object, ...]", case) if isinstance(case, tuple) else (case,)
+        return pytest.param(*args, marks=pytest.mark.slow)
+
+    return [marked(case) for case in cases]
+
 
 _SOLVER_CLASS_BY_MODULE = {
     "inundation.vulkan.baseline": "SWESolverBaseline",

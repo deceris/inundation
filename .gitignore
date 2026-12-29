@@ -16,6 +16,7 @@ __pycache__/
 *.npz
 # The A Coruña benchmark's inputs (CC BY 4.0, see inundation/bench/coruna.py).
 !benchmark_assets/coruna/coruna.npz
+!benchmark_assets/coruna/coruna_network.npz
 .tmp/
 
 # Benchmark output directory (kept under inundation/ for the benchmark
@@ -48,3 +49,9 @@ pnpm-debug.log*
 
 # Laboratory levels read from a figure of the Environment Agency's report: kept local.
 benchmark_assets/Test6 dataset 2010/digitised/
+
+# Benchmark datasets with no licence that lets the repo hold them: fetched by
+# `just benchmark-data <name>` (inundation/bench/external_data.py). Only the manifest of
+# URLs and checksums is tracked.
+benchmark_assets/_external/*
+!benchmark_assets/_external/manifest.json

@@ -198,7 +198,10 @@ def test_edge_shared_by_three_cells_keeps_the_first_two() -> None:
     )
 
 
-@pytest.mark.parametrize("hilbert_p", [1, 2, 3, 5, 10])
+@pytest.mark.parametrize(
+    "hilbert_p",
+    [1, 2, 3, 5, pytest.param(10, marks=pytest.mark.slow)],  # 7.1 s
+)
 def test_hilbert_distances_match_the_library_on_every_grid_point(hilbert_p: int) -> None:
     side = 2**hilbert_p
     x, y = (a.ravel() for a in np.meshgrid(np.arange(side), np.arange(side)))

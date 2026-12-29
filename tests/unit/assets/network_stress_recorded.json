@@ -1,0 +1,509 @@
+{
+ "source": "validation run of 2026-12-28, .tmp/validate/network_stress/summary.json: the rows of numbers the checks are built from (no SWMM interpreter, one run per QA network)",
+ "qa": [
+  {
+   "case": "test1",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.4750719564744087e-14,
+   "digests": [
+    "f2a4ab31a6a5c07a"
+   ],
+   "deterministic": null,
+   "vs_swmm4": {
+    "depth": null,
+    "flow": {
+     "worst_all": 0.6649195175119725,
+     "peak_all": 0.007093325301504525
+    }
+   }
+  },
+  {
+   "case": "test2",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.2323988281513164e-13,
+   "digests": [
+    "4b2e47ee15380d38"
+   ],
+   "deterministic": null,
+   "vs_swmm4": {
+    "depth": {
+     "worst_all": 0.2973178008280664,
+     "peak_all": 0.14208515461150886
+    },
+    "flow": {
+     "worst_all": 0.3024297632562751,
+     "peak_all": 0.0944377253540554
+    }
+   }
+  },
+  {
+   "case": "test3",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 2.2526686917653858e-14,
+   "digests": [
+    "37c12a7f1e4b3462"
+   ],
+   "deterministic": null,
+   "vs_swmm4": {
+    "depth": {
+     "worst_all": 0.42854609773757263,
+     "peak_all": 0.12649708787370015
+    },
+    "flow": {
+     "worst_all": 0.4496369686992135,
+     "peak_all": 0.09204656386913906
+    }
+   }
+  },
+  {
+   "case": "test4",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.784361237670607e-15,
+   "digests": [
+    "a94fcde282cc4ac0"
+   ],
+   "deterministic": null,
+   "vs_swmm4": {
+    "depth": null,
+    "flow": {
+     "worst_all": 0.5288151633335911,
+     "peak_all": 0.00722766147421107
+    }
+   }
+  },
+  {
+   "case": "test5",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 9.316243935625795e-14,
+   "digests": [
+    "e4f9fe0dc613f318"
+   ],
+   "deterministic": null,
+   "vs_swmm4": {
+    "depth": null,
+    "flow": {
+     "worst_all": 0.0849341351474167,
+     "peak_all": 4.007384687336396e-06
+    }
+   }
+  }
+ ],
+ "kerger": [
+  {
+   "run": "kerger-slot-dx0.5",
+   "diagnostic": false,
+   "finite": true,
+   "min_depth_m": 4.542667477549128e-11,
+   "closure_rel": 1.1006837653256673e-15,
+   "plateau_err_rel": 5.05251238427283,
+   "hammer_err_rel": -1.334442500681798,
+   "l1_max_m": 10.669185367974572,
+   "max_head_m": 100.49999999999999,
+   "exact_max_head_m": 11.352979408255877,
+   "fronts": {
+    "2": {
+     "model_m": null,
+     "exact_m": 11.557527958088395
+    },
+    "3.5": {
+     "model_m": null,
+     "exact_m": 20.22567392665469
+    }
+   }
+  },
+  {
+   "run": "kerger-slot-dx0.25",
+   "diagnostic": false,
+   "finite": true,
+   "min_depth_m": 2.6066411326720803e-11,
+   "closure_rel": 1.4675783537675569e-15,
+   "plateau_err_rel": -0.886602535767336,
+   "hammer_err_rel": -1.3268098716438592,
+   "l1_max_m": 10.272509527036823,
+   "max_head_m": 100.49999999999999,
+   "exact_max_head_m": 11.352979408255877,
+   "fronts": {
+    "2": {
+     "model_m": null,
+     "exact_m": 11.557527958088395
+    },
+    "3.5": {
+     "model_m": null,
+     "exact_m": 20.22567392665469
+    }
+   }
+  },
+  {
+   "run": "kerger-paper-slot-dx0.5",
+   "diagnostic": true,
+   "finite": true,
+   "min_depth_m": 2.165054703701662e-10,
+   "closure_rel": 1.4675783537675565e-15,
+   "plateau_err_rel": 10.421924548620387,
+   "hammer_err_rel": -1.1345417246518046,
+   "l1_max_m": 48.07985145591535,
+   "max_head_m": 100.49999999999999,
+   "exact_max_head_m": 53.89150413526315,
+   "fronts": {
+    "2": {
+     "model_m": null,
+     "exact_m": 11.986430436237756
+    },
+    "3.5": {
+     "model_m": null,
+     "exact_m": 20.976253263416073
+    }
+   }
+  },
+  {
+   "run": "kerger-paper-slot-dx0.25",
+   "diagnostic": true,
+   "finite": true,
+   "min_depth_m": 5.878110322725717e-11,
+   "closure_rel": 4.035840472860788e-15,
+   "plateau_err_rel": -1.557440801301714,
+   "hammer_err_rel": -1.1548412758864306,
+   "l1_max_m": 47.86147691723558,
+   "max_head_m": 100.49999999999999,
+   "exact_max_head_m": 53.89150413526315,
+   "fronts": {
+    "2": {
+     "model_m": null,
+     "exact_m": 11.986430436237756
+    },
+    "3.5": {
+     "model_m": null,
+     "exact_m": 20.976253263416073
+    }
+   }
+  },
+  {
+   "run": "kerger-slot-manhole-dx0.5",
+   "diagnostic": true,
+   "finite": true,
+   "min_depth_m": 0.4,
+   "closure_rel": 1.4675783537675575e-15,
+   "plateau_err_rel": -0.9828656567198768,
+   "hammer_err_rel": -1.207870802052363,
+   "l1_max_m": 9.437467940718742,
+   "max_head_m": 0.5659364482330018,
+   "exact_max_head_m": 11.352979408255877,
+   "fronts": {
+    "2": {
+     "model_m": null,
+     "exact_m": 11.557527958088395
+    },
+    "3.5": {
+     "model_m": null,
+     "exact_m": 20.22567392665469
+    }
+   }
+  },
+  {
+   "run": "kerger-slot-dx5",
+   "diagnostic": true,
+   "finite": true,
+   "min_depth_m": 0.35682618969541596,
+   "closure_rel": 0.0,
+   "plateau_err_rel": 1.3256715020028034,
+   "hammer_err_rel": 1.098643772619446,
+   "l1_max_m": 10.203296567314423,
+   "max_head_m": 31.59240290116908,
+   "exact_max_head_m": 11.352979408255877,
+   "fronts": {
+    "2": {
+     "model_m": 4.692854101828101,
+     "exact_m": 11.557527958088395
+    },
+    "3.5": {
+     "model_m": 4.615466897339006,
+     "exact_m": 20.22567392665469
+    }
+   }
+  },
+  {
+   "run": "kerger-slot-manhole-dx5",
+   "diagnostic": true,
+   "finite": true,
+   "min_depth_m": 0.4,
+   "closure_rel": 0.0,
+   "plateau_err_rel": -0.8957154709184673,
+   "hammer_err_rel": -1.2078701494256743,
+   "l1_max_m": 9.161314852838105,
+   "max_head_m": 0.9084219130540366,
+   "exact_max_head_m": 11.352979408255877,
+   "fronts": {
+    "2": {
+     "model_m": 0.7428426187963788,
+     "exact_m": 11.557527958088395
+    },
+    "3.5": {
+     "model_m": 2.2673334701482935,
+     "exact_m": 20.22567392665469
+    }
+   }
+  }
+ ],
+ "trajkovic": [
+  {
+   "run": "trajkovic-fig3-dx0.1",
+   "diagnostic": false,
+   "figure": "fig3",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 2.2881878349888824e-15,
+   "steady_outflow_ratio": 1.0000000000100504,
+   "taps": {
+    "P7": {
+     "arrival_model_s": 1.7088351507209345,
+     "arrival_measured_s": 2.5123260420650095,
+     "crown_model_s": 6.087862455098468,
+     "crown_measured_s": 10.901912784090912,
+     "head_model_m": 0.09044281219662466,
+     "head_measured_m": 0.1861108323488045,
+     "rms_m": 0.17995763537591092
+    },
+    "P5": {
+     "arrival_model_s": 9.389144239137059,
+     "arrival_measured_s": 14.469643415083175,
+     "crown_model_s": 13.482175714865681,
+     "crown_measured_s": 23.205706708720488,
+     "head_model_m": 0.01857137612409985,
+     "head_measured_m": 0.12979079973518703,
+     "rms_m": 0.20289981186639056
+    }
+   }
+  },
+  {
+   "run": "trajkovic-fig3-dx0.05",
+   "diagnostic": false,
+   "figure": "fig3",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 2.360941449519978e-16,
+   "steady_outflow_ratio": 0.32111769937008044,
+   "taps": {
+    "P7": {
+     "arrival_model_s": 0.02266021946844799,
+     "arrival_measured_s": 2.5123260420650095,
+     "crown_model_s": 0.05014590228181772,
+     "crown_measured_s": 10.901912784090912,
+     "head_model_m": 0.017130213353289916,
+     "head_measured_m": 0.1861108323488045,
+     "rms_m": 0.36703203480908
+    },
+    "P5": {
+     "arrival_model_s": 0.047056215643608984,
+     "arrival_measured_s": 14.469643415083175,
+     "crown_model_s": 2.4708104136883806,
+     "crown_measured_s": 23.205706708720488,
+     "head_model_m": 0.010984412270456297,
+     "head_measured_m": 0.12979079973518703,
+     "rms_m": 0.06049332655297547
+    }
+   }
+  },
+  {
+   "run": "trajkovic-fig3-workflow",
+   "diagnostic": true,
+   "figure": "fig3",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.4337183728335535e-15,
+   "steady_outflow_ratio": 1.000000000005438,
+   "taps": {
+    "P7": {
+     "arrival_model_s": 9.588774851054566,
+     "arrival_measured_s": 2.5123260420650095,
+     "crown_model_s": 26.10360044573917,
+     "crown_measured_s": 10.901912784090912,
+     "head_model_m": 0.07899333724413933,
+     "head_measured_m": 0.1861108323488045,
+     "rms_m": 0.06536533368973328
+    },
+    "P5": {
+     "arrival_model_s": 26.900554874213114,
+     "arrival_measured_s": 14.469643415083175,
+     "crown_model_s": null,
+     "crown_measured_s": 23.205706708720488,
+     "head_model_m": 0.04538664746561364,
+     "head_measured_m": 0.12979079973518703,
+     "rms_m": 0.06690171393137717
+    }
+   }
+  },
+  {
+   "run": "trajkovic-fig4-dx0.1",
+   "diagnostic": false,
+   "figure": "fig4",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.4544641644032295e-15,
+   "steady_outflow_ratio": 1.0000000000113995,
+   "taps": {
+    "P3": {
+     "arrival_model_s": 16.92107868047874,
+     "arrival_measured_s": 24.702928251121076,
+     "crown_model_s": 23.038048919410276,
+     "crown_measured_s": null,
+     "head_model_m": 0.08236736162726814,
+     "head_measured_m": 0.07282315615792576,
+     "rms_m": 0.041929831124269436
+    },
+    "P4": {
+     "arrival_model_s": 12.388317104344338,
+     "arrival_measured_s": 18.67364462474645,
+     "crown_model_s": 20.543480369728506,
+     "crown_measured_s": null,
+     "head_model_m": 0.09884603242230876,
+     "head_measured_m": 0.08878947731290512,
+     "rms_m": 0.033140678167021514
+    },
+    "P5": {
+     "arrival_model_s": 7.631259171137044,
+     "arrival_measured_s": 12.056857042253522,
+     "crown_model_s": 13.627362774217017,
+     "crown_measured_s": 28.254385170340683,
+     "head_model_m": 0.10690435351815196,
+     "head_measured_m": 0.10311099587507366,
+     "rms_m": 0.025181923586130903
+    },
+    "P6": {
+     "arrival_model_s": 4.522786112933668,
+     "arrival_measured_s": 6.60928695380774,
+     "crown_model_s": 8.782125916496046,
+     "crown_measured_s": 22.66818134715026,
+     "head_model_m": 0.09279459892060951,
+     "head_measured_m": 0.11937606717737184,
+     "rms_m": 0.04898568535947989
+    },
+    "P7": {
+     "arrival_model_s": 1.6311892431024315,
+     "arrival_measured_s": 2.3609762018614977,
+     "crown_model_s": 6.530300287589553,
+     "crown_measured_s": 17.738927349703644,
+     "head_model_m": 0.08961226819210079,
+     "head_measured_m": 0.13386625397760754,
+     "rms_m": 0.04530380486735837
+    }
+   }
+  },
+  {
+   "run": "trajkovic-fig4-dx0.05",
+   "diagnostic": false,
+   "figure": "fig4",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 9.357452054814993e-15,
+   "steady_outflow_ratio": 0.12039870759280727,
+   "taps": {
+    "P3": {
+     "arrival_model_s": 0.7614176381290625,
+     "arrival_measured_s": 24.702928251121076,
+     "crown_model_s": 1.3935476265799915,
+     "crown_measured_s": null,
+     "head_model_m": 0.04393863232261441,
+     "head_measured_m": 0.07282315615792576,
+     "rms_m": 0.08502946372538367
+    },
+    "P4": {
+     "arrival_model_s": 1.2122323043930014,
+     "arrival_measured_s": 18.67364462474645,
+     "crown_model_s": 1.6415777719543359,
+     "crown_measured_s": null,
+     "head_model_m": 0.005362407189024984,
+     "head_measured_m": 0.08878947731290512,
+     "rms_m": 0.04864333532377871
+    },
+    "P5": {
+     "arrival_model_s": 1.051330440382183,
+     "arrival_measured_s": 12.056857042253522,
+     "crown_model_s": 1.0633417751955887,
+     "crown_measured_s": 28.254385170340683,
+     "head_model_m": 0.021627172781664938,
+     "head_measured_m": 0.10311099587507366,
+     "rms_m": 0.1658221558886445
+    },
+    "P6": {
+     "arrival_model_s": 0.7121462965846331,
+     "arrival_measured_s": 6.60928695380774,
+     "crown_model_s": 0.7189150040241077,
+     "crown_measured_s": 22.66818134715026,
+     "head_model_m": 0.014250058122338897,
+     "head_measured_m": 0.11937606717737184,
+     "rms_m": 0.15683501568983926
+    },
+    "P7": {
+     "arrival_model_s": 0.4264794384156383,
+     "arrival_measured_s": 2.3609762018614977,
+     "crown_model_s": 0.43024646119805354,
+     "crown_measured_s": 17.738927349703644,
+     "head_model_m": 0.012733849655408644,
+     "head_measured_m": 0.13386625397760754,
+     "rms_m": 0.07237312156616364
+    }
+   }
+  },
+  {
+   "run": "trajkovic-fig4-workflow",
+   "diagnostic": true,
+   "figure": "fig4",
+   "finite": true,
+   "min_depth_m": 0.0,
+   "closure_rel": 1.4294093641993162e-15,
+   "steady_outflow_ratio": 0.9999999999804536,
+   "taps": {
+    "P3": {
+     "arrival_model_s": null,
+     "arrival_measured_s": 24.702928251121076,
+     "crown_model_s": null,
+     "crown_measured_s": null,
+     "head_model_m": 0.025179017912978583,
+     "head_measured_m": 0.07282315615792576,
+     "rms_m": 0.036116447000084186
+    },
+    "P4": {
+     "arrival_model_s": null,
+     "arrival_measured_s": 18.67364462474645,
+     "crown_model_s": null,
+     "crown_measured_s": null,
+     "head_model_m": 0.029390810623890633,
+     "head_measured_m": 0.08878947731290512,
+     "rms_m": 0.046073637009349466
+    },
+    "P5": {
+     "arrival_model_s": 21.88685911655308,
+     "arrival_measured_s": 12.056857042253522,
+     "crown_model_s": null,
+     "crown_measured_s": 28.254385170340683,
+     "head_model_m": 0.07105630923545052,
+     "head_measured_m": 0.10311099587507366,
+     "rms_m": 0.04007371148315363
+    },
+    "P6": {
+     "arrival_model_s": 15.037634970577349,
+     "arrival_measured_s": 6.60928695380774,
+     "crown_model_s": null,
+     "crown_measured_s": 22.66818134715026,
+     "head_model_m": 0.08301616255790399,
+     "head_measured_m": 0.11937606717737184,
+     "rms_m": 0.037376423535621574
+    },
+    "P7": {
+     "arrival_model_s": 8.231001449142928,
+     "arrival_measured_s": 2.3609762018614977,
+     "crown_model_s": 21.65883490815971,
+     "crown_measured_s": 17.738927349703644,
+     "head_model_m": 0.06983751381732106,
+     "head_measured_m": 0.13386625397760754,
+     "rms_m": 0.04915571511815944
+    }
+   }
+  }
+ ]
+}

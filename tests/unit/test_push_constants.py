@@ -26,6 +26,10 @@ import numpy as np
 import pytest
 
 from inundation.tuning import uint_as_float_bits
+
+# The helpers live in the backend modules, which import kp.
+pytest.importorskip("kp")
+
 from inundation.vulkan.gpu_resident_batch import (
     StepControlMode,
     _pc_block_dilate,

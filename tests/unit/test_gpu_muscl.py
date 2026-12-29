@@ -8,7 +8,7 @@ as before, so what these pin is the option itself.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pyarrow.parquet as pq
@@ -84,6 +84,7 @@ def _run(
     ("scheme", "low", "high"),
     [("muscl_heun", 1.7, 2.3), ("muscl_hancock", 1.7, 2.3), ("fv1_heun", 0.7, 1.3)],
 )
+@pytest.mark.slow  # 3.5 to 5.6 s
 def test_a_smooth_wave_converges_at_the_scheme_s_order(
     tmp_path: Path, scheme: str, low: float, high: float
 ) -> None:
@@ -150,12 +151,14 @@ def test_repeat_runs_are_bit_identical(tmp_path: Path, scheme: str) -> None:
 
 
 @pytest.mark.parametrize("scheme", ("fv1_heun", *MUSCLS))
+@pytest.mark.slow  # 2.1 to 3.1 s
 def test_a_pond_beside_wet_banks_stays_still(scheme: str) -> None:
     """A bank's film is not connected to the pond below it. Taking its level into the
     pond cell's gradient tilted the pond's surface and drove an 8-13 m/s jet there,
     which then set dt for the whole Szczecin rain run. On this patch, with the rain going
     on, it reached 1.0-1.3 m/s; first order stays near 0.1 m/s."""
-    h0 = pq.read_table(POND_BANK, columns=["h0"]).column("h0").to_numpy().astype(np.float32)
+    table = cast("Any", pq).read_table(POND_BANK, columns=["h0"])
+    h0 = np.asarray(table.column("h0"), dtype=np.float32)
     zeros = np.zeros(h0.size, dtype=np.float32)
     workflow = SWEWorkflow(
         WorkflowConfig(

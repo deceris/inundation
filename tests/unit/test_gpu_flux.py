@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -12,7 +13,7 @@ from inundation.bench.open_boundary import Channel, _bumpy, _flat, _write_mesh
 from inundation.tuning import FLUXES
 from inundation.workflow import SimulationPhase, SWEWorkflow, WorkflowConfig
 
-from ._fixtures import requires_vulkan
+from ._fixtures import requires_vulkan, slow_cases
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,8 +67,15 @@ def _run(
 pytestmark = requires_vulkan
 
 
-@pytest.mark.parametrize("scheme", ["fv1_heun", "muscl_heun"])
-@pytest.mark.parametrize("flux", FLUXES)
+@pytest.mark.parametrize(
+    ("flux", "scheme"),
+    slow_cases(
+        itertools.product(FLUXES, ["fv1_heun", "muscl_heun"]),
+        ("hll", "muscl_heun"),  # 2.8 s
+        ("rusanov", "fv1_heun"),  # 3.7 s
+        ("rusanov", "muscl_heun"),  # 3.5 s
+    ),
+)
 def test_a_lake_stays_at_rest_over_a_bumpy_bed(tmp_path: Path, flux: str, scheme: str) -> None:
     x = Channel(LENGTH_M, CELLS, 2.0 * LENGTH_M / CELLS, _bumpy, across=2).centres
     h, clamp, _ = _run(tmp_path, flux, scheme, _bumpy, np.maximum(LEVEL_M - _bumpy(x), 0.0), "lake")
@@ -76,7 +84,7 @@ def test_a_lake_stays_at_rest_over_a_bumpy_bed(tmp_path: Path, flux: str, scheme
     assert clamp == 0.0
 
 
-@pytest.mark.parametrize("flux", FLUXES)
+@pytest.mark.parametrize("flux", slow_cases(FLUXES, "hll"))  # 2.1 s
 def test_a_dam_break_keeps_its_depths_and_its_water(tmp_path: Path, flux: str) -> None:
     x = Channel(LENGTH_M, CELLS, 2.0 * LENGTH_M / CELLS, _flat, across=2).centres
     h, clamp, volume = _run(tmp_path, flux, "fv1_heun", _flat, np.where(x < 500.0, 2.0, 1.0), "dam")
@@ -87,7 +95,7 @@ def test_a_dam_break_keeps_its_depths_and_its_water(tmp_path: Path, flux: str) -
     assert clamp == 0.0
 
 
-@pytest.mark.parametrize("flux", FLUXES)
+@pytest.mark.parametrize("flux", slow_cases(FLUXES, "hll", "hllc"))  # 2.5 s, 2.8 s
 def test_repeat_runs_are_bit_identical(tmp_path: Path, flux: str) -> None:
     x = Channel(LENGTH_M, CELLS, 2.0 * LENGTH_M / CELLS, _flat, across=2).centres
     depth = 1.0 + 0.1 * np.exp(-(((x - 500.0) / 60.0) ** 2))

@@ -22,6 +22,8 @@ from inundation.tuning import (
     OPEN_WALL,
 )
 
+pytest.importorskip("kp")
+
 # Importing the solver turns MoltenVK's fast math off, which has to happen before
 # this file's first Vulkan instance or every later solver in the process fails.
 from inundation.vulkan import solver as _solver  # noqa: F401  # pyright: ignore[reportUnusedImport]

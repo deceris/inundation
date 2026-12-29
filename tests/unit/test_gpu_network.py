@@ -280,6 +280,7 @@ def _tree() -> NetworkTable:
     ],
     ids=["chain", "surcharged", "tree"],
 )
+@pytest.mark.slow  # 2.4 to 4.7 s
 def test_the_kernels_step_as_the_float64_reference(
     tmp_path: Path, make: Any, lateral: list[float], seconds: float
 ) -> None:
@@ -288,6 +289,7 @@ def test_the_kernels_step_as_the_float64_reference(
     _matches(bench, got, want, max(lateral))
 
 
+@pytest.mark.slow  # 2.4 s
 def test_a_surcharged_network_floods_onto_its_cell(tmp_path: Path) -> None:
     bench = _bench(tmp_path, _surcharged(), lateral=[0.35, 0.0, 0.0, 0.0])
     got, _ = _steps(bench, 300.0)
@@ -303,6 +305,7 @@ def test_a_surcharged_network_floods_onto_its_cell(tmp_path: Path) -> None:
     _closes(bench, got)
 
 
+@pytest.mark.slow  # 2.0 s
 def test_still_water_at_the_stage_stays_still(tmp_path: Path) -> None:
     nodes = [Node(10.0, 13.0), Node(9.8, 13.0), Node(9.6, 12.0, outfall=OUTFALL_STAGE, stage=10.7)]
     table = network(nodes, [Pipe(0, 1, 100.0), Pipe(1, 2, 100.0)])
@@ -332,6 +335,7 @@ def test_a_stage_given_with_the_network_holds_for_the_whole_run(tmp_path: Path) 
 # ── The street ────────────────────────────────────────────────────────────────
 
 
+@pytest.mark.slow  # 2.6 s
 def test_inlets_take_street_water_as_the_reference(tmp_path: Path) -> None:
     """A grate with both a weir and an orifice, a weir alone and an orifice alone, on
     streets of different depths."""
@@ -342,6 +346,7 @@ def test_inlets_take_street_water_as_the_reference(tmp_path: Path) -> None:
     _matches(bench, got, want, 0.2)
 
 
+@pytest.mark.slow  # 2.4 s
 def test_a_node_under_a_deep_street_takes_what_its_pipes_carry(tmp_path: Path) -> None:
     """A deep street over a large inlet: the node fills to near the street's level, and
     the street loses only what filled the network and what the pipes carry away."""
@@ -384,6 +389,7 @@ def test_a_still_lake_over_the_network_stays_still(tmp_path: Path) -> None:
     assert np.hypot(solver.download_hu(), solver.download_hv()).max() < 1e-4
 
 
+@pytest.mark.slow  # 2.9 s
 def test_a_lake_fills_an_empty_network_and_comes_to_rest(tmp_path: Path) -> None:
     solver, table = _lake(tmp_path, [0.0, 0.0, 0.0])
     _run(solver, 900.0, dt_max=0.25, dt_init=0.25)
@@ -396,6 +402,7 @@ def test_a_lake_fills_an_empty_network_and_comes_to_rest(tmp_path: Path) -> None
     assert np.ptp(h) < 5e-3
 
 
+@pytest.mark.slow  # 4.0 s
 def test_a_cell_outfall_puts_its_water_on_its_cell(tmp_path: Path) -> None:
     bench = _bench(tmp_path, _chain(outfall=OUTFALL_CELL), lateral=[0.15, 0.0, 0.0, 0.0])
     got, want = _steps(bench, 600.0)
@@ -407,6 +414,7 @@ def test_a_cell_outfall_puts_its_water_on_its_cell(tmp_path: Path) -> None:
     _matches(bench, got, want, 0.15)
 
 
+@pytest.mark.slow  # 2.4 s
 def test_a_drowned_cell_outfall_backs_water_up_the_network(tmp_path: Path) -> None:
     """The outfall's cell stands 2.5 m over its rim: water runs up the pipes and out
     over the lower rims."""
@@ -570,6 +578,7 @@ def _write_rows(path: Path, rows: Sequence[Mapping[str, object]]) -> None:
     path.write_text("\n".join(lines) + "\n")
 
 
+@pytest.mark.slow  # 3.6 s
 def test_a_run_reads_the_network_beside_its_mesh_and_balances(tmp_path: Path) -> None:
     """Rain on a street basin over a manhole with a grate, piped to a cell outfall in a
     lower basin: the run reads the sidecars, and the street, the network and the rain
@@ -630,6 +639,7 @@ def test_a_run_reads_the_network_beside_its_mesh_and_balances(tmp_path: Path) ->
     assert (np.diff(volumes[:, 2]) >= 0.0).all()
 
 
+@pytest.mark.slow  # 2.2 s
 def test_an_uncompensated_run_keeps_the_network_uncompensated_too(tmp_path: Path) -> None:
     """The workflow turns compensation off after it sets the network: no kernel may leave
     a low word behind. The nodes are named by point, on a mesh with no id column."""

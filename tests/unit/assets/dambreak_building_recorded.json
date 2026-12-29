@@ -1,0 +1,481 @@
+{
+ "source": "validation run of 2026-12-28 (commit 8853aab, M1 Max, standard depth, one run per test and order): the row of each run, its value for every band of the packages' envelope and, for 6A, per measured series the number of 2 s windows outside the measured spread with the RMS and mean difference. Every run passed its gate on finite and non-negative depth; the smallest depth itself was not stored and is written as 0. The volume error was stored unsigned.",
+ "runs": {
+  "6A-fv1_heun": {
+   "row": {
+    "volume_balance_rel": 1.0234521961555853e-08,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "g5_arrival_s": 3.700014114379883,
+    "g5_peak_level_m": 0.07143648856435902,
+    "g6_level_error_max_m": 0.016617782819711713
+   },
+   "bands": [
+    [
+     "G2",
+     "peak_speed_ms",
+     2.1463515169401077
+    ],
+    [
+     "G2",
+     "speed_ms",
+     1.3080020766444285
+    ],
+    [
+     "G4",
+     "peak_speed_ms",
+     1.4400544011484357
+    ],
+    [
+     "G4",
+     "speed_ms",
+     1.2743482730661477
+    ]
+   ],
+   "lab_series": [
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 13,
+     "outside": 5,
+     "rms_ms": 0.14197933711690375,
+     "bias_ms": -0.08027371316476449
+    },
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 13,
+     "outside": 5,
+     "rms_ms": 0.13681163804341007,
+     "bias_ms": -0.07705617082679384
+    },
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 13,
+     "outside": 1,
+     "rms_ms": 0.06696305750792458,
+     "bias_ms": 0.0019062342653698007
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 12,
+     "outside": 10,
+     "rms_ms": 0.3272383532122221,
+     "bias_ms": 0.19502431408896348
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 12,
+     "outside": 10,
+     "rms_ms": 0.2902203234021527,
+     "bias_ms": 0.16372393776204705
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 12,
+     "outside": 8,
+     "rms_ms": 0.2565701689463176,
+     "bias_ms": -0.21521183776869982
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 10,
+     "outside": 8,
+     "rms_ms": 0.46353937723213645,
+     "bias_ms": -0.4289413997759787
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 10,
+     "outside": 1,
+     "rms_ms": 0.3721546571573757,
+     "bias_ms": -0.31795975278480537
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 10,
+     "outside": 1,
+     "rms_ms": 0.35103154020183047,
+     "bias_ms": -0.006436107966905314
+    },
+    {
+     "point": "G2 EA",
+     "quantity": "mean_speed_ms",
+     "windows": 11,
+     "outside": 10,
+     "rms_ms": 0.730437228090805,
+     "bias_ms": 0.1388155427946274
+    },
+    {
+     "point": "G4 EA",
+     "quantity": "mean_speed_ms",
+     "windows": 12,
+     "outside": 10,
+     "rms_ms": 0.3441396392325104,
+     "bias_ms": 0.19772632001320414
+    }
+   ]
+  },
+  "6A-muscl_heun": {
+   "row": {
+    "volume_balance_rel": 9.674926836800073e-09,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "g5_arrival_s": 3.6000137329101562,
+    "g5_peak_level_m": 0.08901311599765904,
+    "g6_level_error_max_m": 0.011885588111072126
+   },
+   "bands": [
+    [
+     "G2",
+     "peak_speed_ms",
+     2.2712713599381016
+    ],
+    [
+     "G2",
+     "speed_ms",
+     1.6330787881512203
+    ],
+    [
+     "G4",
+     "peak_speed_ms",
+     1.4342877018122349
+    ],
+    [
+     "G4",
+     "speed_ms",
+     1.1508583126952652
+    ]
+   ],
+   "lab_series": [
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 13,
+     "outside": 12,
+     "rms_ms": 0.289030240802417,
+     "bias_ms": 0.26456635497126924
+    },
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 13,
+     "outside": 13,
+     "rms_ms": 0.25370256696785654,
+     "bias_ms": 0.24070289626992147
+    },
+    {
+     "point": "G3 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 13,
+     "outside": 5,
+     "rms_ms": 0.22141395488064125,
+     "bias_ms": 0.10910627015008799
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 12,
+     "outside": 9,
+     "rms_ms": 0.2507266388024735,
+     "bias_ms": 0.12068546977738707
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 12,
+     "outside": 9,
+     "rms_ms": 0.2296952344290586,
+     "bias_ms": 0.10578387683328062
+    },
+    {
+     "point": "G4 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 12,
+     "outside": 8,
+     "rms_ms": 0.17619588828396066,
+     "bias_ms": -0.12649486639176277
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_speed_ms",
+     "windows": 10,
+     "outside": 6,
+     "rms_ms": 0.4665256741495533,
+     "bias_ms": -0.41058875992345234
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_u_ms",
+     "windows": 10,
+     "outside": 6,
+     "rms_ms": 0.5914966171118058,
+     "bias_ms": -0.5415575276045896
+    },
+    {
+     "point": "G5 IMPACT",
+     "quantity": "mean_v_ms",
+     "windows": 10,
+     "outside": 1,
+     "rms_ms": 0.34191280528587265,
+     "bias_ms": 0.009288983522750122
+    },
+    {
+     "point": "G2 EA",
+     "quantity": "mean_speed_ms",
+     "windows": 11,
+     "outside": 8,
+     "rms_ms": 0.7098832521221139,
+     "bias_ms": 0.4811704938632944
+    },
+    {
+     "point": "G4 EA",
+     "quantity": "mean_speed_ms",
+     "windows": 12,
+     "outside": 10,
+     "rms_ms": 0.2677299304782453,
+     "bias_ms": 0.12338747570162778
+    }
+   ]
+  },
+  "6B-fv1_heun": {
+   "row": {
+    "volume_balance_rel": 7.407125781880747e-11,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "g5_arrival_s": 18.0,
+    "g5_peak_level_m": 1.6914112507656682
+   },
+   "bands": [
+    [
+     "G2",
+     "arrival_s",
+     7.0
+    ],
+    [
+     "G2",
+     "peak_level_m",
+     2.784700387652265
+    ],
+    [
+     "G2",
+     "level_m",
+     1.2777310549572576
+    ],
+    [
+     "G2",
+     "peak_speed_ms",
+     4.86910016209774
+    ],
+    [
+     "G4",
+     "arrival_s",
+     12.0
+    ],
+    [
+     "G4",
+     "peak_level_m",
+     2.0136353909329046
+    ],
+    [
+     "G4",
+     "level_m",
+     1.274693006213056
+    ],
+    [
+     "G4",
+     "peak_speed_ms",
+     4.48234560250104
+    ],
+    [
+     "G5",
+     "arrival_s",
+     20.0
+    ],
+    [
+     "G5",
+     "peak_level_m",
+     1.9173872410610784
+    ],
+    [
+     "G5",
+     "level_m",
+     1.2736743628338445
+    ],
+    [
+     "G6",
+     "level_m",
+     7.163454765017377
+    ],
+    [
+     "G6",
+     "level_m",
+     5.6422903477505315
+    ],
+    [
+     "G6",
+     "level_m",
+     4.567186111147748
+    ],
+    [
+     "G6",
+     "level_m",
+     3.4203824936703313
+    ],
+    [
+     "G6",
+     "level_m",
+     2.744966977770673
+    ],
+    [
+     "G6",
+     "level_m",
+     1.9667915045574773
+    ],
+    [
+     "G6",
+     "level_m",
+     1.2953460156277288
+    ],
+    [
+     "XS1",
+     "xs_peak_speed_ms",
+     8.67060865601403
+    ],
+    [
+     "XS2",
+     "xs_peak_depth_m",
+     2.693664789199829
+    ],
+    [
+     "XS2",
+     "xs_peak_speed_ms",
+     4.515144363612504
+    ]
+   ]
+  },
+  "6B-muscl_heun": {
+   "row": {
+    "volume_balance_rel": 2.935416513560148e-10,
+    "min_depth_m": 0.0,
+    "finite": true,
+    "g5_arrival_s": 20.0,
+    "g5_peak_level_m": 1.8123363196209539
+   },
+   "bands": [
+    [
+     "G2",
+     "arrival_s",
+     8.0
+    ],
+    [
+     "G2",
+     "peak_level_m",
+     2.7699081837490667
+    ],
+    [
+     "G2",
+     "level_m",
+     1.2761681019619573
+    ],
+    [
+     "G2",
+     "peak_speed_ms",
+     4.690428528826383
+    ],
+    [
+     "G4",
+     "arrival_s",
+     13.0
+    ],
+    [
+     "G4",
+     "peak_level_m",
+     2.0434536873653997
+    ],
+    [
+     "G4",
+     "level_m",
+     1.273160451586591
+    ],
+    [
+     "G4",
+     "peak_speed_ms",
+     4.530824950691204
+    ],
+    [
+     "G5",
+     "arrival_s",
+     21.0
+    ],
+    [
+     "G5",
+     "peak_level_m",
+     1.8398064314678777
+    ],
+    [
+     "G5",
+     "level_m",
+     1.2719067274883855
+    ],
+    [
+     "G6",
+     "level_m",
+     7.139763110812055
+    ],
+    [
+     "G6",
+     "level_m",
+     5.675742858584272
+    ],
+    [
+     "G6",
+     "level_m",
+     4.504076713259565
+    ],
+    [
+     "G6",
+     "level_m",
+     3.3992197453335393
+    ],
+    [
+     "G6",
+     "level_m",
+     2.711652988131391
+    ],
+    [
+     "G6",
+     "level_m",
+     1.9427633225277532
+    ],
+    [
+     "G6",
+     "level_m",
+     1.283741587336408
+    ],
+    [
+     "XS1",
+     "xs_peak_speed_ms",
+     9.22354531709435
+    ],
+    [
+     "XS2",
+     "xs_peak_depth_m",
+     2.861605644226074
+    ],
+    [
+     "XS2",
+     "xs_peak_speed_ms",
+     5.2505758988288544
+    ]
+   ]
+  }
+ }
+}

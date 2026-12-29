@@ -7,10 +7,24 @@ about 0.01 at the top easing to 0.001. The inflow rises to 3 000 m³/s within te
 and falls to zero at minute 100 (9.45 million m³). Dry bed, closed boundaries, Manning's
 n 0.04, a 50 m grid over the 19 km² modelled area, run to 30 hours.
 
-The published archive holds inputs only. The gates use what the report states in words
-for the full shallow-water packages: a travel time of almost 3 hours to point 5 with the
-packages within about 30 minutes, and peak speeds of 1.5 to 2.2 m/s at point 4 and 1.2
-to 1.6 m/s at point 7.
+The published archive holds inputs only. The reference is the envelope of the full
+shallow-water packages read from the report's Figures 4.16 and 4.17
+(``Test5envelope.csv``): arrival, peak level, level at the end of each plot and peak
+speed at points 1, 3, 4, 5 and 7.
+
+Checks (``run_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every check passes or fails and a failed one fails the benchmark.
+
+- Every run, at each order: volume balance within 1e-6 of the inflow, depth finite and
+  not negative, bit-identical repeat runs when more than one was made, the injected
+  volume equal to the published table's, and the pond at point 5 at rest at 30 hours.
+- Every run, at each order: the 16 values of the packages' envelope, each inside its
+  band widened by the reading uncertainty. They cover what the report states in words
+  (almost 3 hours to point 5, peak speeds of 1.5 to 2.2 m/s at point 4 and 1.2 to
+  1.6 m/s at point 7) with narrower ranges, so those sentences are no separate checks.
+
+Shown as context, with the reason in the code: every run beside the LISFLOOD-FP 8.0
+gauge series of Shaw et al. (2021) (``Test5lisflood_fp8.csv``).
 
 The published inflow line lies 16 m inside the modelled area, not on its edge, so the
 discharge enters as volume sources on the cells along the line, as in Test 2.
@@ -23,6 +37,7 @@ Run::
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import sys
 import time
@@ -34,12 +49,25 @@ import numpy as np
 
 from inundation.bench.common import (
     add_flux_argument,
+    band_check,
+    band_comparison,
+    band_counts,
+    band_rows,
+    band_value,
+    check_limit,
+    check_range,
+    checks_summary,
     closer_to_range,
     closer_to_target,
     comparison_row,
     comparison_verdict,
+    context,
+    format_band_rows,
+    format_checks,
     hash_array,
+    health_checks,
     load_ascii_grid,
+    load_bands,
     nearest_cell_indices,
     parse_schemes,
     resample_snapshots_uniform,
@@ -50,9 +78,13 @@ from inundation.bench.common import (
 from inundation.workflow import PointSource, SimulationPhase, SWEWorkflow, WorkflowConfig
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from numpy.typing import NDArray
+
+    from inundation.bench.common import Band, CheckItem
+
+BENCHMARK = "valley_flooding"
 
 DEFAULT_DATASET_DIR = (
     Path(__file__).resolve().parents[2] / "benchmark_assets" / "Test5 dataset 2010"
@@ -61,6 +93,10 @@ DEM_FILENAME = "Test5DEM.asc"
 BC_FILENAME = "Test5BC.csv"
 GAUGES_FILENAME = "Test5output.csv"
 AREA_FILENAME = "Test5ActiveArea_region.shp"
+# The packages' envelope read from the report's figures, and numbers derived from the
+# LISFLOOD-FP 8.0 gauge series (CC-BY-4.0); see the header of each file.
+ENVELOPE_FILENAME = "Test5envelope.csv"
+LISFLOOD_FILENAME = "Test5lisflood_fp8.csv"
 # The inflow line, from Test5BC_backup.txt.
 INFLOW_LINE = ((232595.0, 830480.0), (232785.0, 830290.0))
 INFLOW_SOURCES = 5
@@ -76,20 +112,29 @@ INFLOW_VOLUME_M3 = 60.0 * (0.5 * 5.0 + 10.0 + 0.5 * 80.0) * 3000.0
 
 # The water has arrived at a point when it stands this deep there.
 ARRIVAL_DEPTH_M = 0.05
-# The report: almost 3 h to point 5, the packages within about 30 min of each other.
-POINT_5_ARRIVAL_H = (2.5, 3.5)
+# What the report states in words, for the table of first order against second order:
+# almost 3 h to point 5, and the ranges of peak speed of the full shallow-water packages.
+# The checks use the figures' bands at the same points, which are narrower.
 REPORT_POINT_5_ARRIVAL_H = 3.0
-# The report's ranges of peak speed for the full shallow-water packages.
 REPORT_PEAK_SPEED_MS = {4: (1.5, 2.2), 7: (1.2, 1.6)}
-# The report's ranges for the full shallow-water packages, widened by a tenth.
-PEAK_SPEED_MS = {4: (1.5 / 1.1, 2.2 * 1.1), 7: (1.2 / 1.1, 1.6 * 1.1)}
 # Closed boundaries and a dry start: all the inflow is still there at the end.
 GATE_VOLUME_REL = 1e-6
+# The schedule must inject the volume of the published table.
+INFLOW_VOLUME_RTOL = 1e-6
 # At 30 h the pond at the bottom of the valley, where point 5 lies, is at rest. Higher
 # up a few cells still drain from one hollow to the next; the largest speed among cells
-# deeper than REST_DEPTH is reported and not gated.
+# deeper than REST_DEPTH is stored and has no limit: nothing gives one.
 REST_DEPTH_M = 0.1
 GATE_POND_SPEED_MS = 0.01
+# Points 2 and 6 are in no figure of the report, so they have no band.
+LISFLOOD_REASON = (
+    "LISFLOOD-FP 8.0 is one research code, not a range: nothing in it says how far "
+    "another model may lie from it. The arrival is this harness's 0.05 m threshold "
+    "applied to its gauge series. The packages' envelope is the check at the points the "
+    "report plots; points 2 and 6 are in no figure of the report and have only this"
+)
+LISFLOOD_REFERENCE = "DG2 10 m"
+LISFLOOD_UNITS = {"arrival_s": "s", "peak_level_m": "m", "peak_speed_ms": "m/s"}
 GIF_FRAMES = 180
 GIF_VMAX_M = 6.0
 
@@ -277,64 +322,189 @@ def run_case(
     }
 
 
-def evaluate(run: dict[str, Any]) -> tuple[list[dict[str, Any]], list[str]]:
-    """One row per output point and one for the run, with the reasons for any failure."""
+def evaluate(run: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The run's numbers: one row per output point and one for the run. No verdicts."""
     times = run["times_s"]
-    reasons: list[str] = []
     rows: list[dict[str, Any]] = []
     for k in range(run["depth_m"].shape[1]):
-        point = k + 1
-        arrival = first_arrival_h(times, run["depth_m"][:, k])
-        peak_speed = float(run["speed_ms"][:, k].max())
-        own: list[str] = []
-        if point == 5 and not POINT_5_ARRIVAL_H[0] <= arrival <= POINT_5_ARRIVAL_H[1]:
-            own.append(f"point 5 arrival at {arrival:.2f} h")
-        if point in PEAK_SPEED_MS:
-            low, high = PEAK_SPEED_MS[point]
-            if not low <= peak_speed <= high:
-                own.append(f"point {point} peak speed {peak_speed:.2f} m/s")
-        reasons += own
         rows.append(
             {
-                "case": f"point {point}",
-                "arrival_h": arrival,
+                "case": f"point {k + 1}",
+                "arrival_h": first_arrival_h(times, run["depth_m"][:, k]),
                 "peak_level_m": float(run["level_m"][:, k].max()),
                 "peak_depth_m": float(run["depth_m"][:, k].max()),
-                "peak_speed_ms": peak_speed,
+                "peak_speed_ms": float(run["speed_ms"][:, k].max()),
                 "final_level_m": float(run["level_m"][-1, k]),
                 "final_depth_m": float(run["depth_m"][-1, k]),
-                "passed": not own,
             }
         )
-    volume_rel = abs(run["volume_final_m3"] - run["volume_injected_m3"]) / run["volume_injected_m3"]
-    own = []
-    if volume_rel >= GATE_VOLUME_REL:
-        own.append(f"volume_rel {volume_rel:.2e}")
-    if abs(run["volume_injected_m3"] - INFLOW_VOLUME_M3) > 1e-6 * INFLOW_VOLUME_M3:
-        own.append(
-            f"injected {run['volume_injected_m3']:.0f} m3, the table holds {INFLOW_VOLUME_M3:.0f}"
-        )
-    pond_speed = float(run["speed_ms"][-1, 4])
-    if pond_speed >= GATE_POND_SPEED_MS:
-        own.append(f"pond speed at point 5 {pond_speed:.3f} m/s")
-    if not run["finite"] or run["h_min_m"] < 0.0:
-        own.append("depth not finite or negative")
-    reasons += own
+    injected = float(run["volume_injected_m3"])
     rows.append(
         {
             "case": "run",
             "cells": run["cells"],
             "area_km2": run["area_km2"],
-            "volume_injected_m3": run["volume_injected_m3"],
+            "volume_injected_m3": injected,
             "volume_final_m3": run["volume_final_m3"],
-            "volume_rel": volume_rel,
+            "volume_balance_rel": (float(run["volume_final_m3"]) - injected) / injected,
             "clamp_m3": run["clamp_m3"],
-            "pond_speed_ms": pond_speed,
+            "pond_speed_ms": float(run["speed_ms"][-1, 4]),
             "largest_speed_at_end_ms": run["rest_speed_ms"],
-            "passed": not own,
+            "min_depth_m": run["h_min_m"],
+            "finite": run["finite"],
         }
     )
-    return rows, reasons
+    return rows
+
+
+def envelope_values(run: Mapping[str, Any], bands: Sequence[Band]) -> list[float]:
+    """The run's value for each band of the packages' envelope, in the bands' order."""
+    values: list[float] = []
+    for band in bands:
+        k = int(band.point.removeprefix("P")) - 1
+        values.append(
+            band_value(
+                band,
+                run["times_s"],
+                level=run["level_m"][:, k],
+                speed=run["speed_ms"][:, k],
+                depth=run["depth_m"][:, k],
+            )
+        )
+    return values
+
+
+def run_checks(
+    scheme: str,
+    run_row: Mapping[str, Any],
+    bands: Sequence[Band],
+    values: Sequence[float],
+    beside_lisflood: Sequence[Mapping[str, Any]],
+    *,
+    repeats: int,
+    repeats_identical: bool | None,
+) -> list[CheckItem]:
+    """Every check and context comparison of one run. No solver.
+
+    ``run_row`` is the "run" row of ``evaluate``, ``values`` the run's value for each
+    band (``envelope_values``), ``beside_lisflood`` the rows of ``lisflood_rows``.
+    """
+    items = health_checks(
+        scheme,
+        finite=bool(run_row["finite"]),
+        min_depth_m=float(run_row["min_depth_m"]),
+        repeats=repeats,
+        repeats_identical=repeats_identical,
+        volume_error=float(run_row["volume_balance_rel"]),
+        volume_limit=GATE_VOLUME_REL,
+        volume_basis="1e-6 of the inflow, the limit of effort 39: the boundaries are closed "
+        "and the bed starts dry, so all the inflow is still there at the end",
+    )
+    tolerance = INFLOW_VOLUME_RTOL * INFLOW_VOLUME_M3
+    items.append(
+        check_range(
+            f"{scheme}/inflow_volume_m3",
+            "volume the run injected",
+            float(run_row["volume_injected_m3"]),
+            INFLOW_VOLUME_M3 - tolerance,
+            INFLOW_VOLUME_M3 + tolerance,
+            basis="the volume under the published inflow table (Test5BC.csv), to 1e-6: "
+            "the 60 s phases at mid-phase values integrate the table exactly",
+            run=scheme,
+            unit="m³",
+            reference=INFLOW_VOLUME_M3,
+            reference_name="Test5BC.csv",
+            kind="health",
+        )
+    )
+    items.append(
+        check_limit(
+            f"{scheme}/P5/pond_speed_at_end_ms",
+            "speed at point 5 at the end of the run",
+            float(run_row["pond_speed_ms"]),
+            GATE_POND_SPEED_MS,
+            basis="the pond at the bottom of the valley is at rest at 30 h; 0.01 m/s is the "
+            "limit of effort 39",
+            run=scheme,
+            unit="m/s",
+            kind="health",
+        )
+    )
+    for band, value in zip(bands, values, strict=True):
+        items.append(
+            band_check(
+                band,
+                value,
+                run=scheme,
+                basis=f"{band.figure} ({band.page}): the spread of the full shallow-water "
+                f"packages, read by eye and widened by the reading uncertainty of "
+                f"{band.uncertainty:g}; fixed on 2026-12-22 before the first run with it",
+            )
+        )
+    for row in beside_lisflood:
+        reference = row.get(LISFLOOD_REFERENCE)
+        items.append(
+            context(
+                f"{scheme}/{row['point']}/lisflood_fp8/{row['quantity']}",
+                f"{row['point']} {row['quantity']} beside LISFLOOD-FP 8.0",
+                float(row["value"]),
+                reason=LISFLOOD_REASON,
+                run=scheme,
+                unit=LISFLOOD_UNITS[str(row["quantity"])],
+                reference=None if reference is None else float(reference),
+                reference_name=f"LISFLOOD-FP 8.0 {LISFLOOD_REFERENCE}",
+            )
+        )
+    return items
+
+
+def load_lisflood(path: Path) -> list[dict[str, Any]]:
+    """The LISFLOOD-FP 8.0 numbers, one dict per solver, grid and point."""
+    lines = [line for line in path.read_text().splitlines() if not line.startswith("#")]
+    rows: list[dict[str, Any]] = []
+    for row in csv.DictReader(lines):
+        rows.append(
+            {
+                "run": f"{row['solver']} {row['resolution_m']} m",
+                "point": row["point"],
+                **{
+                    key: float(row[key]) if row[key] else float("nan")
+                    for key in ("arrival_s", "peak_level_m", "level_m", "peak_speed_ms")
+                },
+            }
+        )
+    return rows
+
+
+def lisflood_rows(run: dict[str, Any], lisflood: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The run's arrival, peak level and peak speed at each point beside LISFLOOD-FP 8.0's.
+
+    Arrival is the first output time the depth reaches ARRIVAL_DEPTH_M, as for LISFLOOD-FP.
+    Numbers only; ``run_checks`` shows them as context.
+    """
+    times = run["times_s"]
+    rows: list[dict[str, Any]] = []
+    for k in range(run["depth_m"].shape[1]):
+        point = f"P{k + 1}"
+        ours = {
+            "arrival_s": first_arrival_h(times, run["depth_m"][:, k]) * 3600.0,
+            "peak_level_m": float(run["level_m"][:, k].max()),
+            "peak_speed_ms": float(run["speed_ms"][:, k].max()),
+        }
+        theirs = [ref for ref in lisflood if ref["point"] == point]
+        for quantity, value in ours.items():
+            row: dict[str, Any] = {
+                "run": run["scheme"],
+                "point": point,
+                "quantity": quantity,
+                "value": value,
+            }
+            for ref in theirs:
+                row[ref["run"]] = ref[quantity]
+            reference = next((ref for ref in theirs if ref["run"] == LISFLOOD_REFERENCE), None)
+            row["minus_dg2_10m"] = None if reference is None else value - reference[quantity]
+            rows.append(row)
+    return rows
 
 
 def compare_orders(
@@ -430,8 +600,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     case = build_case(args.dataset_dir, args.dx)
     correctness: list[dict[str, Any]] = []
     performance: list[dict[str, Any]] = []
-    reasons: list[str] = []
+    items: list[CheckItem] = []
     shown: list[dict[str, Any]] = []
+    bands = load_bands(args.dataset_dir / ENVELOPE_FILENAME)
+    lisflood_path = args.dataset_dir / LISFLOOD_FILENAME
+    lisflood = load_lisflood(lisflood_path) if lisflood_path.exists() else []
+    beside_lisflood: list[dict[str, Any]] = []
     for scheme in schemes:
         runs = [
             run_case(
@@ -446,22 +620,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             for _ in range(max(0, args.warmup) + max(1, args.repeats))
         ][max(0, args.warmup) :]
         first = runs[0]
-        rows, own = evaluate(first)
-        identical = len({run["hash"] for run in runs}) == 1
-        if len(runs) > 1 and not identical:
-            own.append("repeat runs differ")
-        rows.append(
-            {
-                "case": "repeat runs",
-                "runs": len(runs),
-                "bit_identical": identical,
-                "passed": identical,
-            }
+        rows = evaluate(first)
+        beside = lisflood_rows(first, lisflood)
+        beside_lisflood += beside
+        identical = len({run["hash"] for run in runs}) == 1 if len(runs) > 1 else None
+        items += run_checks(
+            scheme,
+            rows[-1],
+            bands,
+            envelope_values(first, bands),
+            beside,
+            repeats=len(runs),
+            repeats_identical=identical,
         )
         for row in rows:
             row["case"] = f"{scheme}: {row['case']}"
         correctness += rows
-        reasons += [f"{scheme}: {reason}" for reason in own]
         performance.append(
             {
                 "case": scheme,
@@ -491,22 +665,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         first["workflow"] = None
         shown.append(first)
     _save_series(shown, args.output_dir)
+    second = second_order(schemes)
+    envelope = band_rows(items)
+    envelope_orders = band_comparison(
+        [row for row in envelope if row["run"] == "fv1_heun"],
+        [row for row in envelope if row["run"] == second],
+        "envelope: ",
+    )
+    checks = checks_summary(BENCHMARK, items)
     summary = {
-        "gates": {
-            "GATE_VOLUME_REL": GATE_VOLUME_REL,
-            "POINT_5_ARRIVAL_H": list(POINT_5_ARRIVAL_H),
-            "PEAK_SPEED_POINT_4_MS": list(PEAK_SPEED_MS[4]),
-            "PEAK_SPEED_POINT_7_MS": list(PEAK_SPEED_MS[7]),
-            "GATE_POND_SPEED_MS": GATE_POND_SPEED_MS,
-        },
         "correctness": correctness,
         "performance": performance,
-        "comparison": compare_orders(correctness, second_order(schemes)),
-        "fail_reasons": reasons,
-        "passed": not reasons,
+        "comparison": [
+            *compare_orders(correctness, second),
+            *([*envelope_orders, comparison_verdict(envelope_orders)] if envelope_orders else []),
+        ],
+        "lisflood_fp8": beside_lisflood,
+        "checks": checks,
+        "passed": checks["passed"],
     }
     (args.output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(json.dumps(summary, indent=2))
+    print(json.dumps({k: summary[k] for k in ("correctness", "performance")}, indent=2))
+    for run in schemes:
+        rows = [row for row in envelope if row["run"] == run]
+        print(f"envelope of the packages, {run}: {band_counts(rows)}")
+        print("\n".join(format_band_rows(rows)))
+    print("\n".join(format_checks(checks)))
     return 0 if summary["passed"] else 1
 
 

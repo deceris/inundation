@@ -10,10 +10,13 @@ shock cannot.
 
 No closed form exists. The reference is a fine-grid 1D axisymmetric
 finite-volume solve (``bench/common.solve_radial_dambreak``); the coarse 2D
-solver's depth is radially binned onto the same radii and gated against it.
-Gates are explicit: depth L1/L2 against
-the radial reference, bore-front radius error, front-radius isotropy across
-angular sectors, volume drift, positivity, and run-to-run reproducibility.
+solver's depth is radially binned onto the same radii and compared with it.
+
+Checks (``case_checks``; the rule is docs/implementation/72-checks-and-explanations/plan.md).
+Every run: finite, no negative depth, volume conserved, repeat runs within the
+reproducibility tolerance when more than one was made. Against the radial reference: the
+L1 depth error and the bore-front radius. Against the symmetry of the problem: the spread
+of the front radius over 12 angular sectors. Context, with its reason: the L2 norm.
 
 Backends are configurable via ``--backends``; the retained Vulkan family runs
 on macOS/MoltenVK. ``--gif`` renders an *untimed* extra run into a radial
@@ -28,21 +31,30 @@ import json
 import statistics
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 
 from inundation.bench.common import (
+    CheckItem,
+    NotChecked,
     add_flux_argument,
     add_scheme_argument,
     build_channel_mesh,
+    check_limit,
+    check_range,
     check_state_health,
+    checks_summary,
+    context,
+    format_checks,
+    health_checks,
     l1_relative_error,
     save_depth_gif,
     solve_radial_dambreak,
     volume_drift_rel,
+    wet_front_x,
     write_mesh_parquet,
 )
 from inundation.tuning import GRAVITY_G
@@ -83,7 +95,7 @@ REF_N_CELLS = 2000
 FRONT_THRESHOLD_FACTOR = 1.2
 N_SECTORS = 12
 
-# ── Correctness gates (validation-plan.md §1: documented, not implicit) ─────
+# ── Limits of the checks (validation-plan.md §1: documented, not implicit) ──
 # Whole-domain relative L1 depth error vs the radial reference. A first-order
 # FV scheme resolving a *circular* bore on a Cartesian grid carries the 1D
 # dry/shock error plus grid-imprint (staircasing) of the front; the circular
@@ -97,8 +109,11 @@ GATE_FRONT_REL = 0.05
 # Front-radius isotropy: relative spread of the bore-front radius across
 # N_SECTORS angular sectors. On a Cartesian grid the circular front is
 # slightly faster along the axes than the diagonals (4-fold grid imprint);
-# this gate is the core 2D directional-correctness check. Calibrated with
-# headroom over the measured axis/diagonal spread.
+# this is the core 2D directional-correctness check. The limit is the one of
+# effort 14's plan. Until effort 72 each sector's front was the centre of its
+# last wet bin of 2 dx (0.4 m on a front at 8.6 m), so the spread moved in
+# steps of 4.7 %, read exactly 0 and could not see one sector a whole bin off;
+# sector_front_radii now interpolates the threshold crossing between bins of dx.
 GATE_ISOTROPY = 0.08
 # Zero-source runs must conserve volume to float32 accumulation error.
 GATE_VOLUME_DRIFT_REL = 1e-5
@@ -108,6 +123,12 @@ GATE_VOLUME_DRIFT_REL = 1e-5
 # hashes are unachievable; a healthy run reproduces to ~1e-6 relative.
 GATE_DETERMINISM_REL = 1e-5
 
+L2_REASON = (
+    "a second norm of the profile the L1 check judges against the same radial reference; "
+    "no document gives a limit for it"
+)
+
+BENCHMARK = "radial_dambreak"
 DEFAULT_OUTPUT_ROOT = ".tmp/radial-dambreak-bench"
 # gpu_resident_batch is the default Vulkan backend. The host-CFL-readback
 # fixed_dt_batch_barrier does not develop the wave under MoltenVK, so it is
@@ -168,10 +189,11 @@ class Reference:
 
 @dataclass(frozen=True)
 class CaseMetrics:
-    """Correctness metrics + gate outcomes for one (case, backend) run."""
+    """The numbers of one (case, backend) run; ``case_checks`` judges them."""
 
     case: str
     backend: str
+    scheme: str
     l1_rel: float
     l2_rel: float
     front_rel_err: float
@@ -179,8 +201,6 @@ class CaseMetrics:
     volume_drift_rel: float
     min_depth_m: float
     h_final_finite: bool
-    passed: bool
-    fail_reasons: list[str] = field(default_factory=list[str])
 
 
 @dataclass(frozen=True)
@@ -196,6 +216,8 @@ class PerfMetrics:
     cell_steps_per_s: float
     deterministic: bool | None  # None when repeats < 2
     determinism_detail: str
+    # Largest difference between repeat runs over the peak depth; None with one run.
+    repeat_max_rel_diff: float | None = None
 
 
 def _build_spec(args: argparse.Namespace) -> RadialSpec:
@@ -337,36 +359,47 @@ def _front_radius(
     return float(r_centers[wet].max()) if bool(wet.any()) else fallback
 
 
-def _sector_front_radii(
-    workflow: SWEWorkflow, h: NDArray[np.float32], spec: RadialSpec
+def sector_front_radii(
+    cx: NDArray[np.float64],
+    cy: NDArray[np.float64],
+    h: NDArray[np.floating[Any]],
+    spec: RadialSpec,
 ) -> NDArray[np.float64]:
-    """Bore-front radius per angular sector (for the isotropy check)."""
-    if workflow.geom is None:
-        raise RuntimeError("workflow must be prepared")
-    cx = workflow.geom.world_centroid[:, 0] - spec.center_m
-    cy = workflow.geom.world_centroid[:, 1] - spec.center_m
+    """Bore-front radius per angular sector (for the isotropy check).
+
+    ``cx`` and ``cy`` are the cell centres relative to the dam's centre. In each sector
+    the depth is averaged over radial bins one cell wide, and the front is where that
+    profile falls through the front threshold beyond its last deeper bin, interpolated
+    linearly between the two bin centres. A sector without a bin above the threshold
+    has its front at the dam radius.
+    """
     r = np.sqrt(cx * cx + cy * cy)
-    theta = np.arctan2(cy, cx)  # [-pi, pi)
+    theta = np.arctan2(cy, cx)  # [-pi, pi]
     sector = ((theta + np.pi) / (2.0 * np.pi) * N_SECTORS).astype(np.int64) % N_SECTORS
 
-    dr_bin = 2.0 * spec.dx_m
+    dr_bin = spec.dx_m
     nb = max(1, round(spec.r_max_compare_m / dr_bin))
     r_centers = (np.arange(nb, dtype=np.float64) + 0.5) * dr_bin
-    hd = h.astype(np.float64)
+    hd = np.asarray(h, dtype=np.float64)
     inside = r < spec.r_max_compare_m
 
     fronts = np.empty(N_SECTORS, dtype=np.float64)
     for s in range(N_SECTORS):
         sel = inside & (sector == s)
-        idx = (r[sel] / dr_bin).astype(np.int64)
-        idx = np.clip(idx, 0, nb - 1)
+        idx = np.clip((r[sel] / dr_bin).astype(np.int64), 0, nb - 1)
         sums = np.bincount(idx, weights=hd[sel], minlength=nb)
         counts = np.bincount(idx, minlength=nb)
-        mean = sums / np.maximum(counts, 1)
-        fronts[s] = _front_radius(
-            r_centers, mean, counts.astype(np.float64), spec.front_threshold_m, spec.r_dam_m
-        )
+        filled = counts > 0
+        mean = sums[filled] / counts[filled]
+        front = wet_front_x(r_centers[filled], mean, spec.front_threshold_m)
+        fronts[s] = front if np.isfinite(front) else spec.r_dam_m
     return fronts
+
+
+def isotropy_spread(fronts: NDArray[np.float64]) -> float:
+    """Largest minus smallest sector front radius, over their mean."""
+    mean_front = float(fronts.mean())
+    return float(fronts.max() - fronts.min()) / mean_front if mean_front > 0 else 0.0
 
 
 def _build_reference(spec: RadialSpec) -> Reference:
@@ -399,7 +432,7 @@ def _evaluate_case(
         raise RuntimeError("workflow must be prepared")
 
     h_final = np.asarray(result.h_final, dtype=np.float32)
-    finite, min_depth, fail_reasons = check_state_health(h_final)
+    finite, min_depth, _ = check_state_health(h_final)
 
     r_centers, h_num, counts = _radial_profile(workflow, h_final, spec)
     valid = counts > 0
@@ -413,10 +446,9 @@ def _evaluate_case(
     front_num = _front_radius(r_centers, h_num, counts, spec.front_threshold_m, spec.r_dam_m)
     front_rel_err = abs(front_num - reference.front_r) / reference.front_r
 
-    sector_fronts = _sector_front_radii(workflow, h_final, spec)
-    mean_front = float(sector_fronts.mean())
-    isotropy_spread = (
-        float(sector_fronts.max() - sector_fronts.min()) / mean_front if mean_front > 0 else 0.0
+    centroid = workflow.geom.world_centroid.astype(np.float64)
+    sector_fronts = sector_front_radii(
+        centroid[:, 0] - spec.center_m, centroid[:, 1] - spec.center_m, h_final, spec
     )
 
     area = workflow.geom.area.astype(np.float64)
@@ -425,28 +457,116 @@ def _evaluate_case(
     volume_initial = float((h0_solver * area).sum())
     drift_rel = volume_drift_rel(result.volume_final_m3, volume_initial)
 
-    if l1_rel > GATE_L1_REL:
-        fail_reasons.append(f"l1_rel:{l1_rel:.4f}>{GATE_L1_REL}")
-    if front_rel_err > GATE_FRONT_REL:
-        fail_reasons.append(f"front_rel_err:{front_rel_err:.4f}>{GATE_FRONT_REL}")
-    if isotropy_spread > GATE_ISOTROPY:
-        fail_reasons.append(f"isotropy_spread:{isotropy_spread:.4f}>{GATE_ISOTROPY}")
-    if drift_rel > GATE_VOLUME_DRIFT_REL:
-        fail_reasons.append(f"volume_drift_rel:{drift_rel:.3e}>{GATE_VOLUME_DRIFT_REL}")
-
     return CaseMetrics(
         case=spec.name,
         backend=backend,
+        scheme=workflow.config.scheme,
         l1_rel=l1_rel,
         l2_rel=l2_rel,
         front_rel_err=front_rel_err,
-        isotropy_spread=isotropy_spread,
+        isotropy_spread=isotropy_spread(sector_fronts),
         volume_drift_rel=drift_rel,
         min_depth_m=min_depth,
         h_final_finite=finite,
-        passed=not fail_reasons,
-        fail_reasons=fail_reasons,
     )
+
+
+def run_label(metrics: CaseMetrics) -> str:
+    """The run a check belongs to: case and scheme, plus the backend when not the default."""
+    label = f"{metrics.case}-{metrics.scheme}"
+    return label if metrics.backend == DEFAULT_BACKENDS[0] else f"{label}-{metrics.backend}"
+
+
+def case_checks(
+    metrics: CaseMetrics, *, repeats: int = 1, repeat_max_rel_diff: float | None = None
+) -> list[CheckItem]:
+    """Every check and context comparison of one run, from its numbers. No solver."""
+    run = run_label(metrics)
+    items: list[CheckItem] = [
+        # The repeats row is replaced below: this harness compares repeats within a
+        # tolerance, not bit for bit.
+        item
+        for item in health_checks(
+            run,
+            finite=metrics.h_final_finite,
+            min_depth_m=metrics.min_depth_m,
+            repeats=1,
+            repeats_identical=None,
+            volume_error=metrics.volume_drift_rel,
+            volume_limit=GATE_VOLUME_DRIFT_REL,
+            volume_basis="1e-5 of the initial volume: the domain is closed and has no "
+            "source, so the volume changes by float32 accumulation error only",
+        )
+        if not item.id.endswith("/health/repeats")
+    ]
+    repeats_id = f"{run}/health/repeats"
+    if repeats < 2 or repeat_max_rel_diff is None:
+        items.append(
+            NotChecked(
+                repeats_id,
+                "repeat runs reproduce",
+                f"{repeats} run was made; comparing repeats needs two or more",
+                run,
+            )
+        )
+    else:
+        items.append(
+            check_limit(
+                repeats_id,
+                f"largest depth difference between {repeats} repeat runs, over the peak depth",
+                repeat_max_rel_diff,
+                GATE_DETERMINISM_REL,
+                basis="1e-5 of the peak depth: the default backend is bit-identical, the "
+                "fallback paths scatter with atomicAdd in no fixed order and reproduce to "
+                "about 1e-6; 1e-5 flags a real divergence",
+                run=run,
+                kind="health",
+            )
+        )
+    reference = "the repository's 1D radial solve on 2000 cells"
+    items += [
+        check_limit(
+            f"{run}/l1_rel",
+            "L1 depth error of the radially averaged profile, relative",
+            metrics.l1_rel,
+            GATE_L1_REL,
+            basis="10 %, the limit of effort 14's plan, against " + reference + ": a "
+            "first-order scheme on a circular bore lands at 3 to 8 % (Toro, "
+            "Shock-Capturing Methods for Free-Surface Shallow Flows, circular dam break)",
+            run=run,
+        ),
+        context(
+            f"{run}/l2_rel",
+            "L2 depth error of the radially averaged profile, relative",
+            metrics.l2_rel,
+            reason=L2_REASON,
+            run=run,
+        ),
+        check_limit(
+            f"{run}/front_rel_err",
+            "bore-front radius, distance from the reference front over its radius",
+            metrics.front_rel_err,
+            GATE_FRONT_REL,
+            basis="5 % of the reference front radius, the limit of effort 14's plan, "
+            "against " + reference,
+            run=run,
+        ),
+        check_range(
+            f"{run}/isotropy_spread",
+            f"front radius over {N_SECTORS} angular sectors, largest minus smallest over the mean",
+            metrics.isotropy_spread,
+            None,
+            GATE_ISOTROPY,
+            basis="8 %, the limit of effort 14's plan; the problem is radially symmetric, "
+            "so the exact spread is 0. The limit was fixed for the binned reading, which "
+            "moved in steps of 4.7 %; no reference gives a tighter one for the "
+            "interpolated reading",
+            run=run,
+            reference=0.0,
+            reference_name="radial symmetry",
+        ),
+    ]
+    return items
 
 
 def _safe_gif_frames(frames: int) -> int:
@@ -579,6 +699,7 @@ def _run_group(
 
     deterministic: bool | None = None
     determinism_detail = "skipped (repeats=1)"
+    max_rel_diff: float | None = None
     if len(final_states) >= 2:
         scale = max(float(np.abs(final_states[0]).max()), 1e-12)
         max_rel_diff = max(
@@ -603,6 +724,7 @@ def _run_group(
         cell_steps_per_s=(steps_total * n_cells) / median_wall_s if median_wall_s > 0 else 0.0,
         deterministic=deterministic,
         determinism_detail=determinism_detail,
+        repeat_max_rel_diff=max_rel_diff,
     )
 
     if (args.gif or args.gif_2d) and backend == args.gif_backend:
@@ -649,21 +771,19 @@ def _run_group(
 def _print_report(all_metrics: list[CaseMetrics], all_perf: list[PerfMetrics]) -> None:
     print()
     print(
-        f"gates: l1_rel<={GATE_L1_REL} front_rel<={GATE_FRONT_REL} "
+        f"limits: l1_rel<={GATE_L1_REL} front_rel<={GATE_FRONT_REL} "
         f"isotropy<={GATE_ISOTROPY} volume_drift<={GATE_VOLUME_DRIFT_REL:.0e} min_depth>=0 finite"
     )
     print(
         f"{'case':10} {'backend':24} {'l1_rel':>8} {'l2_rel':>8} {'front_rel':>10} "
-        f"{'isotropy':>9} {'vol_drift':>10} {'min_h':>10} {'pass':>5}"
+        f"{'isotropy':>9} {'vol_drift':>10} {'min_h':>10}"
     )
     for m in all_metrics:
         print(
             f"{m.case:10} {m.backend:24} {m.l1_rel:8.4f} {m.l2_rel:8.4f} "
             f"{m.front_rel_err:10.4f} {m.isotropy_spread:9.4f} "
-            f"{m.volume_drift_rel:10.3e} {m.min_depth_m:10.3e} {m.passed!s:>5}"
+            f"{m.volume_drift_rel:10.3e} {m.min_depth_m:10.3e}"
         )
-        for reason in m.fail_reasons:
-            print(f"  !! {reason}")
     print()
     print(
         f"{'case':10} {'backend':24} {'wall_s':>8} {'steps':>8} {'steps/s':>10} "
@@ -741,14 +861,20 @@ def main() -> int:
 
     all_metrics: list[CaseMetrics] = []
     all_perf: list[PerfMetrics] = []
+    items: list[CheckItem] = []
     for backend in backends:
         metrics, perf = _run_group(spec, mesh_path, backend, reference, args)
         all_metrics.append(metrics)
         all_perf.append(perf)
+        items += case_checks(
+            metrics, repeats=perf.repeats, repeat_max_rel_diff=perf.repeat_max_rel_diff
+        )
 
     _print_report(all_metrics, all_perf)
 
+    checks = checks_summary(BENCHMARK, items)
     summary = {
+        "passed": checks["passed"],
         "gates": {
             "l1_rel": GATE_L1_REL,
             "front_rel": GATE_FRONT_REL,
@@ -759,18 +885,15 @@ def main() -> int:
         "reference_front_r_m": reference.front_r,
         "correctness": [asdict(m) for m in all_metrics],
         "performance": [asdict(p) for p in all_perf],
+        "checks": checks,
     }
     summary_path = output_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"\n[summary] {summary_path}")
 
-    correctness_ok = all(m.passed for m in all_metrics)
-    determinism_ok = all(p.deterministic is not False for p in all_perf)
-    if correctness_ok and determinism_ok:
-        print("RESULT: PASS")
-        return 0
-    print("RESULT: FAIL")
-    return 1
+    print("\n".join(format_checks(checks)))
+    print("RESULT: PASS" if checks["passed"] else "RESULT: FAIL")
+    return 0 if checks["passed"] else 1
 
 
 if __name__ == "__main__":

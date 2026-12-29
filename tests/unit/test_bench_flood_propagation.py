@@ -1,9 +1,8 @@
 """Tests for the flood-propagation benchmark (EA Test 4, 2010 dataset).
 
 Pure-NumPy validation of the published-dataset loaders, the phase schedule,
-and the axisymmetric reference the harness gates against — no GPU, no solver
-run. The solver-facing gates live in bench/flood_propagation.py (manual,
-GPU-required).
+the axisymmetric reference the harness checks against, and the check list built
+from recorded values. No GPU, no solver run.
 """
 
 # pyright: reportPrivateUsage=false, reportUnknownMemberType=false, reportUnknownArgumentType=false
@@ -13,22 +12,34 @@ GPU-required).
 
 from __future__ import annotations
 
+from dataclasses import replace
+from typing import Any
+
 import numpy as np
 import pytest
 
-from inundation.bench.common import RadialInflowSolution, solve_radial_inflow
+from inundation.bench.common import (
+    Check,
+    NotChecked,
+    RadialInflowSolution,
+    checks_summary,
+    solve_radial_inflow,
+)
 from inundation.bench.flood_propagation import (
+    BENCHMARK,
     DEFAULT_DATASET_DIR,
     DOMAIN_X_M,
     DOMAIN_Y_M,
     INFLOW_LINE_Y_M,
     RADIAL_VALID_UNTIL_S,
+    CaseMetrics,
     PropagationSpec,
     _gauge_radii,
     _hydrograph_phases,
     _injected_volume,
     _load_gauges,
     _load_hydrograph,
+    case_checks,
 )
 from inundation.workflow import PointSource
 
@@ -228,3 +239,112 @@ class TestRadialWindow:
         # All three nearest walls are 1000 m from the source; the documented
         # window must be shorter than the time the front needs to get there.
         assert RADIAL_VALID_UNTIL_S < 5.0 * 3600.0
+
+
+# ── The check list, from the run of 2026-12-28 (first order, 5 m cells) ──
+RECORDED = CaseMetrics(
+    case="propagation",
+    backend="gpu_resident_batch",
+    volume_final_m3=285000.0,
+    volume_injected_m3=285000.0,
+    volume_drift_rel=2.29e-08,
+    min_depth_m=0.1282,
+    h_final_finite=True,
+    gauge_radii_m=[50.0, 100.0, 200.0, 300.0, 400.0, 424.264],
+    arrival_s=[600.0, 960.0, 1680.0, 2580.0, 3480.0, 3660.0],
+    arrival_ref_s=[591.9, 960.1, 1784.9, 2681.8, 3628.7, 3864.3],
+    max_arrival_err_rel=0.05876,
+    probe_depth_m=[0.3149, 0.2637, 0.2118, 0.1780, 0.1496, 0.1434],
+    probe_depth_ref_m=[0.3208, 0.2691, 0.2166, 0.1828, 0.1543, 0.1476],
+    depth_l1_rel=0.02472,
+    probe_speed_ms=[0.3986, 0.2316, 0.1417, 0.1099, 0.0935, 0.0906],
+    probe_speed_ref_ms=[0.3897, 0.2329, 0.1441, 0.1118, 0.0954, 0.0926],
+    speed_l1_rel=0.01398,
+    isotropy_excess_m=-0.001168,
+    probe_volume_drift_m3=0.001971,
+    probe_clamp_mass_m3=0.0,
+    # 20 m3/s from minute 55 on: the published hydrograph up to the 2 h probe.
+    probe_volume_injected_m3=111000.0,
+)
+
+
+def _block(**changes: Any) -> dict[str, Any]:
+    return checks_summary(BENCHMARK, case_checks(replace(RECORDED, **changes)))
+
+
+def _failed(block: dict[str, Any]) -> list[str]:
+    return [row["id"] for row in block["checks"] if not row["passed"]]
+
+
+def test_the_recorded_run_passes_every_check() -> None:
+    block = _block()
+    # Health: finite, depth, the volume of both runs, the clamp. Reference: every
+    # point wetted, arrival, depth, speed, the diagonal point.
+    assert block["counts"]["checks"] == 5 + 5
+    assert block["passed"] is True
+    assert block["counts"]["context"] == 0
+    assert block["counts"]["not_checked"] == 1
+    by_id = {row["id"]: row for row in block["checks"]}
+    assert by_id["propagation/health/volume_balance"]["high"] == 1e-6
+    assert by_id["propagation/max_arrival_err_rel"]["high"] == 0.10
+    assert by_id["propagation/depth_l1_rel"]["high"] == 0.05
+    assert by_id["propagation/speed_l1_rel"]["high"] == 0.05
+    assert by_id["propagation/isotropy_excess_m"]["high"] == 0.02
+
+
+@pytest.mark.parametrize(
+    ("change", "failed"),
+    [
+        # 1e-3 passed until effort 72; the drift before the compensated update no longer does.
+        ({"volume_drift_rel": 2.6e-4}, "health/volume_balance"),
+        ({"volume_drift_rel": -2e-6}, "health/volume_balance"),
+        ({"probe_volume_drift_m3": 0.5}, "health/probe_volume_balance"),
+        ({"probe_clamp_mass_m3": 1e-6}, "health/probe_clamp_m3"),
+        ({"h_final_finite": False}, "health/finite"),
+        ({"min_depth_m": -1e-3}, "health/min_depth_m"),
+        ({"max_arrival_err_rel": 0.107}, "max_arrival_err_rel"),
+        ({"depth_l1_rel": 0.0559}, "depth_l1_rel"),
+        ({"speed_l1_rel": 0.0849}, "speed_l1_rel"),
+        ({"isotropy_excess_m": 0.03}, "isotropy_excess_m"),
+    ],
+)
+def test_each_limit_fails_the_benchmark(change: dict[str, Any], failed: str) -> None:
+    block = _block(**change)
+    assert _failed(block) == [f"propagation/{failed}"]
+    assert block["passed"] is False
+    assert block["counts"]["unexplained"] == 1
+
+
+def test_a_point_the_front_never_reaches_fails_twice() -> None:
+    arrival = [*RECORDED.arrival_s[:5], float("nan")]
+    block = _block(arrival_s=arrival, max_arrival_err_rel=float("nan"))
+    assert _failed(block) == ["propagation/gauges_wetted", "propagation/max_arrival_err_rel"]
+
+
+def test_repeats_are_compared_within_the_plan_tolerance() -> None:
+    one = case_checks(RECORDED)
+    (single,) = [i for i in one if i.id == "propagation/health/repeats"]
+    assert isinstance(single, NotChecked)
+    two = case_checks(RECORDED, repeats=2, repeat_max_rel_diff=0.0)
+    (same,) = [i for i in two if i.id == "propagation/health/repeats"]
+    assert isinstance(same, Check) and same.passed and same.high == 1e-4
+    apart = case_checks(RECORDED, repeats=2, repeat_max_rel_diff=3e-4)
+    assert not next(i for i in apart if isinstance(i, Check) and i.id.endswith("repeats")).passed
+
+
+def test_another_order_or_backend_is_its_own_run_and_says_what_it_cannot_check() -> None:
+    second = case_checks(replace(RECORDED, case="propagation-muscl_heun"))
+    assert {i.run for i in second} == {"propagation-muscl_heun"}
+    other = case_checks(
+        replace(
+            RECORDED,
+            backend="fixed_dt_batch_barrier",
+            probe_clamp_mass_m3=None,
+            probe_volume_injected_m3=None,
+        )
+    )
+    missing = {i.id: i.reason for i in other if isinstance(i, NotChecked)}
+    run = "propagation-fixed_dt_batch_barrier"
+    assert "does not count it" in missing[f"{run}/health/probe_clamp_m3"]
+    assert f"{run}/health/probe_volume_balance" in missing
+    assert checks_summary(BENCHMARK, other)["passed"] is True

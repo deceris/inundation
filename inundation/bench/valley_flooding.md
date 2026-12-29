@@ -43,32 +43,49 @@ mid-phase values, which holds its volume exactly.
 
 ## What it is compared with
 
-The published archive holds inputs only. The gates use what the report states in words
-for the full shallow-water packages:
+The published archive holds inputs only. The reference is the spread of the full
+shallow-water packages read from the report's Figures 4.16 and 4.17, in
+`Test5envelope.csv`: arrival, peak level, level at the end of each plot and peak speed at
+points 1, 3, 4, 5 and 7 (the report plots no others), 16 values, with HEC-RAS 5.0.4 from
+RD-51 beside them. The file's header names the figure, the page, the packages in each
+band and any left out, with the report's reason. Bands and readings:
+[57-ea-envelopes](../../docs/implementation/57-ea-envelopes/plan.md).
 
-- travel time to point 5, at the bottom of the valley: almost 3 hours, the packages
-  within about 30 minutes of each other;
-- peak speed 1.5 to 2.2 m/s at point 4 and 1.2 to 1.6 m/s at point 7.
+## Checks
 
-Peak and final levels are reported per point. The report gives their spread between
-packages (about 0.4 m) and no centre value, so they are not gated.
+Every comparison is a check that passes or fails, and a failed check fails the benchmark
+([72-checks-and-explanations](../../docs/implementation/72-checks-and-explanations/plan.md)).
+The checks are built in `run_checks`, for each order that is run:
 
-## Gates
-
-| Gate | Threshold | Notes |
+| Check | Limit | Basis |
 | --- | --- | --- |
-| `GATE_VOLUME_REL` | 1e-6 | closed, dry start: all the inflow is there at the end |
-| `POINT_5_ARRIVAL_H` | 2.5 to 3.5 h | first output with 0.05 m of water at point 5 |
-| `PEAK_SPEED_MS` | 1.36 to 2.42 m/s at point 4, 1.09 to 1.76 m/s at point 7 | the report's ranges widened by a tenth |
-| `GATE_POND_SPEED_MS` | 0.01 m/s | the pond at point 5 is at rest at 30 h |
-| positivity and finite | min h >= 0 | |
-| repeat runs | bit-identical | with `--repeats` of 2 or more |
+| the 16 values of the envelope | the band widened by its reading uncertainty | the packages' spread on the figure; fixed on 2026-12-22 before the first run |
+| volume balance | 1e-6 of the inflow | closed, dry start: all the inflow is there at the end |
+| injected volume | the table's 9.45 million m³, to 1e-6 | the 60 s phases integrate the table exactly |
+| speed at point 5 at 30 h | 0.01 m/s | the pond at the bottom is at rest |
+| depth finite, not negative | | |
+| repeat runs bit-identical | | only with `--repeats` of 2 or more; one run is "not checked" |
+
+The report's sentences (almost 3 hours to point 5, peak speeds of 1.5 to 2.2 m/s at
+point 4 and 1.2 to 1.6 m/s at point 7) were the gates before, widened by a tenth. The
+bands of the figures at the same three points are narrower, so the sentences are no
+separate checks.
+
+Context, without a verdict: arrival, peak level and peak speed at all seven points
+beside the LISFLOOD-FP 8.0 gauge series (`Test5lisflood_fp8.csv`: DG2 and FV1, 10 m and
+50 m; Zenodo record 4661888, CC-BY-4.0), with the difference from DG2 on 10 m. It is one
+research code, not a range, so nothing in it says how far another model may lie from it.
+Points 2 and 6 are in no figure of the report and have only this.
 
 Higher up the valley a few cells still drain from one hollow to the next at 30 hours.
-The largest speed among cells deeper than 0.1 m is reported and not gated.
+The largest speed among cells deeper than 0.1 m is stored and has no limit.
 
-Each run is made at first order and with `reconstruction="muscl"`
-(`--reconstructions` to choose); tables, plots and animations carry both.
+`summary.json` holds the check list under `checks`, the numbers per point under
+`correctness`, the LISFLOOD-FP table under `lisflood_fp8` and first order against second
+order under `comparison`.
+
+Each run is made at first order and with `scheme="muscl_heun"`
+(`--schemes` to choose); tables, plots and animations carry both.
 
 ## Running
 

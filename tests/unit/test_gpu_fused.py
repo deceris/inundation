@@ -10,6 +10,7 @@ open edges, whose words the tally reads.
 
 from __future__ import annotations
 
+import itertools
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -24,7 +25,7 @@ from inundation.workflow import (
     WorkflowConfig,
 )
 
-from ._fixtures import requires_vulkan
+from ._fixtures import requires_vulkan, slow_cases
 from ._valley import MANNING, dam, point_source, run, sheet, state, valley_grid
 from .test_gpu_long_cells import CASES as LONG_CASES
 from .test_gpu_long_cells import courtyard
@@ -69,13 +70,17 @@ def _assert_same_bits(
         np.testing.assert_array_equal(x.view(np.uint32), y.view(np.uint32))
 
 
+def dry(grid: MeshGeometry) -> NDArray[np.float32]:
+    return np.zeros(grid.N, dtype=np.float32)
+
+
 VALLEY: dict[str, tuple[Any, float, float]] = {
     # name -> (initial depth, point source [m/s] at the valley head, seconds)
     "dam": (dam, 0.0, 30.0),
     "sheet_and_source": (sheet, 0.5, 60.0),
     # A source on a dry mesh: its block is inactive until the source wets it, so the
     # source pass, not the fused corrector, adds the first step's water.
-    "source_on_dry": (lambda g: np.zeros(g.N, dtype=np.float32), 0.5, 30.0),
+    "source_on_dry": (dry, 0.5, 30.0),
 }
 
 
@@ -118,7 +123,10 @@ def test_fused_kernel_changes_no_bit_with_either_dt_reduction(
 ) -> None:
     import inundation.vulkan.gpu_resident_batch as resident
 
-    monkeypatch.setattr(resident, "dt_reduce_barriers", lambda _name: barriers)
+    def chosen(_name: str) -> bool:
+        return barriers
+
+    monkeypatch.setattr(resident, "dt_reduce_barriers", chosen)
     initial, q, t_end = VALLEY["sheet_and_source"]
     grid = valley_grid()
     h0 = initial(grid)
@@ -154,8 +162,18 @@ def test_fused_kernel_changes_no_bit_with_two_cell_words_per_edge(
     _assert_same_bits(on, off, snaps_on, snaps_off)
 
 
-@MUSCL
-@pytest.mark.parametrize("case", list(LONG_CASES))
+def _order_id(value: object) -> str | None:
+    """The id ``MUSCL`` gives the order; None leaves the case name as its own id."""
+    return {False: "first_order", True: "muscl"}.get(value) if isinstance(value, bool) else None
+
+
+# Every long-cell case at both orders, as @MUSCL over the cases would give; written as
+# one list because only one combination is slow.
+@pytest.mark.parametrize(
+    ("case", "muscl"),
+    slow_cases(itertools.product(LONG_CASES, [False, True]), ("dry_roof", True)),  # 2.2 s
+    ids=_order_id,
+)
 def test_fused_kernel_changes_no_bit_beside_a_long_cell(
     case: str, muscl: bool, spv: dict[str, bytes]
 ) -> None:
@@ -200,6 +218,7 @@ def _channel_run(tmp_path: Path, fused: bool, scheme: str) -> tuple[bytes, int]:
 
 
 @pytest.mark.parametrize("scheme", ["fv1_heun", "muscl_heun"])
+@pytest.mark.slow  # 3.6 to 4.1 s
 def test_fused_kernel_changes_no_bit_through_open_edges(tmp_path: Path, scheme: str) -> None:
     bits_on, steps_on = _channel_run(tmp_path, fused=True, scheme=scheme)
     bits_off, steps_off = _channel_run(tmp_path, fused=False, scheme=scheme)
