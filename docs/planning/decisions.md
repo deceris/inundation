@@ -777,3 +777,12 @@ Decided 2026-12-29 by the owner.
 - The branch behind efforts 55 to 72 was condensed to a few commits before it was pushed.
   Commit ids that those efforts, the recorded test assets and the reports name from
   2026-12-21 to 2026-12-29 can therefore be missing from this repository's history.
+
+## A missing dataset stops just validate before any run
+
+Decided 2026-12-29 by the owner. Before, a suite without its dataset was skipped or checked
+less, and the exit code could still be 0. Now `just validate` exits with 2 and prints the
+`just benchmark-data` command; `--allow-missing-data` gives the old behaviour. Tests and
+benchmarks still never download, so a run does not depend on the network, and unit tests
+that need a dataset still skip. Details:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#external-datasets).

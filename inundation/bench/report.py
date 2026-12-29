@@ -30,6 +30,9 @@ them (INTERRUPTED); the report is then rendered as usual. A GPU run that ends on
 device-stall error (docs/implementation/66-gpu-device-stall/) is recorded STALLED and
 run again at the end of the GPU lane, ``--stall-retries`` times.
 
+An invocation stops before any run (exit code 2) when a dataset of a selected suite is not
+on disk, and names the command that fetches it; ``--allow-missing-data`` runs anyway.
+
 The report is written even when suites fail; the exit code reflects the runs of this
 invocation (0 = every one passed, has known failures only, or was skipped for absent
 data). KNOWN FAILURES is the verdict of a suite whose failed checks are all explained,
@@ -686,12 +689,34 @@ def git_state(repo_root: Path) -> tuple[str | None, bool | None]:
 
 
 def datasets_present(root: Path | None = None) -> dict[str, bool]:
-    """Each manifest dataset and whether its folder holds anything (a link counts)."""
+    """Each manifest dataset and whether all its files are on disk (a link counts)."""
     root = external_data.EXTERNAL_ROOT if root is None else root
     return {
-        key: (root / key).is_dir() and any((root / key).iterdir())
-        for key in external_data.load_manifest()
+        key: external_data.is_present(dataset, root)
+        for key, dataset in external_data.load_manifest().items()
     }
+
+
+def missing_datasets(chosen: Sequence[SuiteSpec]) -> dict[str, list[str]]:
+    """Each dataset the chosen suites read that is not on disk, and those suites."""
+    present = datasets_present()
+    missing: dict[str, list[str]] = {}
+    for spec in chosen:
+        for key in spec.datasets:
+            if not present.get(key, False):
+                missing.setdefault(key, []).append(spec.name)
+    return missing
+
+
+def missing_text(missing: Mapping[str, Sequence[str]]) -> str:
+    """What is missing, which suites read it, and the command that fetches it."""
+    return "\n".join(
+        [
+            "datasets missing for the selected suites:",
+            *(f"  {key}: read by {', '.join(suites)}" for key, suites in missing.items()),
+            f"fetch: {RECIPE} {' '.join(missing)}",
+        ]
+    )
 
 
 def absent_datasets(spec: SuiteSpec, record: RunRecord | None) -> list[str] | None:
@@ -1832,6 +1857,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="seconds to wait before each such retry (default: 60)",
     )
     parser.add_argument(
+        "--allow-missing-data",
+        action="store_true",
+        help="run although a selected suite's dataset is not on disk: the suite is then "
+        "skipped or checks less, and the report says so (default: stop before any run)",
+    )
+    parser.add_argument(
         "--skip-unit-tests",
         action="store_true",
         help="leave the pytest levels (smoke, unit) out of the selection",
@@ -1888,8 +1919,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:
         print(exc)
         return 2
+    missing = {} if args.render_only else missing_datasets(chosen)
     if args.list:
         print(list_text(output_root, options, levels, chosen, args.cpu_jobs))
+        if missing:
+            print(f"\n{missing_text(missing)}")
         if schedule.until is not None:
             listed = [
                 *(Task(level.folder, level.needs_gpu, lambda: None) for level in levels),
@@ -1898,6 +1932,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             print()
             print(plan_text(plan_runs(listed, args.cpu_jobs, schedule), schedule))
         return 0
+    if missing:
+        print(missing_text(missing), flush=True)
+        if not args.allow_missing_data:
+            print("nothing was run; --allow-missing-data runs without them")
+            return 2
 
     output_root.mkdir(parents=True, exist_ok=True)
     ran: list[str] = []

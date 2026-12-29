@@ -22,6 +22,7 @@
 | `--first-measurements-only` | `inundation/bench/liege.py` |
 | Report rendered from the output directory, with every registered suite | `load_results`, `render_html` in `inundation/bench/report.py`; the page in `inundation/bench/report_view.py`, its figures in `inundation/bench/report_figures.py` |
 | `--html`: where the report is written (default `report.html` in the output directory) | `inundation/bench/report.py` |
+| A missing dataset stops the invocation; `--allow-missing-data` | `missing_datasets` in `inundation/bench/report.py`, `is_present` in `inundation/bench/external_data.py` |
 | Animations at both depths (`gif_args` passed unless `--no-gif`) | `suite_command` |
 | Animations drawn once, each frame a lookup of the pixel's cell | `write_depth_gif`, `rasterise_cells`, `save_depth_gif`, `save_raster_depth_gif` in `inundation/bench/common.py` |
 | `--until HH:MM`: the plan, runs not started for time, the stop at the time | `Schedule`, `expected_durations`, `plan_runs`, `run_lanes` |
@@ -54,7 +55,7 @@ just validate --cpu-jobs 0             # one run after another, also the suite w
 - `--skip-unit-tests` still works: it drops `smoke` and `unit` from the selection.
 - The exit code covers the runs of the invocation: 0 when each passed, has known failures
   only ([effort 72](../72-checks-and-explanations/plan.md#the-rule)) or was skipped for
-  absent data. With `--render-only` it covers everything recorded in the directory.
+  absent data (`--allow-missing-data`). With `--render-only` it covers everything recorded in the directory.
 
 ## pytest levels and the `slow` marker
 
@@ -364,7 +365,10 @@ and `liege` 0/42; `liege` rows carry no `passed` and now show a dash.
 
 ### External datasets
 
-Six datasets stay out of git (`benchmark_assets/_external/manifest.json`). A suite whose
+Six datasets stay out of git (`benchmark_assets/_external/manifest.json`);
+`just benchmark-data --all` downloads them. `just validate` stops before any run, with exit
+code 2 and the command to use, when a selected suite's dataset is missing; `--list` prints
+the same notice. The rest of this section is about `--allow-missing-data`. A suite whose
 main input is absent stops and is shown as `SKIP`. Three suites instead run thinner and
 still pass, which a status alone does not show:
 
@@ -376,13 +380,13 @@ still pass, which a status alone does not show:
 
 `SuiteSpec.datasets` names the manifest entries each harness reads; a test checks it
 against the keys the harness source names. `run.json` records for every manifest entry
-whether its folder held anything when the run started. The report puts `without <dataset>`
+whether all its files were there, at their size, when the run started. The report puts `without <dataset>`
 beside the status of a run that lacked one of its suite's datasets, in the overview and in
 the section, and `--list` appends the same to the last run. A record from before this
 field says that presence was not recorded. The verdict does not change.
 
-A git worktree has an empty `benchmark_assets/_external/`, so every such suite is skipped
-or thinner there until the datasets are linked from the main checkout (see AGENTS.md).
+A git worktree has an empty `benchmark_assets/_external/`, so `just validate`
+stops there until the datasets are linked from the main checkout (see AGENTS.md).
 
 ### Results reused from an output folder
 

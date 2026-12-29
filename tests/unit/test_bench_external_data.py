@@ -18,6 +18,7 @@ from inundation.bench.external_data import (
     ExternalFile,
     MissingDataError,
     fetch,
+    is_present,
     load_manifest,
     main,
     require,
@@ -120,3 +121,27 @@ def test_the_command_fetches_named_entries_and_refuses_unknown_ones(tmp_path: Pa
     assert main(["demo", "--manifest", str(manifest), "--root", str(root)]) == 0
     assert (root / "demo" / "one.csv").is_file()
     assert main(["other", "--manifest", str(manifest), "--root", str(root)]) == 2
+
+
+def test_all_fetches_every_entry_and_one_failure_does_not_stop_the_others(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entry = _zip(tmp_path / "a.zip", {"one.csv": b"1"})
+    good = {"name": "a.zip", "url": entry.url, "size": entry.size, "sha256": entry.sha256}
+    gone = {**good, "url": (tmp_path / "gone.zip").as_uri()}
+    about = {"description": "a demo", "source": "nowhere", "licence": "none"}
+    manifest = tmp_path / "manifest.json"
+    root = tmp_path / "root"
+    argv = ["--all", "--manifest", str(manifest), "--root", str(root)]
+
+    manifest.write_text(
+        json.dumps({"broken": {**about, "files": [gone]}, "demo": {**about, "files": [good]}})
+    )
+    assert main(argv) == 1
+    assert "just benchmark-data broken" in capsys.readouterr().err
+    datasets = load_manifest(manifest)
+    assert is_present(datasets["demo"], root)
+    assert not is_present(datasets["broken"], root)
+
+    manifest.write_text(json.dumps({"demo": {**about, "files": [good]}}))
+    assert main(argv) == 0

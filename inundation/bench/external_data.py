@@ -12,6 +12,7 @@ Adding a dataset is adding an entry to the manifest.
 Run::
 
     just benchmark-data ea-test8
+    just benchmark-data --all
     python -m inundation.bench.external_data --list
 """
 
@@ -79,6 +80,15 @@ def load_manifest(path: Path = MANIFEST_PATH) -> dict[str, ExternalDataset]:
 
 def hint(key: str) -> str:
     return f"run `{RECIPE} {key}` to download it"
+
+
+def is_present(dataset: ExternalDataset, root: Path = EXTERNAL_ROOT) -> bool:
+    """Whether every file of ``dataset`` is on disk at its manifest size (no checksum).
+
+    A download that was cut off between two files leaves a folder that is not present.
+    """
+    paths = [(root / dataset.key / f.name, f.size) for f in dataset.files]
+    return all(path.is_file() and path.stat().st_size == size for path, size in paths)
 
 
 def require(key: str, *relative: str, root: Path = EXTERNAL_ROOT) -> Path:
@@ -163,6 +173,7 @@ def fetch(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     parser.add_argument("datasets", nargs="*", help="manifest entries to fetch")
+    parser.add_argument("--all", action="store_true", help="fetch every entry of the manifest")
     parser.add_argument("--list", action="store_true", help="list the manifest's entries")
     parser.add_argument("--root", type=Path, default=EXTERNAL_ROOT)
     parser.add_argument("--manifest", type=Path, default=MANIFEST_PATH)
@@ -172,7 +183,7 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     manifest = load_manifest(args.manifest)
-    if args.list or not args.datasets:
+    if args.list or not (args.datasets or args.all):
         for key, dataset in manifest.items():
             print(f"{key}: {dataset.description} ({dataset.source}; licence: {dataset.licence})")
         return 0
@@ -180,10 +191,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     if unknown:
         print(f"not in {args.manifest}: {', '.join(unknown)}", file=sys.stderr)
         return 2
-    for key in args.datasets:
-        folder = fetch(manifest[key], args.root)
-        print(f"{key}: ready in {folder}")
-    return 0
+    failed: list[str] = []
+    for key in manifest if args.all else args.datasets:
+        # One source that does not answer does not keep the others from being fetched.
+        try:
+            folder = fetch(manifest[key], args.root)
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            print(f"{key}: not fetched: {exc}", file=sys.stderr)
+            failed.append(key)
+        else:
+            print(f"{key}: ready in {folder}")
+    if failed:
+        print(f"failed; try again with `{RECIPE} {' '.join(failed)}`", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

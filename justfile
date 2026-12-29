@@ -147,7 +147,8 @@ benchmark-rain *args:
     {{docker_prefix}} uv run python -m inundation.bench.rain_runoff {{args}}
 
 # Download, check and unpack a benchmark dataset kept out of git
-# (benchmark_assets/_external/manifest.json), e.g. `just benchmark-data ea-test8`.
+# (benchmark_assets/_external/manifest.json), e.g. `just benchmark-data ea-test8`; `--all`
+# fetches every one, `--list` names them.
 benchmark-data *args:
     {{docker_prefix}} uv run python -m inundation.bench.external_data {{args}}
 

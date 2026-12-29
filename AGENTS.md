@@ -84,10 +84,13 @@ parametrized test gets `pytest.param(..., marks=pytest.mark.slow)`, or `slow_cas
 ### Datasets in a worktree
 
 The downloaded benchmark datasets live in `benchmark_assets/_external/<dataset>/` of the
-main checkout and are ignored by git, so a new worktree has none of them. Suites that
-need one are then skipped, and `dambreak_building`, `network_stress` and
+main checkout and are ignored by git, so a new worktree has none of them. In a fresh
+clone, `just benchmark-data --all` downloads them (about 70 MB); tests and benchmarks
+never download. `just validate` stops before any run when a selected suite's dataset is
+missing and prints the command that fetches it. With `--allow-missing-data` it runs
+anyway: suites are skipped, or `dambreak_building`, `network_stress` and
 `river_floodplain` run thinner and still pass (the report flags them `without
-<dataset>`). Link the datasets before running `just validate` or the data tests in a
+<dataset>`). Unit tests that need a dataset skip. Link the datasets before running `just validate` or the data tests in a
 worktree:
 
 ```sh

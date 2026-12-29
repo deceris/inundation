@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from inundation.bench import common, report
+from inundation.bench import common, external_data, report
 from inundation.bench.report import (
     DEFAULT_TIERS,
     NO_GPU_PATH,
@@ -66,6 +66,35 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
 BY_NAME = {spec.name: spec for spec in SUITES}
+
+
+@pytest.fixture(autouse=True)
+def _every_dataset_on_disk(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
+    """The runner's tests stub the harnesses, so they pass on a machine without datasets."""
+    if "real_datasets" not in request.fixturenames:
+
+        def none_missing(_chosen: Sequence[SuiteSpec]) -> dict[str, list[str]]:
+            return {}
+
+        monkeypatch.setattr(report, "missing_datasets", none_missing)
+
+
+@pytest.fixture
+def real_datasets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty dataset folder, looked at for real."""
+    root = tmp_path / "_external"
+    root.mkdir()
+    monkeypatch.setattr(external_data, "EXTERNAL_ROOT", root)
+    return root
+
+
+def _put_dataset(root: Path, key: str) -> None:
+    for f in external_data.load_manifest()[key].files:
+        path = root / key / f.name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as out:
+            out.truncate(f.size)
+
 
 TIER_OF = {
     "dambreak": "analytical",
@@ -649,15 +678,12 @@ def test_every_suite_declares_the_datasets_its_harness_names() -> None:
 
 
 def test_a_run_records_which_datasets_were_on_disk(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, real_datasets: Path
 ) -> None:
-    from inundation.bench import external_data
-
-    root = tmp_path / "_external"
-    (root / "swmm-qa").mkdir(parents=True)
-    (root / "swmm-qa" / "qa.zip").write_bytes(b"zip")
-    (root / "ea-test8").mkdir()  # an empty folder is not a dataset
-    monkeypatch.setattr(external_data, "EXTERNAL_ROOT", root)
+    _put_dataset(real_datasets, "swmm-qa")
+    # One of its two files: a download that was cut off is not a dataset.
+    _put_dataset(real_datasets, "ea-test8")
+    (real_datasets / "ea-test8" / "Test8B_dataset_2010.zip").unlink()
     _stub_execute(monkeypatch, _passing)
 
     assert main(["--suites", "network_stress", "--output-dir", str(tmp_path / "out")]) == 0
@@ -668,6 +694,38 @@ def test_a_run_records_which_datasets_were_on_disk(
     assert [key for key, present in record.datasets.items() if present] == ["swmm-qa"]
     assert absent_datasets(BY_NAME["network_stress"], record) == []
     assert absent_datasets(BY_NAME["river_floodplain"], record) == ["ea-test7", "ea-test6a-lab"]
+
+
+def test_a_missing_dataset_stops_the_invocation_before_any_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    real_datasets: Path,
+) -> None:
+    _stub_execute(monkeypatch, _passing)
+    out = tmp_path / "out"
+    argv = ["--suites", "dambreak,network_stress,river_floodplain", "--output-dir", str(out)]
+    _put_dataset(real_datasets, "ea-test7")
+
+    assert main(argv) == 2
+    said = capsys.readouterr().out
+    assert "swmm-qa: read by network_stress" in said
+    assert "ea-test6a-lab: read by river_floodplain" in said
+    assert "fetch: just benchmark-data swmm-qa ea-test6a-lab" in said
+    assert "--allow-missing-data" in said
+    assert not out.exists()
+
+    # The plan names them too, and a selection that reads none of them is not stopped.
+    assert main([*argv, "--list"]) == 0
+    assert "fetch: just benchmark-data swmm-qa ea-test6a-lab" in capsys.readouterr().out
+    assert main(["--suites", "dambreak", "--output-dir", str(out)]) == 0
+    assert main(["--render-only", "--output-dir", str(out)]) == 0
+    assert "datasets missing" not in capsys.readouterr().out
+
+    assert main([*argv, "--allow-missing-data"]) == 0
+    assert "datasets missing" in capsys.readouterr().out
+    record = RunRecord.read(out / "network_stress")
+    assert absent_datasets(BY_NAME["network_stress"], record) == ["swmm-qa"]
 
 
 def test_a_run_without_a_dataset_its_suite_reads_is_flagged(tmp_path: Path) -> None:
