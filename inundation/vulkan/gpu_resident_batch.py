@@ -88,8 +88,10 @@ from ..tuning import (
     NETWORK_HELD_FRACTION,
     OPEN_INFLOW,
     OPEN_STAGE,
+    DeviceStalledError,
     compute_workgroups,
     dt_to_ticks,
+    note_device_stall,
     output_window_stops,
     seconds_to_ticks,
     ticks_to_seconds,
@@ -1855,11 +1857,13 @@ class SWESolverGpuResidentBatch(SWESolver):
                         self._record_prologue(ticks_to_seconds(since)).eval()
                         self._read_ctrl()
                         if float(ctrl["last_raw"][0]) == STALL_MARKER:
-                            raise RuntimeError(
+                            message = (
                                 f"GPU-resident run made no time progress at "
                                 f"t={ticks_to_seconds(now_ticks):.6f}s: the device no longer "
                                 f"runs submitted work (the control block came back unchanged)"
                             )
+                            note_device_stall(message)
+                            raise DeviceStalledError(message)
                         continue
                     raise RuntimeError(
                         f"GPU-resident run made no time progress at "

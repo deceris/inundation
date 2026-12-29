@@ -179,6 +179,22 @@ SUITES: tuple[SuiteSpec, ...] = (
         compares_orders=True,
     ),
     SuiteSpec(
+        name="coruna",
+        module="inundation.bench.coruna",
+        title="A Coruña rain street — measured rainfall-runoff",
+        description=(
+            "Purpose: rain on a real-scale laboratory street against measured depths and "
+            "inlet flows (Sañudo et al., Zenodo 7941067, CC BY 4.0).\n"
+            "Setup: 100 m² T-intersection street, the 5 cm lidar DEM as the mesh, n=0.016; "
+            "the grate and, in the free variant, the four inlets are overfalls.\n"
+            "Forcing and runtime: measured rain maps, 30, 50 and 80 mm/h for 240 s; measured "
+            "inlet flows as sinks in the prescribed variant; 600 s runs.\n"
+            "Validation: depth rise and its timing at the gutter gauges, and the free inlets' "
+            "timing and share of the flow, against the measurements; determinism."
+        ),
+        gif_args=(),
+    ),
+    SuiteSpec(
         name="parabolic_bowl",
         module="inundation.bench.parabolic_bowl",
         title="Thacker parabolic bowl (exact wetting and drying)",
@@ -203,6 +219,22 @@ SUITES: tuple[SuiteSpec, ...] = (
             "Forcing and runtime: discharge inflow, normal depth, stage and free outflow.\n"
             "Validation: analytic depth, measured volume balance, clamp mass, and the volume "
             "passed between basins."
+        ),
+        gif_args=(),
+    ),
+    SuiteSpec(
+        name="liege",
+        module="inundation.bench.liege",
+        title="Liège laboratory urban district (measured steady flow)",
+        description=(
+            "Purpose: depths and outflow split against laboratory measurements "
+            "(Li et al. 2022, Sci Data 9:159, CC BY 4.0).\n"
+            "Setup: the district model at its own scale, streets 0.2 m wide, smooth flat bed, "
+            "1 cm squares; Manning n per test from Colebrook-White with the side walls.\n"
+            "Forcing and runtime: measured inflows at three inlets, measured depths at three "
+            "outlets, 300 s to steady flow, one process per test.\n"
+            "Validation: inlet depths within 1.5 mm plus 15 % of the head across the network, "
+            "outflow shares within the measurement error plus 2 points, balance, determinism."
         ),
         gif_args=(),
     ),

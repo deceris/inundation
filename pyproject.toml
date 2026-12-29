@@ -144,3 +144,7 @@ reportUnknownVariableType = false
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-markers"
+markers = [
+    "gpu: needs a Vulkan device; set by tests/unit/conftest.py on every requires_vulkan test",
+    "slow: 2 s or more in the measured GPU run; set at the test with @pytest.mark.slow or pytest.param(..., marks=pytest.mark.slow)",
+]

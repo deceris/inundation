@@ -514,7 +514,7 @@ because a run from a cache never opens the mesh. Formats without metadata (`.gpk
 `.shp`, `.obj`) are refused. An explicit override (`allow_unverified_mesh`, or
 `INUNDATION_ALLOW_UNVERIFIED_MESH=1`) runs an unverified mesh with a warning. It is for
 synthetic and benchmark meshes. Design and results:
-[`49-mesh-verdict-gate/`](../implementation/49-mesh-verdict-gate/results.md).
+[`50-mesh-verdict-gate/`](../implementation/50-mesh-verdict-gate/results.md).
 
 ## Speed work keeps Heun's results bit for bit; Euler and local time stepping are not merged
 
@@ -522,14 +522,244 @@ Robert asked for the solver 100 times faster, with results the same. On the 0.81
 Szczecin rain run (RTX 2060) the cost is spread over Heun's two flux and update passes
 and the source pass, and the global dt is set by hundreds of small cells in pits. Two
 bit-identical changes went in: a workgroup minimum for the next dt
-([`50-workgroup-dt-reduction/`](../implementation/50-workgroup-dt-reduction/results.md))
+([`51-workgroup-dt-reduction/`](../implementation/51-workgroup-dt-reduction/results.md))
 and a skip of the source bound's row where it cannot set dt
-([`53-source-bound-skip/`](../implementation/53-source-bound-skip/results.md)):
+([`54-source-bound-skip/`](../implementation/54-source-bound-skip/results.md)):
 49.7 → 40.4 s together. A forward-Euler step
-([`51-single-stage-step/`](../implementation/51-single-stage-step/results.md), 1.5x)
+([`52-single-stage-step/`](../implementation/52-single-stage-step/results.md), 1.5x)
 passed every gate but bends the radial dam-break front to the grid, and Robert had
 seen Euler water flow oddly before. Local time stepping on it
-([`52-local-time-stepping/`](../implementation/52-local-time-stepping/results.md),
+([`53-local-time-stepping/`](../implementation/53-local-time-stepping/results.md),
 3.1x, mass exact) moves peak depths 12 times more than Heun's own dt sensitivity,
 with 0.4 % less outflow. Both are kept as a patch, not merged. A multirate scheme with
 Heun's two stages per level is the open route to a large gain.
+
+## The rain plane is gated at 0.25 m cells; 1 m stays as a report-only warning
+
+Decided 2026-12-22. The kinematic plane of effort 56 was planned at dx = 1 m, where one of
+its eight gated runs passed. The miss is a known resolution limit, not a rain error: the
+cell-centred bed drops S0·dx per cell, and where that drop nears the film depth H0 the
+hydrostatic reconstruction turns each face into an overfall. At dx = 0.25 m all six
+S0 = 0.01 runs (three cases, both orders) are inside every band, so those three cases are
+gated there. The 1 m runs stay in the harness as report-only warnings, shown in its output
+and in `summary.json`, never failing it. `plane_s5_i100` (S0 = 0.05) still misses at
+0.25 m at first order (S0·dx/H0 = 1.4; MUSCL is inside) and is report-only at both cell sizes. No band changed. Evidence:
+[`56-rain-analytical/`](../implementation/56-rain-analytical/results.md#what-limits-the-match-the-bed-step-per-cell).
+
+## The Ritter dam break is gated on its tip volume; its front positions are report-only
+
+Decided 2026-12-22. The dry-bed dam break was gated on the position of its 1 mm front,
+13.9 % of travel against 15 %. Effort 59 showed that number does not converge under
+refinement (fitted order −0.01), that an independent textbook first-order code without any
+tolerance scores 11.9 % on it, and that the 15 % band's attribution to Liang & Marche (2009)
+and Brufau et al. (2002) could not be verified. The gate is now the water beyond the exact
+0.1 h_up contour, numerical against exact: |error| ≤ 0.08 at the default grid and observed
+order ≥ 0.7 in `grid_convergence.py`. Measured −4.9 % (first order) and −2.2 % (MUSCL),
+order 0.99 over dx 8 to 0.5 m. The 0.1 m matched contour and the 1 mm front are report-only,
+each against its own documented value ± 0.005; the 1 mm front stays as a regression check of
+the dry-front treatment. Stoker's gates did not change. Evidence:
+[`59-ritter-front/`](../implementation/59-ritter-front/results.md#8-applied).
+
+## The validation report runs each case once, without animations, unless full depth is asked for
+
+Decided 2026-12-28. The last full report took 218 minutes for the unit tests and 17 of
+the now 22 suites. `--repeats 2 --warmup 1` solved most cases three times, an animation
+cost about as much as a simulation in EA Tests 8A and 8B, and in `coruna` 3 of 36 cases
+carry the accuracy gates (129 s of 3 382 s). The report's default is therefore the
+`standard` depth: one run per case, no animations, `coruna` kept to the free variant at
+n 0.016 of T01 to T03, and `rain_runoff` kept to its three gated planes. No duration or
+resolution is shortened, because the gates are tied to the published setups. `--depth
+full` is the old behaviour with all cases, and is the only depth that checks bit-identical
+repeats. With no selection the report runs the four tiers and the unit tests that need no
+GPU (`smoke`); the whole unit suite (`unit`) is asked for by name. Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#tiers-and-what-they-cost).
+
+## A unit test is slow from 2 s; the quick level leaves those out
+
+Decided 2026-12-28. One run of every unit test with a GPU on the merged code took 820.6 s,
+and 83 tests of 2 s or more were 568 s of it. Those carry the `slow` marker, so
+`pytest -m "not slow"` is about 4 minutes of summed durations and still runs at least one
+test of every file. The marker comes from a list, `tests/unit/slow_tests.txt`, because most
+slow cases are single parameter ids of shared parametrize lists. One test above the
+threshold stays unmarked so that `test_gpu_level_rise.py` is represented. Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#pytest-levels-and-the-slow-marker).
+
+## Liège runs its second measurements at full depth only
+
+Decided 2026-12-28. Twenty of the 42 district tests of `liege` are the laboratory's
+second measurement of a condition that is already run, named `(P2)` in the data. At
+standard depth the report now passes the harness `--first-measurements-only`, which runs
+the 22 others; full depth and a run by hand keep all 42. The gates do not change. They
+are judged on 21 gated tests instead of 40, so a failure at standard depth is a failure
+at full depth, and a pass would not prove one. Measured on the merged code: 954 s for the
+22 tests against 2 596 s for the 42 before the merge, the same 16 gated tests failing on
+the outflow split, and every final depth field bit-identical to the earlier run.
+Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#liège-and-the-lane-without-a-gpu-measured).
+
+## A suite that needs no GPU runs beside the GPU suites, and network_stress stays whole
+
+Decided 2026-12-28. `network_stress` was the most expensive suite at standard depth
+(816 s) and uses no GPU. Its cases were not cut. The report instead runs the suites that
+need the GPU one at a time, as before, because two GPU jobs at once stall the machine,
+and runs a suite declared `needs_gpu=False` beside them, `--cpu-jobs` at a time (default
+1; 0 is one run after another). The declaration is general, not tied to one suite: a test
+compares it with what each harness imports, and a run without the GPU cannot import the
+Vulkan binding. The pytest level `smoke` stays in the GPU lane, since collecting the
+tests opens a device once. A wall time measured beside another run is marked `beside
+<run>`, and each invocation's elapsed time is kept next to the sum of its runs. Measured:
+`network_stress` 828 s beside `liege` against 816 s alone; the two together 955 s elapsed
+for 1 782 s of run time. Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#lanes-suites-that-need-no-gpu-run-beside-the-others).
+
+## Every comparison with a reference is a check, and a known failure is explained, not hidden
+
+Decided 2026-12-28 by the owner. It replaces the rule of 2026-12-22, "new comparisons
+with a published envelope or a measurement are report-only", which was recorded only in
+[`decisions-for-review.md`](../implementation/55-benchmark-survey/decisions-for-review.md)
+and without a reason. An audit found what that rule had led to: of 185 benchmark runs, 54
+could not fail at all and 47 only on internal health, and four benchmarks failed
+permanently for known reasons, so a new failure in them could not be seen.
+
+The owner's reason: "I don't want to create false presentation. I'd rather allow writing
+something like justification or explanation to a failing testcase and still have it as
+failed. This way we can work it out with the team instead of looking for things like
+disabled tests without any comment."
+
+The rule now:
+
+- a comparison with an exact solution, other packages or a measurement passes or fails,
+  and a failure fails the benchmark;
+- a failed check may carry a written explanation, which does not change the verdict. It
+  is written in the harness at the check, not in a separate file, so the check, its
+  limit, the basis of the limit and the explanation are read together;
+- the report keeps apart failures that are explained and unchanged, explained but moved
+  since, and unexplained, and flags an explanation on a check that passes as stale;
+- a comparison is shown without a verdict only with a written reason that the reference
+  cannot judge the solver;
+- health checks (finite, no negative depth, volume balance, identical repeats when more
+  than one run was made) decide every run;
+- a limit comes from the reference and its basis is written beside it; it is never
+  chosen because today's value passes it.
+
+Rejected: counting a known failure as a pass while it does not get worse (a regression
+limit), and disabling or loosening a check that fails.
+
+With it, `coruna` at standard depth runs its six judged runs (T01 to T03 and T07 to T09,
+free inlets, n 0.016) instead of three. The rule, the shared code and the guide for the
+remaining benchmarks:
+[`72-checks-and-explanations/`](../implementation/72-checks-and-explanations/plan.md).
+
+## The `slow` marker is written at the tests, not in a list of ids
+
+Decided 2026-12-28. The list `tests/unit/slow_tests.txt` and the collection code that read
+it are gone: a slow test carries `@pytest.mark.slow`, a single slow case
+`pytest.param(..., marks=pytest.mark.slow)`, each with its measured time in a comment, so
+the reason is read where the test is. Where a parameter list is shared and only some
+cases are slow in one test, `slow_cases` of `tests/unit/_fixtures.py` marks the named
+cases and refuses a name the list does not have. The 2 s threshold and the selected tests
+are unchanged. Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#pytest-levels-and-the-slow-marker).
+
+## Second order falls back to first order on water thinner than the bed drop
+
+Recorded 2026-12-28. Commit `64d9f40` (2026-12-23, merged from `main`) makes the MUSCL
+gradient skip a face where the lower water surface is less than ten dry tolerances (1 mm)
+above the higher bed. It removes jets in ponds under banks, for which it was written. Its
+side effect: a continuous film on a slope that is thinner than the bed drop per cell plus
+1 mm is computed at first order. The fix is kept. The second-order results it changed are
+recorded where they were written: the rain planes and the V-catchment
+([effort 56](../implementation/56-rain-analytical/results.md#second-order-after-commit-64d9f40)),
+EA Test 1's final level
+([effort 38](../implementation/38-disconnected-water-body/results.md#second-order-after-commit-64d9f40))
+and Thacker's order ([effort 67](../implementation/67-exact-solutions/results.md)).
+No limit was moved: the second-order 50 mm/h plane passes at 0.042 of 0.05. Whether a
+film was meant to count as not connected is an open question for the commit's author
+([review list](../implementation/55-benchmark-survey/decisions-for-review.md)); it bears
+on whether second order becomes the default.
+
+## All 22 benchmarks judge every comparison
+
+Decided 2026-12-28, applying
+[the rule above](#every-comparison-with-a-reference-is-a-check-and-a-known-failure-is-explained-not-hidden)
+to the 20 benchmarks after the two pilots. The choices made on the way, each of which a
+later entry may reverse:
+
+- **Second order is judged wherever the reference can judge it**, on the limits fixed for
+  the benchmark: the exact solutions, EA Test 7 at 20 m, Malpasset, and a second-order
+  run of Liège's judged setup (1 cm grid, wall friction, stage outlets). An explanation
+  written for first order is not applied to it, so its failures show without one until
+  somebody writes theirs.
+- **A run on another grid, with another roughness or with a diagnostic option is
+  context**, with that reason, and is still judged on its health: Malpasset and EA Test 7
+  at 10 m, Liège at 2 cm, the roughness runs of A Coruña and Liège, the diagnostic
+  pressurisation runs of the sewer stress cases.
+- **The A Coruña sewer network's volume balance is two-sided**, as on the street alone.
+  The plan of effort 61 checked only that no water is lost. It fails in the three network
+  runs, with the explanation that the cover sinks drop water no ledger counts.
+- **Trajkovic's Figure 4 is context** and Figure 3 is judged: Figure 4's slope and inflow
+  are not in the source, so a difference may be the setup's.
+- **EA Test 4 holds its volume to 1e-6** of the injected volume. The limit of 1e-3 dated
+  from before the compensated update of
+  [effort 24](../implementation/24-solver-accuracy-fixes/results.md), which brought the
+  drift from 2.6e-4 to 2e-8. 1e-6 is the limit EA Tests 1, 5 and 8 use on the same
+  update. It is a rounding limit taken from those plans, not from today's 2.3e-8.
+- **A single HEC-RAS value in EA Test 8A is judged within 0.04 m**, the spread the report
+  states for the packages' peak levels at points 2 and 4 of the test. The audit's 0.03 m
+  had no source.
+- **Every rain run is judged.** The steep plane and the 1 m planes fail with the bed-step
+  explanation; the free-outlet plane, the plane near the limit of the kinematic wave and
+  the spread of the published models are context. The standard run still takes the three
+  planes at 0.25 m. This replaces the report-only rows of
+  [the rain plane is gated at 0.25 m cells](#the-rain-plane-is-gated-at-025-m-cells-1-m-stays-as-a-report-only-warning).
+- **The SWASHES supercritical channel with rain is a failing check with its
+  explanation**, and the two sloshing cases lost a discharge check that compared 0 with
+  0.
+- **The radial dam break reads its front per direction** with bins of one cell and an
+  interpolated crossing. Read from coarse bins, every direction fell into the same bin
+  and the spread between directions could not fail.
+- **Limits that come from this repository's own earlier measurement stay**, with a basis
+  that says so: the dam break's 5 %, the radial dam break's 10 %, the bowl's 18 %, the
+  SWASHES limits of effort 31, EA Test 4's arrival and profile limits. None was tightened
+  to today's value, which the rule forbids as much as loosening.
+- **Checks that could not fail were removed** rather than kept as passes: EA Test 5's
+  three sentence ranges, wider than the figure ranges at the same points, and the dam
+  break past a building's score of laboratory levels from files no checkout has.
+
+Evidence and the result of the first run of all 22:
+[`72-checks-and-explanations/results.md`](../implementation/72-checks-and-explanations/results.md).
+
+## The report is as full as possible at every depth: animations are drawn at standard depth too
+
+Decided 2026-12-28 by the owner, in his words: "I want reports to be as full as possible
+regardless of level." This reverses the part of
+[the standard-depth decision](#the-validation-report-runs-each-case-once-without-animations-unless-full-depth-is-asked-for)
+that left the animations out at standard depth. The depth now decides only which
+simulations run: repeats, warm-up, which cases, extra resolutions. Every plot and
+animation a harness can draw from the simulations that ran is made at both depths;
+`--no-gif` remains as the explicit way to leave the animations out. The reason for the
+earlier default was cost, an animation taking about as long as a simulation in EA Tests
+8A and 8B; that cost is gone, since an animation is now drawn once and each frame is a
+lookup of the pixel's cell (103 s to 1.3 s for the EA Test 8A mesh). Evidence:
+[`71-test-levels/`](../implementation/71-test-levels/results.md#animations-at-both-depths-and-what-they-cost).
+
+## A benchmark whose failures are all explained is KNOWN FAILURES, not FAIL
+
+Decided 2026-12-29 by the owner. It replaces one part of
+[every comparison is a check](#every-comparison-with-a-reference-is-a-check-and-a-known-failure-is-explained-not-hidden):
+that an explanation does not change the verdict of the benchmark. The rest stands: the
+check still fails, counts as failed, and shows its explanation.
+
+- `KNOWN FAILURES`: checks failed, and every one is explained, unchanged since the
+  explanation was written, and of a known cause. The report's exit code is 0.
+- `FAIL`: any failed check is unexplained, has moved in either direction, or carries an
+  explanation with `cause_known=False`. The exit code is 1.
+- It is never `PASS`, and the report states the number of known failures at the top.
+
+Reason: with 10 of 19 benchmarks at FAIL, most of them only for explained failures, the
+verdict and the exit code could not show a new failure.
+
+Accepted cost: a well-explained solver defect no longer turns the exit code. Rejected:
+showing explained failures as passed, which would say the solver agrees with a reference
+it misses. Rule and code:
+[`72-checks-and-explanations/`](../implementation/72-checks-and-explanations/plan.md#the-rule).

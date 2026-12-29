@@ -8,6 +8,8 @@ import pytest
 
 from inundation.tuning import ALLOW_UNVERIFIED_MESH_ENV
 
+from ._fixtures import COLLECTED_IDS, SLOW_IDS, mark_gpu_tests
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -23,3 +25,11 @@ def allow_unverified_mesh() -> Iterator[None]:
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(ALLOW_UNVERIFIED_MESH_ENV, "1")
         yield
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    """Before ``-m`` selects: set ``gpu`` on tests that need a device; note which are ``slow``."""
+    mark_gpu_tests(items)
+    COLLECTED_IDS.update(item.nodeid for item in items)
+    SLOW_IDS.update(item.nodeid for item in items if item.get_closest_marker("slow"))

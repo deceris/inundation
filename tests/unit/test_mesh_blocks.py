@@ -264,7 +264,8 @@ def test_source_cap_sums_each_row_and_keeps_its_lowest_step_below_the_bed() -> N
 
 def test_source_cap_never_rounds_below_the_float64_values() -> None:
     rng = np.random.default_rng(3)
-    ptr = np.concatenate([[0], np.cumsum(rng.integers(3, 300, size=200))]).astype(np.int64)
+    sizes = 3 + (rng.random(200) * 297).astype(np.int64)  # 3 to 299 faces per row
+    ptr = np.concatenate([[0], np.cumsum(sizes)]).astype(np.int64)
     row_len = rng.uniform(0.1, 9.0, size=int(ptr[-1])).astype(np.float32)
     row_dz = rng.uniform(-0.7, 0.4, size=int(ptr[-1])).astype(np.float32)
     cap = source_cap(ptr, row_len, row_dz)
