@@ -109,7 +109,8 @@ and -24 to -0.3 and -4.5 points (tests 44 and 51). What remains, and the distric
 grows as numerical diffusion falls (finer grid, MUSCL): no turbulent mixing. Diagnostic
 options of that effort, none of which changes a default run: ``--tests``,
 ``--scheme``, ``--outlet-shift-mm``, ``--outlet-rating-iterations``,
-``--save-state``; every row carries ``outlet_profile``.
+``--save-state``; every row carries ``outlet_profile``. ``--eddy-alpha`` (effort 73) adds
+the missing mixing as an eddy viscosity; the gated run stays without it.
 
 The checks are made on the 1 cm grid; the 2 cm grid (``--grids 0.01,0.02``) is shown
 beside it as context, to show what is resolution. Every run is its own process: many Vulkan

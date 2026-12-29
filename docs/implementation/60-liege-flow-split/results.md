@@ -287,7 +287,8 @@ the inlet Froude number `Q / (w h sqrt(g h))`:
 
 - The 0.5 cm grid ran on tests 51 and district 17 only (the plan named 44, 51, 60 and 17),
   and MUSCL with the rated outlet did not run. Both were cut to keep the shared GPU free.
-- No turbulence closure was tried (solver change).
+- No turbulence closure was tried (solver change). [Effort 73](../73-eddy-viscosity/results.md)
+  did it later: it confirms cause 2 and does not fix every test.
 - The rating search uses `NormalDepth`'s `h^(5/3)` law, not a weir's `h^(3/2)`. At a fixed
   depth only K matters, and K is searched, so the law changes nothing at the converged
   point. It would matter for the depth's response to the split during the search.

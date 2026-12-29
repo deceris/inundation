@@ -786,3 +786,18 @@ less, and the exit code could still be 0. Now `just validate` exits with 2 and p
 benchmarks still never download, so a run does not depend on the network, and unit tests
 that need a dataset still skip. Details:
 [`71-test-levels/`](../implementation/71-test-levels/results.md#external-datasets).
+
+## Eddy viscosity is an option, off by default
+
+Decided 2026-12-29 by the owner. `WorkflowConfig.eddy_alpha` adds a depth-averaged eddy
+viscosity `ν_t = α u* h` to the first-order resident solver; 0, the default, leaves the
+shaders as they were.
+
+- Reason for having it: with α = 1 the Liège split stops growing under refinement and the
+  district's outlet 2 error falls from −3.7 to −0.5 points, which shows that the missing
+  mixing was a cause.
+- Reason for off: part of the Liège tests get worse, other benchmarks do not gain, and it
+  costs about 15 % on a million cells of 2 m.
+- α comes from the literature (1, Dewals et al. 2023) and is not tuned to a benchmark.
+
+Evidence: [`73-eddy-viscosity/`](../implementation/73-eddy-viscosity/results.md).

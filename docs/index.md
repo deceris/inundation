@@ -70,3 +70,4 @@
 - [`70-ea-test7/`](implementation/70-ea-test7/)
 - [`71-test-levels/`](implementation/71-test-levels/)
 - [`72-checks-and-explanations/`](implementation/72-checks-and-explanations/)
+- [`73-eddy-viscosity/`](implementation/73-eddy-viscosity/)
