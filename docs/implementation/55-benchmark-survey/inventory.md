@@ -61,7 +61,7 @@ Common facts for all rows unless a row says otherwise:
 
 ### 1.2 UK Environment Agency SC120002 (Néelz and Pender 2013) cases
 
-Report: `docs/_SC120002_Benchmarking_2D_hydraulic_models_Report.pdf`. This file is **untracked** (`git status` shows `??`), as is `docs/RD-51_Benchmarking_2D.pdf`.
+Reports, linked and not kept in the repo: [SC120002](https://assets.publishing.service.gov.uk/media/6033a943d3bf7f721f4b0d49/_SC120002_Benchmarking_2D_hydraulic_models_Report.pdf) and [RD-51](https://www.hec.usace.army.mil/software/hec-ras/documentation/RD-51_Benchmarking_2D.pdf).
 
 The report's table of contents gives these printed start pages:
 

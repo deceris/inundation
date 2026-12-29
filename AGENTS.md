@@ -60,7 +60,7 @@ just validate --suites liege           # refresh one suite, keep the others
 just validate --depth full             # repeats, warmup, all cases
 just validate --list --until 07:00     # the plan and its estimated end; runs nothing
 just validate --until 07:00            # start nothing that would pass 07:00, stop then
-just validate --render-only            # rebuild report.html, run nothing
+just validate --render-only            # rebuild validation/report.html, run nothing
 just validate --cpu-jobs 0             # one run after another; by default a suite that
                                        # needs no GPU runs beside the GPU suites
 ```

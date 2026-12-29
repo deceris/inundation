@@ -763,3 +763,17 @@ Accepted cost: a well-explained solver defect no longer turns the exit code. Rej
 showing explained failures as passed, which would say the solver agrees with a reference
 it misses. Rule and code:
 [`72-checks-and-explanations/`](../implementation/72-checks-and-explanations/plan.md#the-rule).
+
+## The validation report is written to validation/, and source PDFs are linked
+
+Decided 2026-12-29 by the owner.
+
+- `just validate` writes to `validation/` in the repo root, ignored by git; the page is
+  `validation/report.html`. It was `.tmp/bench-report/`, which was hard to find. The page
+  is about 50 MB, so it is sent as a file and not committed; the old tracked
+  `bench-report/` page is removed.
+- Reports by others are linked, not committed: SC120002 is all rights reserved, and the
+  two PDFs would have added 19 MB to every clone.
+- The branch behind efforts 55 to 72 was condensed to a few commits before it was pushed.
+  Commit ids that those efforts, the recorded test assets and the reports name from
+  2026-12-21 to 2026-12-29 can therefore be missing from this repository's history.

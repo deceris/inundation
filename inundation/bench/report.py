@@ -79,7 +79,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
     from typing import Any
 
-DEFAULT_OUTPUT_ROOT = ".tmp/bench-report"
+DEFAULT_OUTPUT_ROOT = "validation"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # What kind of evidence a suite gives. "synthetic" is a designed test without a

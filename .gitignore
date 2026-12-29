@@ -23,6 +23,9 @@ __pycache__/
 # recipes; also excluded from remote sync workflows).
 inundation/results/
 
+# Output of `just validate`: validation/report.html and one folder per suite.
+/validation/
+
 .DS_Store
 
 # Published UK Environment Agency 2D benchmark datasets (May-2010

@@ -178,7 +178,7 @@ benchmark-network-cost *args:
 
 # `just validate --list` shows the tiers, each suite's command and what its last run
 # cost; `--tiers smoke,analytical`, `--suites liege` and `--depth full` choose what runs;
-# `--render-only` rebuilds .tmp/bench-report/report.html from that directory.
+# `--render-only` rebuilds validation/report.html from that directory.
 # Validation: run suites and unit tests by level and render one HTML report.
 validate *args:
     {{docker_prefix}} uv run python -m inundation.bench.report {{args}}

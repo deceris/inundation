@@ -259,7 +259,7 @@ Also see <https://nctr.pmel.noaa.gov/benchmark/> (200, V). The old NACSE ISEC be
 
 ### B7. National benchmark guidance
 
-- **UK EA (Néelz & Pender 2013), SC120002**, ISBN 978-1-84911-306-9 (V, local PDF).
+- **UK EA (Néelz & Pender 2013), SC120002**, ISBN 978-1-84911-306-9 (V, read).
   - 10 tests: 1, 2, 3, 4, 5, 6A, 6B, 7, 8A, 8B.
   - Report: <https://assets.publishing.service.gov.uk/media/6033a943d3bf7f721f4b0d49/_SC120002_Benchmarking_2D_hydraulic_models_Report.pdf>
   - Data: <https://assets.publishing.service.gov.uk/media/6033a9bbd3bf7f72182e99ca/Benchmarking_Model_Data.zip>
@@ -269,9 +269,8 @@ Also see <https://nctr.pmel.noaa.gov/benchmark/> (200, V). The old NACSE ISEC be
   - The report (§5.2.3, p. 120) itself recommends the Australian Merewether dataset as the next
     urban test (V).
 - **USACE HEC RD-51** (Brunner 2018), *Benchmarking of the HEC-RAS Two-Dimensional Hydraulic Modeling
-  Capabilities*: HEC-RAS 5.0.4 on the EA tests, including Test 8A (V, local copy
-  `docs/RD-51_Benchmarking_2D.pdf`). The URL I tried on hec.usace.army.mil returned 404 (U for an
-  online link).
+  Capabilities*: HEC-RAS 5.0.4 on the EA tests, including Test 8A (V, read).
+  Report: <https://www.hec.usace.army.mil/software/hec-ras/documentation/RD-51_Benchmarking_2D.pdf> (V, 2026-12-29).
 - **Australia, ARR Project 15** (Babister & Barton eds., 2012), P15/S1/009, ISBN 978-085825-9850,
   CC-BY 4.0 (V, read).
   - Covers 2D modelling guidance; the buildings sub-report (P15/S2/023) holds the Merewether

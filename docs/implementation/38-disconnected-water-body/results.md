@@ -10,7 +10,7 @@ its gates on MoltenVK on the local machine, on the working tree over `f7d6fee`.
   `just benchmark-water-body`.
 - Registered in `inundation/bench/report.py`, so `just benchmark-report` (or
   `--suites disconnected_water_body`) puts its gates, tables and the level plot in the HTML
-  report at `.tmp/bench-report/report.html`.
+  report at `validation/report.html`.
 - `benchmark_assets/Test1 dataset 2010/`: the three published input files (195 kB).
 - `tests/unit/test_bench_disconnected_water_body.py`: 7 tests without a GPU (the level
   table as phases, the 10 m bed and its sill, each gate naming what failed).
