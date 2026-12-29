@@ -47,6 +47,7 @@ from .resident import (
     UPDATE_RESIDENT_GATHER_COMP_GLSL,
     UPDATE_RESIDENT_GATHER_GLSL,
     UPDATE_RESIDENT_GLSL,
+    with_eddy,
 )
 from .source import SOURCE_GLSL
 from .update import UPDATE_GLSL
@@ -77,10 +78,11 @@ def compile_glsl(glsl_src: str, label: str) -> bytes:
             return fh.read()
 
 
-def compile_all(flux: str = "hllc") -> dict[str, bytes]:
+def compile_all(flux: str = "hllc", eddy_alpha: float = 0.0) -> dict[str, bytes]:
     """Compile all SWE compute shaders and return label->SPIR-V map.
 
-    ``flux`` is the face flux of every kernel, one of tuning.FLUXES.
+    ``flux`` is the face flux of every kernel, one of tuning.FLUXES;
+    ``eddy_alpha`` the coefficient of the resident kernels' eddy viscosity, 0 for none.
     """
     sources = {
         "flux": FLUX_GLSL,
@@ -123,7 +125,7 @@ def compile_all(flux: str = "hllc") -> dict[str, bytes]:
     }
 
     def compile_one(key: str) -> bytes:
-        return compile_glsl(with_flux(sources[key], flux), f"{key}_kernel")
+        return compile_glsl(with_eddy(with_flux(sources[key], flux), eddy_alpha), f"{key}_kernel")
 
     with ThreadPoolExecutor() as pool:
         return dict(zip(sources, pool.map(compile_one, sources), strict=True))

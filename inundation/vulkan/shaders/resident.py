@@ -413,6 +413,42 @@ _STEP_LOADS_PACKED = """\
 """
 
 
+# Depth-averaged eddy viscosity (WorkflowConfig.eddy_alpha), nu_t = alpha u* h with the
+# friction velocity of Manning's law, u* = sqrt(g) n |u| / h^(1/6). The momentum flux
+# -nu_t h du/d joins the face flux of two wet cells; walls stay free-slip. d is the
+# distance between the centres, the mean area over the edge length: exact on a grid of
+# rectangles, an estimate elsewhere. Smax carries 2 nu/d, so the CFL bound keeps the
+# explicit diffusion stable. with_eddy inserts it, so without it the sources are untouched.
+EDDY_ANCHOR = """\
+    float Fhv = Fhn * ny_ + Fht * nx_;
+
+    // Audusse"""
+_EDDY_GLSL = """\
+    float Fhv = Fhn * ny_ + Fht * nx_;
+
+    if (cR >= 0 && min(hL, hR) > FILM_DEPTHS * pc.dry_tol) {
+        float uL_ = huL / hL, vL_ = hvL / hL;
+        float uR_ = huR / hR, vR_ = hvR / hR;
+        float nuL = n_mann[cL] * sqrt(uL_ * uL_ + vL_ * vL_) * pow(hL, 5.0 / 6.0);
+        float nuR = n_mann[cR] * sqrt(uR_ * uR_ + vR_ * vR_) * pow(hR, 5.0 / 6.0);
+        float nu_d = 0.5 * EDDY_ALPHA * sqrt(pc.g) * (nuL + nuR)
+                   / (0.5 * (area[cL] + area[cR]) / len);
+        float k_ = nu_d * min(hLs, hRs);
+        Fhu -= k_ * (uR_ - uL_);
+        Fhv -= k_ * (vR_ - vL_);
+        Smax += 2.0 * nu_d;
+    }
+
+    // Audusse"""
+
+
+def with_eddy(glsl_src: str, alpha: float) -> str:
+    """``glsl_src`` with the eddy viscosity of coefficient ``alpha`` at its faces."""
+    if alpha == 0.0:
+        return glsl_src
+    return glsl_src.replace(EDDY_ANCHOR, _EDDY_GLSL.replace("EDDY_ALPHA", f"{alpha:.9f}"))
+
+
 def _flux_edge(
     gather: bool, muscl: bool, store: str, clear_if: str = "cR < -1", packed: bool = False
 ) -> str:

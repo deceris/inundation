@@ -278,6 +278,8 @@ class WorkflowConfig:
     open_boundaries: Sequence[OpenBoundary] = ()
     scheme: str = "fv1_heun"
     flux: str = "hllc"
+    # Eddy viscosity nu_t = eddy_alpha u* h (resident.py's with_eddy); 0 is none.
+    eddy_alpha: float = 0.0
     # Wind stress and air pressure on the water, from each phase's atmosphere
     # (docs/implementation/46-atmospheric-forcing/plan.md). ATMOSPHERE_BACKENDS only;
     # it costs six words per cell.
@@ -361,6 +363,12 @@ class WorkflowConfig:
             raise ValueError(f"unsupported scheme: {self.scheme}")
         if self.flux not in FLUXES:
             raise ValueError(f"unsupported flux: {self.flux}")
+        if self.eddy_alpha < 0.0:
+            raise ValueError(f"eddy_alpha must not be negative: {self.eddy_alpha}")
+        if self.eddy_alpha and (
+            self.solver_impl != "gpu_resident_batch" or self.scheme != "fv1_heun"
+        ):
+            raise ValueError("eddy_alpha needs gpu_resident_batch and the fv1_heun scheme")
         if self.scheme != "fv1_heun" and (
             self.solver_impl != "gpu_resident_batch" or self.deterministic is False
         ):
@@ -944,9 +952,9 @@ def _build_phase_source_rate(
     return src
 
 
-def _compile_solver_shaders(flux: str = "hllc") -> dict[str, bytes]:
+def _compile_solver_shaders(flux: str = "hllc", eddy_alpha: float = 0.0) -> dict[str, bytes]:
     """Compile all required shader programs, including source kernel."""
-    spv = compile_all(flux)
+    spv = compile_all(flux, eddy_alpha)
     spv["source"] = compile_glsl(SOURCE_GLSL, "source_kernel")
     return spv
 
@@ -1256,7 +1264,7 @@ class SWEWorkflow:
                         infiltration_final = (final_mm_h * MM_PER_HOUR).astype(np.float32)
                         infiltration_scale_m = (scale_mm * 1e-3).astype(np.float32)
 
-        spv = _compile_solver_shaders(self.config.flux)
+        spv = _compile_solver_shaders(self.config.flux, self.config.eddy_alpha)
 
         h0 = np.zeros(geom.N, dtype=np.float32)
         hu0 = np.zeros(geom.N, dtype=np.float32)

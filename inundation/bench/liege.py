@@ -267,6 +267,7 @@ class Job:
     outlet_rating: dict[str, float] | None = None
     rating_iteration: int = 0
     flux: str = "hllc"
+    eddy_alpha: float = 0.0
 
 
 def load_data(path: Path = DATA_PATH) -> dict[str, Any]:
@@ -454,6 +455,7 @@ def run_job(job: Job, work_dir: Path) -> dict[str, Any]:
             cfl=job.cfl,
             scheme=job.scheme,
             flux=job.flux,
+            eddy_alpha=job.eddy_alpha,
             progress=False,
             track_clamp_mass=True,
             open_boundaries=boundaries,
@@ -858,6 +860,7 @@ def _jobs(args: argparse.Namespace, data: dict[str, Any]) -> list[Job]:
                 args.scheme,
                 save_state=args.save_state,
                 flux=args.flux,
+                eddy_alpha=args.eddy_alpha,
             )
             for dx in args.grids
             for i in indices
@@ -876,6 +879,7 @@ def _jobs(args: argparse.Namespace, data: dict[str, Any]) -> list[Job]:
                     s,
                     save_state=args.save_state,
                     flux=args.flux,
+                    eddy_alpha=args.eddy_alpha,
                 )
                 for i in indices
                 for k in LAYOUTS[name].outlets
@@ -885,7 +889,16 @@ def _jobs(args: argparse.Namespace, data: dict[str, Any]) -> list[Job]:
             # One test per scale factor and series: the repeats add nothing here.
             firsts = [i for i in indices if not is_later_measurement(runs[i])]
             jobs += [
-                Job(name, i, GATED_GRID_M, v, args.cfl, args.scheme, flux=args.flux)
+                Job(
+                    name,
+                    i,
+                    GATED_GRID_M,
+                    v,
+                    args.cfl,
+                    args.scheme,
+                    flux=args.flux,
+                    eddy_alpha=args.eddy_alpha,
+                )
                 for v in SENSITIVITY
                 for i in firsts
             ]
@@ -956,6 +969,7 @@ def _job_name(job: Job) -> str:
     cfl = "" if job.cfl is None else f"-cfl{job.cfl:g}"
     scheme = order_suffix(job.scheme)
     flux = "" if job.flux == "hllc" else f"-{job.flux}"
+    flux += f"-eddy{job.eddy_alpha:g}" if job.eddy_alpha else ""
     shift = f"-h{job.shift_outlet}{job.outlet_shift_m * 1e3:+g}mm" if job.shift_outlet else ""
     rating = "" if job.outlet_rating is None else f"-rating{job.rating_iteration}"
     return f"{job.layout}-{job.index}-{job.dx_m:g}-{job.variant}{cfl}{scheme}{flux}{shift}{rating}"
@@ -1081,6 +1095,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     add_scheme_argument(parser)
     add_flux_argument(parser)
+    parser.add_argument("--eddy-alpha", type=float, default=0.0, help="eddy viscosity alpha u* h")
     parser.add_argument(
         "--outlet-shift-mm",
         type=float,

@@ -150,7 +150,7 @@ class CapturingSolver:
         self.infiltration_scale = None if scale_m is None else scale_m.copy()
 
 
-def _no_shaders(flux: str = "hllc") -> dict[str, object]:  # noqa: ARG001
+def _no_shaders(flux: str = "hllc", eddy_alpha: float = 0.0) -> dict[str, object]:  # noqa: ARG001
     """Stand-in for ``_compile_solver_shaders`` that skips GLSL compilation."""
     return {}
 
